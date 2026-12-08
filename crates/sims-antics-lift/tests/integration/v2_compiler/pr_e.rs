@@ -1,6 +1,7 @@
 //! Expression `match`, coalescing, zero-`raw` gaps, multi-variant IFFs and helper arguments.
 
 use super::*;
+use crate::common::wrap_probe;
 
 // ===========================================================================
 // PR E: zero-raw gaps, expression `match`, multi-variant IFF, backend pass
@@ -493,16 +494,14 @@ impl ArgProbe {
         10,
         "the borrowed local is copied before the call"
     );
-    let air = &sims_antics::v2::expand_v2_source_to_objects("args.antics", src, &cfg)
-        .expect("expand args")[0]
-        .air_source();
-    assert!(
-        !air.contains("__arg_x") || air.matches("__arg_x").count() <= 2,
-        "{air}"
-    );
-    assert!(
-        !air.contains("__arg_y"),
-        "plain locals are passed in place:\n{air}"
+    // Plain locals are passed in place: no copy of `v`, `w` or `k` for the helpers' params.
+    assert_same_tree(
+        src,
+        &src.replace(
+            "self.a = add(v, w);\n        let k = 5;\n        bump(k, &mut k);",
+            "let mut r: i16 = v;\n        r += w;\n        self.a = r;\n        let mut k = 5;\n        r = k;\n        k += r;",
+        ),
+        4096,
     );
 }
 
@@ -630,13 +629,9 @@ fn pr_e_negative_diagnostics() {
         &variants("Variant { name: \"V\", guid: 0x7F40_0151, init: nowhere }"),
         "nowhere",
     );
-    let multi_tile = r#"#[derive(Default)]
-struct TwoTiles {}
-
-impl Object for TwoTiles {
-    const NAME: &str = "Two Tiles";
-    const GUID: u32 = 0x7F40_0160;
-    const MASTER_ID: u16 = 1;
+    let multi_tile = wrap_probe(
+        &[],
+        r#"    const MASTER_ID: u16 = 1;
     const TILES: &[Tile] = &[
         Tile {
             name: "A",
@@ -663,8 +658,9 @@ impl Object for TwoTiles {
             guid: 0x7F40_0163
         },
     ];
-}
-"#;
+"#,
+        "",
+    );
     expect_err("variant_tiles.antics", multi_tile, "multi-tile");
     expect_err(
         "variant_dup_field.antics",

@@ -2,6 +2,9 @@
 //! [`apply_verified_fixes`], bounded fixed-point [`fix_v2_input`], and CLI
 //! `sims-antics lint --fix [--dry-run]`.
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object_with, wrap_probe};
+use crate::v2_helpers::lacks;
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics::v2::{PackResolverConfig, compile_v2_source};
 use sims_antics_lint::{
@@ -338,11 +341,7 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
             pack_dir: None,
         })
         .unwrap();
-        assert!(
-            out.fixed_source.contains("return world.hour > 0;"),
-            "{}",
-            out.fixed_source
-        );
+        assert_contains_all(&out.fixed_source, &["return world.hour > 0;"]);
         assert!(
             lint_v2_source(&out.fixed_source, "probe.antics")
                 .unwrap()
@@ -381,11 +380,7 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
         pack_dir: None,
     })
     .unwrap();
-    assert!(
-        out.fixed_source.contains("if temp[0] <= 1 {"),
-        "{}",
-        out.fixed_source
-    );
+    assert_contains_all(&out.fixed_source, &["if temp[0] <= 1 {"]);
 
     // 4. collapsible_else_if (nested)
     let cei_src = wrap_obj(
@@ -433,12 +428,7 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
         pack_dir: None,
     })
     .unwrap();
-    assert!(
-        out.fixed_source
-            .contains("if temp[0] == 1 && temp[1] == 2 {"),
-        "{}",
-        out.fixed_source
-    );
+    assert_contains_all(&out.fixed_source, &["if temp[0] == 1 && temp[1] == 2 {"]);
     assert_eq!(compile_bytes(&ci_src), compile_bytes(&out.fixed_source));
 
     let cg_src = wrap_bool_obj(
@@ -458,12 +448,7 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
         pack_dir: None,
     })
     .unwrap();
-    assert!(
-        out.fixed_source
-            .contains("if temp[0] == 1 || temp[1] == 2 {"),
-        "{}",
-        out.fixed_source
-    );
+    assert_contains_all(&out.fixed_source, &["if temp[0] == 1 || temp[1] == 2 {"]);
     assert_eq!(compile_bytes(&cg_src), compile_bytes(&out.fixed_source));
 
     // 6. unused_label (loop label + proven block unwrap)
@@ -487,8 +472,7 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
         pack_dir: None,
     })
     .unwrap();
-    assert!(!out.fixed_source.contains("'outer"), "{}", out.fixed_source);
-    assert!(!out.fixed_source.contains("'blk"), "{}", out.fixed_source);
+    lacks(&out.fixed_source, &["'outer", "'blk"]);
     assert_eq!(compile_bytes(&ul_src), compile_bytes(&out.fixed_source));
 }
 
@@ -496,17 +480,11 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
 fn multi_pass_cascading_fixes_converge_with_imports_and_byte_parity() {
     // Combines untyped_engine_field + untyped_engine_constant + prefer_method_syntax +
     // prefer_question_mark + prefer_if_let + manual_raw_has_builtin in one object.
-    let src = r#"use std::globals::*;
+    let src = wrap_object_with(
+        r#"use std::globals::*;
 
-#[derive(Default)]
-struct FableCascade {}
-
-impl Object for FableCascade {
-    const NAME: &str = "Fable Cascade";
-    const GUID: u32 = 0x7E00_0205;
-}
-
-impl FableCascade {
+"#,
+        r#"
     #[bhav(id = 4300, args = 0, locals = 0, format = 0x8002)]
     fn cascade(&mut self) {
         if self.data[8].has_bit(3) {
@@ -526,8 +504,8 @@ impl FableCascade {
             temp[2] := local[0];
         }
     }
-}
-"#;
+"#,
+    );
     let orig_bytes = compile_bytes(src);
     let diags = lint_v2_source(src, "cascade.antics").unwrap();
     assert!(
@@ -587,26 +565,15 @@ impl FableCascade {
         "{}",
         outcome.fixed_source
     );
-    assert!(
-        outcome.fixed_source.contains("self.refresh(RefreshMode::"),
-        "{}",
-        outcome.fixed_source
+    assert_contains_all(
+        &outcome.fixed_source,
+        &[
+            "self.refresh(RefreshMode::",
+            "globals::set_up_object()?;",
+            "if let Some(",
+        ],
     );
-    assert!(
-        outcome.fixed_source.contains("globals::set_up_object()?;"),
-        "{}",
-        outcome.fixed_source
-    );
-    assert!(
-        outcome.fixed_source.contains("if let Some("),
-        "{}",
-        outcome.fixed_source
-    );
-    assert!(
-        !outcome.fixed_source.contains("raw {"),
-        "{}",
-        outcome.fixed_source
-    );
+    lacks(&outcome.fixed_source, &["raw {"]);
     assert_eq!(orig_bytes, compile_bytes(&outcome.fixed_source));
 
     let remaining = lint_v2_source(&outcome.fixed_source, "cascade.antics").unwrap();
@@ -654,8 +621,7 @@ fn apply_verified_fixes_rolls_back_broken_edit_and_keeps_valid_ones() {
     let (plan, kept, rejected) = apply_verified_fixes(&input, &[&good_fix, &broken_fix]).unwrap();
     assert_eq!(kept, vec![0]);
     assert_eq!(rejected, 1);
-    assert!(plan.source.contains("loop {"), "{}", plan.source);
-    assert!(plan.source.contains("self.data[11]"), "{}", plan.source);
+    assert_contains_all(&plan.source, &["loop {", "self.data[11]"]);
     assert!(!plan.source.contains("nonexistent_undefined_ident_xyz"));
 
     // When every fix breaks compilation, source is returned unchanged.
@@ -702,10 +668,9 @@ fn cli_lint_fix_and_dry_run_work_end_to_end() {
         "dry-run on a file needing fixes must exit non-zero"
     );
     let dry_err = String::from_utf8_lossy(&dry.stderr);
-    assert!(dry_err.contains("would fix"), "{dry_err}");
-    assert!(
-        dry_err.contains("dry-run: 1 file(s) would be modified"),
-        "{dry_err}"
+    assert_contains_all(
+        &dry_err,
+        &["would fix", "dry-run: 1 file(s) would be modified"],
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 
@@ -741,8 +706,7 @@ fn cli_lint_fix_and_dry_run_work_end_to_end() {
         String::from_utf8_lossy(&fixed.stderr)
     );
     let after = std::fs::read_to_string(&file).unwrap();
-    assert!(after.contains("loop {"), "{after}");
-    assert!(after.contains("world.hour == 1"), "{after}");
+    assert_contains_all(&after, &["loop {", "world.hour == 1"]);
     assert!(is_v2_formatted(&after).unwrap(), "{after}");
     assert_eq!(compile_bytes(&original), compile_bytes(&after));
 
@@ -864,26 +828,10 @@ fn two_layout_pinning_raw_blocks_preserve_exact_iff_bytes_and_add_keep_layout() 
     // still pins the tree's layout), while replacing both without `keep_layout` changes bytes.
     // The byte-preserving autofix phase must bisect in pass 1, let pass 2 discover the
     // `keep_layout` pin for the remaining block, and preserve 100% identical compiled IFF bytes.
-    let src = r#"struct FableLayoutPin {
-    n: i16,
-    m: i16,
-}
-
-impl Default for FableLayoutPin {
-    fn default() -> Self {
-        Self {
-            n: 0,
-            m: 0,
-        }
-    }
-}
-
-impl Object for FableLayoutPin {
-    const NAME: &str = "Fable Layout Pin";
-    const GUID: u32 = 0x7E00_0210;
-}
-
-impl FableLayoutPin {
+    let src = wrap_probe(
+        &["n: i16 = 0", "m: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)]
     fn probe(&mut self, lot: &mut Lot) {
         let a = self.n;
@@ -897,8 +845,8 @@ impl FableLayoutPin {
             remove_object(0, flags: 3);
         }
     }
-}
-"#;
+"#,
+    );
     let orig_bytes = compile_bytes(src);
     let outcome = fix_v2_input(&LintInput {
         name: "layout_pin.antics".to_owned(),
@@ -914,16 +862,10 @@ impl FableLayoutPin {
         "autofix changed compiled IFF bytes:\n{}",
         outcome.fixed_source
     );
-    assert!(
-        outcome.fixed_source.contains("keep_layout"),
-        "expected keep_layout pin:\n{}",
-        outcome.fixed_source
-    );
-    assert!(
-        !outcome.fixed_source.contains("raw {"),
-        "expected both raw blocks rewritten:\n{}",
-        outcome.fixed_source
-    );
+    // expected keep_layout pin
+    assert_contains_all(&outcome.fixed_source, &["keep_layout"]);
+    // expected both raw blocks rewritten
+    lacks(&outcome.fixed_source, &["raw {"]);
     assert_eq!(outcome.fixes_skipped, 0, "{outcome:#?}");
     let remaining = lint_v2_source(&outcome.fixed_source, "layout_pin.antics").unwrap();
     assert!(remaining.is_empty(), "{remaining:#?}");

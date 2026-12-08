@@ -5,6 +5,8 @@
 //!
 //! All sources, labels, strings, and GUIDs (`0x7E00_0Bxx`) are synthetic.
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object, wrap_object_with, wrap_probe, wrap_probe_with, wrap_tree};
 use sims_antics::compile_v2_source;
 use sims_antics::v2::{PackResolverConfig, format_v2_source};
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
@@ -31,31 +33,17 @@ fn expect_err(src: &str, needle: &str) {
 
 #[test]
 fn bcon_mod_and_extern_mod_positive_forms_and_byte_identity() {
-    let typed = r#"#[bcon]
+    let typed = wrap_probe_with(
+        r#"#[bcon]
 extern mod library_consts {
     #[addr(16514)] const G257_2: i16;
     #[bcon(257, 3)] const G257_3: i16;
 }
 
-struct SynthBconMod {
-    out: i16,
-}
-
-impl Default for SynthBconMod {
-    fn default() -> Self {
-        Self {
-            out: 0,
-        }
-    }
-}
-
-impl Object for SynthBconMod {
-    const NAME: &str = "Synth Bcon Mod";
-    const GUID: u32 = 0x7E00_0B01;
-    const PRICE: u16 = 10;
-}
-
-impl SynthBconMod {
+"#,
+        &["out: i16 = 0"],
+        "const PRICE: u16 = 10;",
+        r#"
     #[bcon(id = 4097, label = "Tuning")]
     mod Tuning {
         const E0: i16 = 10;
@@ -66,34 +54,20 @@ impl SynthBconMod {
     fn compute(&mut self) {
         self.out = Tuning::E0 + Tuning::E1 + library_consts::G257_2 + library_consts::G257_3;
     }
-}
-"#;
+"#,
+    );
     // Omitting `: i16` and omitting `label = "..."` compiles byte-identically.
-    let shorthand = r#"#[bcon]
+    let shorthand = wrap_probe_with(
+        r#"#[bcon]
 extern mod library_consts {
     #[addr(16514)] const G257_2;
     #[bcon(257, 3)] const G257_3;
 }
 
-struct SynthBconMod {
-    out: i16,
-}
-
-impl Default for SynthBconMod {
-    fn default() -> Self {
-        Self {
-            out: 0,
-        }
-    }
-}
-
-impl Object for SynthBconMod {
-    const NAME: &str = "Synth Bcon Mod";
-    const GUID: u32 = 0x7E00_0B01;
-    const PRICE: u16 = 10;
-}
-
-impl SynthBconMod {
+"#,
+        &["out: i16 = 0"],
+        "const PRICE: u16 = 10;",
+        r#"
     #[bcon(id = 4097)]
     mod Tuning {
         const E0 = 10;
@@ -104,32 +78,17 @@ impl SynthBconMod {
     fn compute(&mut self) {
         self.out = Tuning::E0 + Tuning::E1 + library_consts::G257_2 + library_consts::G257_3;
     }
-}
-"#;
+"#,
+    );
     let a = compile(typed);
     let b = compile(shorthand);
     assert_eq!(a.iff_bytes, b.iff_bytes);
 
     // Custom label preserves exact IFF BCON chunk label while keeping mod ident for `::` paths.
-    let custom_label = r#"struct SynthBconLabel {
-    out: i16,
-}
-
-impl Default for SynthBconLabel {
-    fn default() -> Self {
-        Self {
-            out: 0,
-        }
-    }
-}
-
-impl Object for SynthBconLabel {
-    const NAME: &str = "Synth Bcon Label";
-    const GUID: u32 = 0x7E00_0B02;
-    const PRICE: u16 = 10;
-}
-
-impl SynthBconLabel {
+    let custom_label = wrap_probe(
+        &["out: i16 = 0"],
+        "const PRICE: u16 = 10;",
+        r#"
     #[bcon(id = 4097, label = "Custom Tuning Label")]
     pub mod Tuning {
         const first: i16 = 42;
@@ -139,8 +98,8 @@ impl SynthBconLabel {
     fn read(&mut self) {
         self.out = Tuning::first;
     }
-}
-"#;
+"#,
+    );
     let compiled_custom = compile(custom_label);
     let iff = Iff::parse(compiled_custom.iff_bytes).expect("parse IFF");
     let chunk = iff.get(b"BCON", 4097).expect("BCON 4097");
@@ -152,52 +111,27 @@ impl SynthBconLabel {
         "crate::shared_consts".to_owned(),
         "#[bcon]\npub extern mod shared {\n    #[addr(16514)] const magic: i16;\n}\n".to_owned(),
     );
-    let importer = r#"use crate::shared_consts::shared;
+    let importer = wrap_probe_with(
+        r#"use crate::shared_consts::shared;
 
-struct SynthImporter {
-    out: i16,
-}
-
-impl Default for SynthImporter {
-    fn default() -> Self {
-        Self {
-            out: 0,
-        }
-    }
-}
-
-impl Object for SynthImporter {
-    const NAME: &str = "Synth Importer";
-    const GUID: u32 = 0x7E00_0B03;
-
+"#,
+        &["out: i16 = 0"],
+        r#"
     fn init(&mut self) {
         self.out = shared::magic;
     }
-}
-"#;
+"#,
+        "",
+    );
     compile_with(importer, &cfg);
 }
 
 #[test]
 fn strings_const_positive_forms_mac_resource_and_dialog_indexing() {
-    let full = r#"struct SynthStrings {
-    n: i16,
-}
-
-impl Default for SynthStrings {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for SynthStrings {
-    const NAME: &str = "Synth Strings";
-    const GUID: u32 = 0x7E00_0B10;
-}
-
-impl SynthStrings {
+    let full = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[mac_resource]
     #[strings(id = 300, label = "Notes")]
     const NOTES: &[&str] = &[
@@ -220,27 +154,13 @@ impl SynthStrings {
         Dialog::ok(DIALOGS[0], DIALOGS[1]).show();
         action_label(302, 1);
     }
-}
-"#;
+"#,
+    );
     // Reversed attribute order + omitted `: &[&str]` + omitted `id = 301` default + `pub const`.
-    let alt = r#"struct SynthStrings {
-    n: i16,
-}
-
-impl Default for SynthStrings {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for SynthStrings {
-    const NAME: &str = "Synth Strings";
-    const GUID: u32 = 0x7E00_0B10;
-}
-
-impl SynthStrings {
+    let alt = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[strings(id = 300, label = "Notes")]
     #[mac_resource]
     pub const NOTES = &[
@@ -263,8 +183,8 @@ impl SynthStrings {
         Dialog::ok(DIALOGS[0], DIALOGS[1]).show();
         action_label(302, 1);
     }
-}
-"#;
+"#,
+    );
     let a = compile(full);
     let b = compile(alt);
     assert_eq!(a.iff_bytes, b.iff_bytes);
@@ -278,32 +198,18 @@ impl SynthStrings {
 
 #[test]
 fn bit_methods_lower_format_lint_and_lift_cleanly() {
-    let src = r#"use std::flags::ObjectFlags;
+    let src = wrap_probe_with(
+        r#"use std::flags::ObjectFlags;
 
 #[bcon]
 extern mod library_consts {
     #[addr(16514)] const G257_2: i16;
 }
 
-struct SynthBitOps {
-    n: i16,
-}
-
-impl Default for SynthBitOps {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for SynthBitOps {
-    const NAME: &str = "Synth Bit Ops";
-    const GUID: u32 = 0x7E00_0B20;
-    const PRICE: u16 = 15;
-}
-
-impl SynthBitOps {
+"#,
+        &["n: i16 = 0"],
+        "const PRICE: u16 = 15;",
+        r#"
     #[bcon(id = 4097, label = "Tuning")]
     mod Tuning {
         const BIT_IDX: i16 = 3;
@@ -324,8 +230,8 @@ impl SynthBitOps {
         }
         return self.flags.has_bit(ObjectFlags::InUse);
     }
-}
-"#;
+"#,
+    );
     // Formatting is idempotent and byte-identical.
     let fmt1 = format_v2_source(src).expect("fmt 1");
     let fmt2 = format_v2_source(&fmt1).expect("fmt 2");
@@ -690,113 +596,72 @@ impl Object for BadStringsTarget {
         "'#[strings]' is not allowed on a struct field",
     );
     expect_err(
-        r#"#[derive(Default)]
-struct BadDialogTableRef {}
-
-impl Object for BadDialogTableRef {
-    const NAME: &str = "Bad Dialog Table Ref";
-    const GUID: u32 = 0x7E00_0B4C;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         Dialog::new().message(OTHER[0]).show();
     }
-}
-
-impl BadDialogTableRef {
+"#,
+            r#"
     #[strings(id = 300)]
     const OTHER: &[&str] = &["Hi"];
-}
 "#,
+        ),
         "must reference table 301",
     );
     expect_err(
-        r#"#[derive(Default)]
-struct BadDialogIndex {}
-
-impl Object for BadDialogIndex {
-    const NAME: &str = "Bad Dialog Index";
-    const GUID: u32 = 0x7E00_0B4D;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         Dialog::new().message(DLG[1]).show();
     }
-}
-
-impl BadDialogIndex {
+"#,
+            r#"
     #[strings(id = 301)]
     const DLG: &[&str] = &["Hi"];
-}
 "#,
+        ),
         "out of bounds",
     );
     expect_err(
-        r#"#[derive(Default)]
-struct DupStringsConst {}
-
-impl Object for DupStringsConst {
-    const NAME: &str = "Dup Strings Const";
-    const GUID: u32 = 0x7E00_0B4E;
-}
-
-impl DupStringsConst {
+        wrap_object(
+            r#"
     const NOTES = 1;
 
     #[strings(id = 300)]
     const NOTES: &[&str] = &["Hi"];
-}
 "#,
+        ),
         "duplicate const 'NOTES'",
     );
 
     // Invalid `.has_bit` / `.set_bit` / `.clear_bit` forms
     expect_err(
-        r#"struct SetBitValue {
-    n: i16,
-}
-
-impl Default for SetBitValue {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for SetBitValue {
-    const NAME: &str = "SetBit Value";
-    const GUID: u32 = 0x7E00_0B50;
-
+        wrap_probe(
+            &["n: i16 = 0"],
+            r#"
     fn init(&mut self) {
         let x = self.n.set_bit(1);
     }
-}
 "#,
+            "",
+        ),
         "is a statement and cannot be used as a value expression",
     );
     expect_err(
-        r#"struct ClearBitCond {
-    n: i16,
-}
-
-impl Default for ClearBitCond {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for ClearBitCond {
-    const NAME: &str = "ClearBit Cond";
-    const GUID: u32 = 0x7E00_0B51;
-
+        wrap_probe(
+            &["n: i16 = 0"],
+            r#"
     fn init(&mut self) {
         if self.n.clear_bit(1) {
             self.n = 2;
         }
     }
-}
 "#,
+            "",
+        ),
         "is a statement and cannot be used as a value expression",
     );
     expect_err(
@@ -864,22 +729,9 @@ impl Object for MatchArmLegacy {
     );
 
     // Positive: single-statement match arms support `.set_bit` / `.clear_bit`.
-    let arm_src = r#"struct MatchArmBitOps {
-    n: i16,
-}
-
-impl Default for MatchArmBitOps {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for MatchArmBitOps {
-    const NAME: &str = "Match Arm Bit Ops";
-    const GUID: u32 = 0x7E00_0B56;
-
+    let arm_src = wrap_probe(
+        &["n: i16 = 0"],
+        r#"
     fn init(&mut self) {
         match self.n {
             0 => self.n.set_bit(1),
@@ -887,24 +739,12 @@ impl Object for MatchArmBitOps {
             _ => {}
         }
     }
-}
-"#;
-    let block_src = r#"struct MatchArmBitOps {
-    n: i16,
-}
-
-impl Default for MatchArmBitOps {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for MatchArmBitOps {
-    const NAME: &str = "Match Arm Bit Ops";
-    const GUID: u32 = 0x7E00_0B56;
-
+"#,
+        "",
+    );
+    let block_src = wrap_probe(
+        &["n: i16 = 0"],
+        r#"
     fn init(&mut self) {
         match self.n {
             0 => {
@@ -916,8 +756,9 @@ impl Object for MatchArmBitOps {
             _ => {}
         }
     }
-}
-"#;
+"#,
+        "",
+    );
     assert_eq!(compile(arm_src).iff_bytes, compile(block_src).iff_bytes);
 }
 
@@ -959,24 +800,10 @@ impl SynthBase for SynthChild {
     );
 
     // Medium 2: `print_expr` preserves parentheses around `(*p).has_bit(...)` in lint suggestions.
-    let deref_has_bit = r#"struct SynthDerefBit {
-    n: i16,
-}
-
-impl Default for SynthDerefBit {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for SynthDerefBit {
-    const NAME: &str = "Synth Deref Bit";
-    const GUID: u32 = 0x7E00_0B61;
-}
-
-impl SynthDerefBit {
+    let deref_has_bit = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     fn check_bit(&mut self, p: &mut i16) -> bool {
         if (*p).has_bit(self.n) {
             return true;
@@ -989,8 +816,8 @@ impl SynthDerefBit {
         let mut x: i16 = 1;
         return self.check_bit(&mut x);
     }
-}
-"#;
+"#,
+    );
     compile(deref_has_bit);
     let deref_diags = lint_v2_source(deref_has_bit, "deref_bit.antics").expect("lint");
     let ret_diag = deref_diags
@@ -1004,19 +831,13 @@ impl SynthDerefBit {
 
     // Medium 3: file-level `const` colliding with `#[strings] const` or `#[bcon] mod` entry still
     // triggers `unused_decl` and `shadowed_const`.
-    let collision_src = r#"const DIALOG = 5;
+    let collision_src = wrap_object_with(
+        r#"const DIALOG = 5;
 const SHORT_S = 6;
 const BCON_E = 7;
 
-#[derive(Default)]
-struct SynthConstCollision {}
-
-impl Object for SynthConstCollision {
-    const NAME: &str = "Synth Const Collision";
-    const GUID: u32 = 0x7E00_0B62;
-}
-
-impl SynthConstCollision {
+"#,
+        r#"
     #[strings(id = 301)]
     const DIALOG: &[&str] = &["Hi"];
     #[strings(id = 302)]
@@ -1032,8 +853,8 @@ impl SynthConstCollision {
         Dialog::new().message(DIALOG[0]).show();
         show_string(302, 1);
     }
-}
-"#;
+"#,
+    );
     compile(collision_src);
     let col_diags = lint_v2_source(collision_src, "const_collision.antics").expect("lint");
     let unused_msgs: Vec<&str> = col_diags
@@ -1070,24 +891,10 @@ impl SynthConstCollision {
     );
 
     // Medium 4: private BCON chunk labeled "World" lifts and round-trips cleanly.
-    let world_bcon = r#"struct SynthWorldBcon {
-    out: i16,
-}
-
-impl Default for SynthWorldBcon {
-    fn default() -> Self {
-        Self {
-            out: 0,
-        }
-    }
-}
-
-impl Object for SynthWorldBcon {
-    const NAME: &str = "Synth World Bcon";
-    const GUID: u32 = 0x7E00_0B63;
-}
-
-impl SynthWorldBcon {
+    let world_bcon = wrap_probe(
+        &["out: i16 = 0"],
+        "",
+        r#"
     #[bcon(id = 4097, label = "World")]
     mod WorldTuning {
         const E0: i16 = 42;
@@ -1097,28 +904,18 @@ impl SynthWorldBcon {
     fn read(&mut self) {
         self.out = WorldTuning::E0;
     }
-}
-"#;
+"#,
+    );
     let compiled_world = compile(world_bcon);
     let iff = Iff::parse(compiled_world.iff_bytes).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(report.compiled, "{}", report.source);
-    assert!(
-        report.source.contains("mod BconWorld {"),
-        "expected sanitized BconWorld mod name:\n{}",
-        report.source
-    );
+    // expected sanitized BconWorld mod name
+    assert_contains_all(&report.source, &["mod BconWorld {"]);
 
     // Low 1: object-local `#[bcon] pub extern mod` still reports `unused_decl`.
-    let pub_local_ext = r#"#[derive(Default)]
-struct SynthPubLocalExtern {}
-
-impl Object for SynthPubLocalExtern {
-    const NAME: &str = "Synth Pub Local Extern";
-    const GUID: u32 = 0x7E00_0B64;
-}
-
-impl SynthPubLocalExtern {
+    let pub_local_ext = wrap_object(
+        r#"
     #[bcon]
     pub extern mod local_ext {
         #[addr(16514)] const unused_entry: i16;
@@ -1126,8 +923,8 @@ impl SynthPubLocalExtern {
 
     #[bhav(id = 4300)]
     fn run(&mut self) {}
-}
-"#;
+"#,
+    );
     compile(pub_local_ext);
     let ext_diags = lint_v2_source(pub_local_ext, "pub_local_ext.antics").expect("lint");
     assert!(
@@ -1173,24 +970,15 @@ impl SelfStrings {
     );
 
     // Round 2 Medium 1: block `const` used only as an index base (`bank[0] = 1;`) is NOT unused.
-    let block_const_index_base = r#"#[derive(Default)]
-struct SynthBankBase {}
-
-impl Object for SynthBankBase {
-    const NAME: &str = "Synth Bank Base";
-    const GUID: u32 = 0x7E00_0B67;
-}
-
-impl SynthBankBase {
-    #[bhav(id = 4096)]
-    fn f(&mut self, x: i16) {
+    let block_const_index_base = wrap_tree(
+        "#[bhav(id = 4096)] fn f(&mut self, x: i16)",
+        r#"
         let mut a: i16 = 0;
         const bank = temp;
         bank[0] = 1;
         temp[1] = a;
-    }
-}
-"#;
+"#,
+    );
     compile(block_const_index_base);
     let bank_diags = lint_v2_source(block_const_index_base, "bank_base.antics").expect("lint");
     assert!(

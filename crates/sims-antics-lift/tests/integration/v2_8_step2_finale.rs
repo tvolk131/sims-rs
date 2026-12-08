@@ -1,6 +1,9 @@
 //! `lift --v2` (v2.8 Step 2 finale): the lift writes #541's spellings. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object, wrap_probe};
+use crate::v2_helpers::lacks;
 use crate::v2_helpers::{compile_iff, lift_report};
 use sims_antics::compile_v2_source;
 use sims_antics::v2::{PackResolverConfig, lift_syntax_scope};
@@ -52,24 +55,10 @@ fn function<'a>(source: &'a str, name: &str) -> &'a str {
 /// `f(temps)`: the native `call ID(temps)`, byte for byte, in every call position.
 #[test]
 fn a_temps_call_passes_the_temps_through() {
-    let source = r#"struct V28FinaleTemps {
-    n: i16,
-}
-
-impl Default for V28FinaleTemps {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28FinaleTemps {
-    const NAME: &str = "V2.8 Finale Temps";
-    const GUID: u32 = 0x7E00_0420;
-}
-
-impl V28FinaleTemps {
+    let source = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool {
         self.n = a + b;
         return true;
@@ -84,39 +73,24 @@ impl V28FinaleTemps {
         }
         self.add(1, 2)?;
     }
-}
-"#;
+"#,
+    );
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
         // v3.1 Wave 4A: the stores right before the first call are its `temps(..)`.
         assert_eq!(caller.matches("add(temps").count(), 2, "{caller}");
         assert!(caller.contains("self.add(temps(3, 4))?;"), "{caller}");
-        assert!(!caller.contains("call 4300"), "{caller}");
-        assert!(!caller.contains("add(temp[0]"), "{caller}");
+        lacks(caller, &["call 4300", "add(temp[0]"]);
     }
 }
 
 /// A Sim tree names the Sim first: `f(sim, temps)`.
 #[test]
 fn a_sim_tree_passes_the_sim_and_the_temps() {
-    let source = r#"struct V28FinaleSimTemps {
-    n: i16,
-}
-
-impl Default for V28FinaleSimTemps {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28FinaleSimTemps {
-    const NAME: &str = "V2.8 Finale Sim Temps";
-    const GUID: u32 = 0x7E00_0421;
-}
-
-impl V28FinaleSimTemps {
+    let source = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn helper(&mut self, sim: &mut Sim, a: i16) -> bool {
         sim.person[40] = a;
         return true;
@@ -127,8 +101,8 @@ impl V28FinaleSimTemps {
         self.helper(sim, temps)?;
         self.helper(sim, 5)?;
     }
-}
-"#;
+"#,
+    );
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
         // A behavioral lift drops the `?` of a helper that never returns `false`.
@@ -141,24 +115,10 @@ impl V28FinaleSimTemps {
 /// its temps call is the plain `wide()`, never `wide(temps)`.
 #[test]
 fn a_wide_callee_never_takes_the_temps_by_name() {
-    let source = r#"struct V28FinaleWide {
-    n: i16,
-}
-
-impl Default for V28FinaleWide {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28FinaleWide {
-    const NAME: &str = "V2.8 Finale Wide";
-    const GUID: u32 = 0x7E00_0422;
-}
-
-impl V28FinaleWide {
+    let source = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300, args = 9)] fn wide(&mut self, a: i16) -> bool {
         self.n = a;
         return true;
@@ -173,14 +133,10 @@ impl V28FinaleWide {
         raw { if !call 4300(temps) { return error; } }
         self.n += 1;
     }
-}
-"#;
+"#,
+    );
     for report in both(source, 4301) {
-        assert!(
-            report.source.contains("fn wide(&mut self)"),
-            "{}",
-            report.source
-        );
+        assert_contains_all(&report.source, &["fn wide(&mut self)"]);
         let caller = function(&report.source, "caller");
         assert!(caller.contains("self.wide()?;"), "{caller}");
         assert!(!caller.contains("wide(temps)"), "{caller}");
@@ -275,24 +231,10 @@ fn a_sim_tree_keeps_its_init_call() {
 /// The stack object's type attributes (scope 37), through `stack_obj` and a loop cursor.
 #[test]
 fn stack_object_type_attributes() {
-    let source = r#"struct V28FinaleCells {
-    n: i16,
-}
-
-impl Default for V28FinaleCells {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28FinaleCells {
-    const NAME: &str = "V2.8 Finale Cells";
-    const GUID: u32 = 0x7E00_0424;
-}
-
-impl V28FinaleCells {
+    let source = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn cells(&mut self) {
         stack_obj.type_attr[2] += 3;
         if stack_obj.type_attr[7] == 1 {
@@ -308,8 +250,8 @@ impl V28FinaleCells {
             }
         }
     }
-}
-"#;
+"#,
+    );
     for report in both(source, 4300) {
         let cells = function(&report.source, "cells");
         for text in [
@@ -329,37 +271,19 @@ impl V28FinaleCells {
 /// v2 refuses `&mut stack_obj.type_attr[N]`, so `inc_lt` on one stays raw.
 #[test]
 fn a_type_attribute_is_never_borrowed() {
-    let source = r#"struct V28FinaleBorrow {
-    n: i16,
-}
-
-impl Default for V28FinaleBorrow {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28FinaleBorrow {
-    const NAME: &str = "V2.8 Finale Borrow";
-    const GUID: u32 = 0x7E00_0425;
-}
-
-impl V28FinaleBorrow {
+    let source = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn bump(&mut self) {
         raw { if scope(37, 1) inc_lt 5 { my.attr[0] := 1; } }
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     for behavioral in [false, true] {
         let report = lift_report(&iff, behavioral);
-        assert!(
-            !report.source.contains("&mut stack_obj.type_attr"),
-            "{}",
-            report.source
-        );
+        lacks(&report.source, &["&mut stack_obj.type_attr"]);
     }
 }
 
@@ -367,30 +291,16 @@ impl V28FinaleBorrow {
 /// `.is_type` needs an object handle).
 #[test]
 fn a_type_attribute_is_never_an_is_type_receiver() {
-    let source = r#"struct V28FinaleIsType {
-    n: i16,
-}
-
-impl Default for V28FinaleIsType {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28FinaleIsType {
-    const NAME: &str = "V2.8 Finale Is Type";
-    const GUID: u32 = 0x7E00_0427;
-}
-
-impl V28FinaleIsType {
+    let source = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn probe(&mut self) {
         stack_obj.type_attr[1] = 2;
         raw { if test_object_type(0x7E00_0499, scope(37, 0)) { my.attr[0] := 1; } }
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     for behavioral in [false, true] {
         // Unchecked, so the spelling itself must compile: no rebuild check falls back.
@@ -419,23 +329,16 @@ impl V28FinaleIsType {
 /// `create_object` modes by name, slots 10 to 14 included; mode 2 keeps its number.
 #[test]
 fn create_object_modes_by_name() {
-    let source = r#"#[derive(Default)]
-struct V28FinaleCreate {}
-
-impl Object for V28FinaleCreate {
-    const NAME: &str = "V2.8 Finale Create";
-    const GUID: u32 = 0x7E00_0426;
-}
-
-impl V28FinaleCreate {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300)] fn make(&mut self, lot: &mut Lot) {
         CreateObject::new(0x7E00_0499).at(stack_slot_2).spawn_into_stack();
         CreateObject::new(0x7E00_0499).at(my_slot_3).spawn_into_stack();
         CreateObject::new(0x7E00_0499).spawn_into_stack();
         CreateObject::new(0x7E00_0499).at(2).spawn_into_stack();
     }
-}
-"#;
+"#,
+    );
     for report in both(source, 4300) {
         let make = function(&report.source, "make");
         for expected in [

@@ -1,6 +1,8 @@
 //! Raw round trips, duplicate labels, stray arities, file names, and CLI flags.
 
 use super::*;
+use crate::common::assert_contains_all;
+use crate::v2_helpers::lacks;
 
 #[test]
 fn lift_raw_roundtrips_252_instruction_bhav_byte_for_byte() {
@@ -263,13 +265,11 @@ fn lift_verify_equiv_ignores_stray_global_id_arity_in_object_iff() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("structured lift fallback"),
-        "must NOT trust stray global #300 arity=0 to structurally reorder nodes after call #300:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("// verify-equiv: Equivalent"),
-        "protected labeled-CFG fallback must prove Equivalent:\n{stdout}"
+    // must NOT trust stray global #300 arity=0 to structurally reorder nodes after call #300
+    // protected labeled-CFG fallback must prove Equivalent
+    assert_contains_all(
+        &stdout,
+        &["structured lift fallback", "// verify-equiv: Equivalent"],
     );
 
     // Conversely, a local BHAV #4097 (in 4096..=8191) declaring `args: 7` IS resolved
@@ -342,10 +342,8 @@ fn lift_verify_equiv_ignores_stray_global_id_arity_in_object_iff() {
             && ext_stdout.contains("notify_idle() pad(0: 0x99)"),
         "expected labeled-CFG fallback preserving arg-7 byte 0x99:\n{ext_stdout}"
     );
-    assert!(
-        ext_stdout.contains("// verify-equiv: Equivalent"),
-        "expected Equivalent on protected labeled-CFG fallback:\n{ext_stdout}"
-    );
+    // expected Equivalent on protected labeled-CFG fallback
+    assert_contains_all(&ext_stdout, &["// verify-equiv: Equivalent"]);
 }
 
 #[cfg(unix)]
@@ -433,15 +431,9 @@ fn lift_relax_padding_cli_flag_and_raw_conflict() {
         .expect("run relaxed lift");
     assert!(relaxed_out.status.success());
     let relaxed_stdout = String::from_utf8_lossy(&relaxed_out.stdout);
-    assert!(
-        relaxed_stdout.contains("notify_idle();"),
-        "{relaxed_stdout}"
-    );
+    assert_contains_all(&relaxed_stdout, &["notify_idle();"]);
     assert!(!relaxed_stdout.contains("op 0x"), "{relaxed_stdout}");
-    assert!(
-        relaxed_stdout.contains("// verify-equiv: Equivalent"),
-        "{relaxed_stdout}"
-    );
+    assert_contains_all(&relaxed_stdout, &["// verify-equiv: Equivalent"]);
 
     // `--raw --relax-padding` is rejected cleanly.
     let conflict = Command::new(cli_bin())
@@ -562,11 +554,6 @@ fn lift_emits_symbol_comments_by_default_and_no_comments_disables_them() {
         .expect("run lift --no-comments");
     assert!(without_comments.status.success());
     let plain_stdout = String::from_utf8(without_comments.stdout).expect("utf8 stdout");
-    assert!(!plain_stdout.contains("// Hunger"), "{plain_stdout}");
-    assert!(!plain_stdout.contains("// Age"), "{plain_stdout}");
-    assert!(!plain_stdout.contains("// \"open\""), "{plain_stdout}");
-    assert!(
-        plain_stdout.contains("// verify-equiv: Equivalent"),
-        "{plain_stdout}"
-    );
+    lacks(&plain_stdout, &["// Hunger", "// Age", "// \"open\""]);
+    assert_contains_all(&plain_stdout, &["// verify-equiv: Equivalent"]);
 }

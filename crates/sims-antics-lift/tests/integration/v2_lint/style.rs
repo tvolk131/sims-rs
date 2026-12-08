@@ -1,6 +1,7 @@
 //! Tree size, bool-returning `if`s, equality chains, native primitives, GUIDs and negations.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 // --- frame_headroom ----------------------------------------------------------------------
 
@@ -30,10 +31,7 @@ fn big_trees_and_many_locals_are_flagged() {
         "    #[bhav(label = \"Wide Tree\")] fn wide(&mut self) {\n        self.mode = Mode::Off;\n        raw { local[11] := temp[0]; temp[1] := local[11]; }\n        let a = random(9);\n        self.level = a;\n    }",
     );
     let d = one(&source, "frame_headroom");
-    assert!(
-        d.message.contains("12 raw slot(s) up to `local[11]`"),
-        "{d:?}"
-    );
+    assert_contains_all(&d.message, &["12 raw slot(s) up to `local[11]`"]);
 }
 
 #[test]
@@ -236,24 +234,15 @@ fn three_equality_tests_of_one_place_are_flagged_once() {
 #[test]
 fn enum_chains_on_an_enum_state_are_flagged() {
     // v2.36: a `match` naming every variant leaves its last test out (and refuses a `_` arm),
-    // so the chain that tests each one builds other bytes: not reported.
+    // so a chain testing each one, even with an `else`, builds other bytes: not reported.
+    // (The chain without an `else`, and an open enum's `_ => {}` fix: lint v2_36.)
     let every = "        if self.mode == Mode::Off {\n            sleep(1);\n        } else if self.mode == Mode::Low {\n            sleep(2);\n        } else if self.mode == Mode::High {\n            sleep(3);\n        }";
-    none(&tree(every), "collapsible_if_chain");
     none(
         &tree(&format!(
             "{every} else {{\n            sleep(4);\n        }}"
         )),
         "collapsible_if_chain",
     );
-    // An open engine enum's `match` gains `_ => {}`.
-    let d = one(
-        &tree(
-            "        if self.facing == Direction::North {\n            sleep(1);\n        } else if self.facing == Direction::East {\n            sleep(2);\n        } else if self.facing == Direction::South {\n            sleep(3);\n        }",
-        ),
-        "collapsible_if_chain",
-    );
-    let fix = d.fix.expect("a byte-checked fix");
-    assert!(fix.edits[0].replacement.contains("_ => {}"), "{fix:?}");
 }
 
 #[test]
@@ -280,8 +269,7 @@ fn raw_blocks_of_native_primitives_are_flagged() {
         tree("        raw {\n            notify_idle();\n            breakpoint();\n        }");
     let d = one(&source, "manual_raw_has_builtin");
     let help = d.help.unwrap();
-    assert!(help.contains("notify_out_of_idle()"), "{help}");
-    assert!(help.contains("breakpoint(...)"), "{help}");
+    assert_contains_all(&help, &["notify_out_of_idle()", "breakpoint(...)"]);
     one(
         &tree(
             "        raw { special_effect(duration: 10, kind: 1, size: 2, flags: 0x01, str_index: 0); # sparkle\n }",
@@ -388,8 +376,7 @@ fn negated_comparisons_before_a_call_or_a_fault_are_fine() {
         "        let n = 0;\n        if !(self.level == 3) { n = 1; }\n        temp[0] = n;",
         // `temp[8]` is past the temps: the store faults.
         "        if !(temp[0] > 0) { temp[8] = 1; } else { temp[1] = 2; }\n        temp[3] = 1;",
-        // A flag operation faults on a bit out of range.
-        "        if !(temp[0] > 0) { temp[1] = 1; } else { temp[1].set_bit(temp[2]); }\n        temp[3] = 1;",
+        // (A flag operation's out-of-range fault: lint v2_36.)
         // A test may fold away (`-1 < 0`), and then the tree ends on the compare.
         "        if !(temp[0] > 0) {\n            if -1 < 0 {}\n        } else {\n            temp[1] = 2;\n        }\n        return true;",
         // A field of `self` that is not a `state` may lower to a primitive.
@@ -407,12 +394,7 @@ fn negated_comparisons_before_a_call_or_a_fault_are_fine() {
         &sim_tree("        if !(temp[0] == 3) { temp[1] = 1; }\n        temp[2] = 1;"),
         "negated_comparison",
     );
-    // v2.36: lowering proves a test of places that cannot fault quiet too (it overwrites the
-    // last result before anything reads it), so the flip is reported there.
-    one(
-        &tree("        if !(temp[0] > 0) { temp[1] = 1; }\n        if temp[2] == 2 { sleep(1); }"),
-        "negated_comparison",
-    );
+    // (A quiet test after the block is flipped: lint v2_36.)
 }
 
 #[test]

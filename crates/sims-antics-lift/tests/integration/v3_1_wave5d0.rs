@@ -4,7 +4,9 @@
 //! primary fills that slot (its own `load`) stays a definition v2 does not write, so an
 //! overlay build keeps its table.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_iff;
+use crate::v2_helpers::lacks;
 use sims_antics_lift::{
     DecompileV2Options, DecompileV2Report, TreeCheck, decompile_iff_to_v2_report,
 };
@@ -226,11 +228,7 @@ fn a_variant_whose_table_is_the_primarys_stays_a_variant() {
     for behavioral in [false, true] {
         let report = overlay_lift(&plain, behavioral);
         all_proven(&report);
-        assert!(
-            report.source.contains("name: \"Shared Twin\""),
-            "{}",
-            report.source
-        );
+        assert_contains_all(&report.source, &["name: \"Shared Twin\""]);
     }
 }
 
@@ -260,16 +258,8 @@ fn a_variant_that_differs_past_the_lifecycle_slots_stays_a_variant() {
     for behavioral in [false, true] {
         let report = overlay_lift(&original, behavioral);
         all_proven(&report);
-        assert!(
-            report.source.contains("name: \"Shared Twin\""),
-            "{}",
-            report.source
-        );
-        assert!(
-            !report.source.contains("#[callback(6)]"),
-            "{}",
-            report.source
-        );
+        assert_contains_all(&report.source, &["name: \"Shared Twin\""]);
+        lacks(&report.source, &["#[callback(6)]"]);
         let dir = scratch(if behavioral { "slot6-beh" } else { "slot6" });
         let path = dir.join("shared.antics");
         std::fs::write(&path, &report.source).expect("write source");

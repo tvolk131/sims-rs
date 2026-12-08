@@ -1,5 +1,6 @@
 //! Contracts on global and semi-global calls, including the behavioral lift.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, compile_iff, expect_err};
 use sims_antics::encode::encode_bhav;
 use sims_antics::ir::BhavChunk;
@@ -172,8 +173,7 @@ fn behavioral_lift_types_externs_and_widens_callers() {
     let lifted = decompile_iff_to_v2_report(&iff, &options)
         .expect("behavioral lift")
         .source;
-    assert!(lifted.contains("lot: &mut Lot"), "{lifted}");
-    assert!(lifted.contains("lot: &mut Lot, world: &World"), "{lifted}");
+    assert_contains_all(&lifted, &["lot: &mut Lot", "lot: &mut Lot, world: &World"]);
     assert_eq!(format_v2_source(&lifted).unwrap(), lifted);
     compile_bytes(&lifted);
 

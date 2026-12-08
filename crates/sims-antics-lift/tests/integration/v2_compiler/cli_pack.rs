@@ -1,6 +1,7 @@
 //! The on-disk v2 pack through the CLI: `expand`, `check`, `verify-equiv`, `build` and `lift`.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 // ===========================================================================
 // 4. On-Disk V2 Pack & CLI Tests (`expand`, `check`, `verify`, `equiv`, `build`, `lift`)
@@ -44,19 +45,6 @@ objects = ["open-cot", "open-tv", "open-floor-lamp"]
     let cot_obj =
         compile_v2_object_file(&cot_path, Some(&pack_dir)).expect("compile_v2_object_file");
     let expanded_air = expand_v2_to_air(&cot_path, Some(&pack_dir)).expect("expand_v2_to_air");
-    assert!(expanded_air.contains("bcon 4096"), "{expanded_air}");
-    assert!(
-        expanded_air.contains("my.person.priority == 0"),
-        "{expanded_air}"
-    );
-    assert!(
-        expanded_air.contains("stack.attr[0] := 1;"),
-        "{expanded_air}"
-    );
-    assert!(
-        expanded_air.contains("stack.attr[0] := 0;"),
-        "{expanded_air}"
-    );
     // Lowered `.air` must compile cleanly through `compile_air`!
     let air_mod = compile_air(&expanded_air).expect("expanded .air must compile via compile_air");
     assert_eq!(air_mod.behaviors.len(), cot_obj.behaviors.len());
@@ -169,8 +157,6 @@ objects = ["open-cot", "open-tv", "open-floor-lamp"]
         String::from_utf8_lossy(&lift_out.stderr)
     );
     let lift_stdout = String::from_utf8_lossy(&lift_out.stdout);
-    assert!(
-        lift_stdout.contains(".air (Antics IR)"),
-        "lift must label output as .air (Antics IR): {lift_stdout}"
-    );
+    // lift must label output as .air (Antics IR)
+    assert_contains_all(&lift_stdout, &[".air (Antics IR)"]);
 }

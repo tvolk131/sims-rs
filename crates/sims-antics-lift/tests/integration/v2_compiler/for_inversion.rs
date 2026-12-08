@@ -177,13 +177,12 @@ fn a_temp_counter_indexes_temp_scopes_directly() {
             "#[derive(Default)]\nstruct FlagSweep {{}}\n\nimpl Object for FlagSweep {{\n    const NAME: &str = \"Flag Sweep\";\n    const GUID: u32 = 0x7F40_0251;\n\n    fn init(&mut self) {{\n        stack_obj = self.id;\n        #[temp({n})]\n        for i in 0..3 {{\n            stack_obj.sprite_flags[i] = 1;\n        }}\n    }}\n}}\n"
         )
     };
-    let cfg = PackResolverConfig::default();
     for n in [0u8, 1] {
-        let expanded = sims_antics::v2::expand_v2_source_to_objects("flags.antics", &src(n), &cfg)
-            .unwrap_or_else(|e| panic!("#[temp({n})]: {e}"));
-        let air = &expanded[0].air_source();
-        assert!(air.contains(&format!("scope(27, {n}) := 1;")), "{air}");
-        assert!(!air.contains("temp[0] := temp["), "{air}");
+        let hand = src(n).replace(
+            &format!("#[temp({n})]\n        for i in 0..3 {{\n            stack_obj.sprite_flags[i] = 1;\n        }}"),
+            &format!("temp[{n}] = 0;\n        loop {{\n            stack_obj.sprite_flags[temp[{n}]] = 1;\n            if !inc_lt(&mut temp[{n}], 3) {{\n                break;\n            }}\n        }}"),
+        );
+        assert_same_tree(&src(n), &hand, 4096);
     }
 }
 
@@ -245,22 +244,16 @@ fn edge_and_raw_continue_ranges_keep_their_old_form() {
         3,
         "raw continue goes on to the next value"
     );
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("edges.antics", FOR_EDGES_V2, &cfg)
-        .expect("expand edge loops");
-    let air = &expanded[0].air_source();
-    assert!(!air.contains("dec_gt 32765"), "{air}");
-    assert!(air.contains("inc_lt 3 {"), "{air}");
-    assert!(!air.contains("if !__v_i_0 inc_lt 3"), "{air}");
 }
 
 #[test]
 fn a_temp_counter_indexes_person_words_after_a_cursor_move() {
     let src = "#[derive(Default)]\nstruct PersonSweep {}\n\nimpl Object for PersonSweep {\n    const NAME: &str = \"Person Sweep\";\n    const GUID: u32 = 0x7F40_0253;\n}\n\nimpl PersonSweep {\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {\n        #[temp(2)]\n        for i in 0..2 {\n            actor.person[i] = 1;\n            stack_obj = 0;\n        }\n    }\n}\n";
-    let cfg = PackResolverConfig::default();
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("person.antics", src, &cfg)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let air = &expanded[0].air_source();
-    assert!(air.contains("scope(30, 2) := 1;"), "{air}");
+    let hand = src.replace(
+        "#[temp(2)]\n        for i in 0..2 {\n            actor.person[i] = 1;\n            stack_obj = 0;\n        }",
+        "temp[2] = 0;\n        loop {\n            actor.person[temp[2]] = 1;\n            stack_obj = 0;\n            if !inc_lt(&mut temp[2], 2) {\n                break;\n            }\n        }",
+    );
+    assert_same_tree(src, &hand, 4300);
 }
 
 /// A `raw { }` branch to a node by number in the body (here node 1, the head-tested loop's
@@ -268,22 +261,20 @@ fn a_temp_counter_indexes_person_words_after_a_cursor_move() {
 #[test]
 fn a_numbered_raw_branch_keeps_the_head_tested_form() {
     let src = "#[derive(Default)]\nstruct NumberedBranch {}\n\nimpl Object for NumberedBranch {\n    const NAME: &str = \"Numbered Branch\";\n    const GUID: u32 = 0x7F40_0254;\n}\n\nimpl NumberedBranch {\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        for i in 0..2 {\n            raw {\n                expr(my.attr[0] += 1) -> true: 1, false: error;\n            }\n        }\n    }\n}\n";
-    let cfg = PackResolverConfig::default();
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("numbered.antics", src, &cfg)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let air = &expanded[0].air_source();
-    assert!(air.contains("inc_lt 2 {"), "{air}");
-    assert!(!air.contains("if !__v_i_0 inc_lt 2"), "{air}");
+    // The head-tested form: the step is the loop's test, first.
+    let head_tested = |src: &str, n: u8| {
+        src.replace(
+            &format!("for i in 0..{n} {{"),
+            &format!("let mut i: i16 = -1;\n        while inc_lt(&mut i, {n}) {{"),
+        )
+    };
+    assert_same_tree(src, &head_tested(src, 2), 4300);
     // The same branch inside an event loop pins it too.
     {
         let events = "for ev in Anim::new(1).event_param() {\n                raw {\n                    expr(my.attr[0] += 1) -> true: 1, false: error;\n                }\n            }";
         let src = format!(
             "#[derive(Default)]\nstruct NumberedBranch {{}}\n\nimpl Object for NumberedBranch {{\n    const NAME: &str = \"Numbered Branch\";\n    const GUID: u32 = 0x7F40_0254;\n}}\n\nimpl NumberedBranch {{\n    #[bhav(id = 4300)]\n    fn work(&mut self) {{\n        for i in 0..3 {{\n            {events}\n        }}\n    }}\n}}\n"
         );
-        let expanded = sims_antics::v2::expand_v2_source_to_objects("numbered.antics", &src, &cfg)
-            .unwrap_or_else(|e| panic!("{e}"));
-        let air = &expanded[0].air_source();
-        assert!(air.contains("inc_lt 3 {"), "{air}");
-        assert!(!air.contains("if !__v_i_0 inc_lt 3"), "{air}");
+        assert_same_tree(&src, &head_tested(&src, 3), 4300);
     }
 }

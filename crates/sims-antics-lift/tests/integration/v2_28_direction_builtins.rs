@@ -4,22 +4,48 @@
 //!
 //! Every object, identifier and GUID (`0x7E28_xxxx`) here is synthetic.
 
-use crate::v2_helpers::{compile_bytes, try_compile};
-use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects};
+use crate::common::assert_contains_all;
+use crate::v2_helpers::{air, compile_bytes, compile_object, try_compile};
+use sims_antics::prim_schema::op;
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::lint_v2_source;
+use sims_formats::behavior::Instruction;
 use sims_formats::iff::Iff;
 
-/// The `.air` of the object's tree 4300.
-fn air(src: &str) -> String {
-    let air = expand_v2_source_to_objects("v2_28.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected lower ok, got: {e}\n{src}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source();
-    let start = air.find("tree 4300").expect("tree 4300");
-    air[start..].to_owned()
+/// The nodes of the object's tree 4300.
+#[track_caller]
+fn nodes(src: &str) -> Vec<Instruction> {
+    compile_object(src).behaviors[&4300].instructions.clone()
+}
+
+/// Asserts that `a` and `b` build tree 4300 alike.
+#[track_caller]
+fn same_tree(a: &str, b: &str) {
+    assert_eq!(
+        format!("{:?}", nodes(a)),
+        format!("{:?}", nodes(b)),
+        "\n{a}\n---\n{b}"
+    );
+}
+
+/// `src` with room for the locals a staged copy takes beside a numbered `local[1]`.
+fn roomy(src: &str) -> String {
+    src.replace("locals = 2", "locals = 5")
+}
+
+/// Asserts that the object running `body` builds the node (its primitive and operands) a raw
+/// block spelling `node` does.
+#[track_caller]
+fn has_node(params: &str, body: &str, node: &str) {
+    let raw = format!("        raw {{\n            {node}\n        }}");
+    let raw = nodes(&roomy(&object_with(params, &raw)));
+    assert_eq!(raw.len(), 1, "{node}");
+    let got = nodes(&roomy(&object_with(params, body)));
+    assert!(
+        got.iter()
+            .any(|n| (n.opcode, n.operands) == (raw[0].opcode, raw[0].operands)),
+        "no {node} in {got:?}"
+    );
 }
 
 /// An object whose tree 4300 runs `body`.
@@ -79,13 +105,9 @@ fn a_direction_into_a_word_is_the_one_node() {
             "get_direction_to(param[2], from: temp[6]);",
         ),
     ] {
-        let air = air(&object_with(params, &format!("        {stmt}")));
-        let body: Vec<&str> = air
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with("tree") && *l != "}")
-            .collect();
-        assert_eq!(body, [node, "return true;"], "{stmt}:\n{air}");
+        let body = format!("        {stmt}");
+        assert_eq!(nodes(&object_with(params, &body)).len(), 1, "{stmt}");
+        has_node(params, &body, node);
     }
 }
 
@@ -93,27 +115,13 @@ fn a_direction_into_a_word_is_the_one_node() {
 /// to a fresh local first.
 #[test]
 fn a_let_and_a_value_measure_into_a_local() {
-    let air = air(&object(
-        "        let d = direction_to(stack_obj);\n        if d == 2 {\n            temp[2] = 1;\n        }\n        if direction_from(self, stack_obj) == temp[3] {\n            temp[2] = 2;\n        }",
-    ));
-    let lines: Vec<&str> = air.lines().map(str::trim).collect();
-    let d = lines
-        .iter()
-        .position(|l| l.starts_with("let __v_d"))
-        .expect("let d");
-    let name = lines[d].trim_start_matches("let ").trim_end_matches(';');
-    assert_eq!(lines[d + 1], format!("get_direction_to({name});"), "{air}");
-    let fresh = lines
-        .iter()
-        .position(|l| l.starts_with("let __dir"))
-        .expect("fresh local");
-    let name = lines[fresh]
-        .trim_start_matches("let ")
-        .trim_end_matches(';');
-    assert_eq!(
-        lines[fresh + 1],
-        format!("get_direction_to({name}, from: my.id);"),
-        "{air}"
+    same_tree(
+        &object(
+            "        let d = direction_to(stack_obj);\n        if d == 2 {\n            temp[2] = 1;\n        }\n        if direction_from(self, stack_obj) == temp[3] {\n            temp[2] = 2;\n        }",
+        ),
+        &object(
+            "        let d: i16;\n        direction_to(&mut d, stack_obj);\n        if d == 2 {\n            temp[2] = 1;\n        }\n        let t: i16;\n        direction_from(&mut t, self, stack_obj);\n        if t == temp[3] {\n            temp[2] = 2;\n        }",
+        ),
     );
 }
 
@@ -188,11 +196,10 @@ fn a_moved_target_and_a_global_from_are_staged() {
 /// node never stores into it.
 #[test]
 fn any_other_place_takes_the_value() {
-    let air = air(&object(
-        "        stack_obj.attr[1] = direction_to(stack_obj);",
-    ));
-    assert!(air.contains("let __dir"), "{air}");
-    assert!(air.contains("stack.attr[1] := __dir"), "{air}");
+    same_tree(
+        &object("        stack_obj.attr[1] = direction_to(stack_obj);"),
+        &object("        let d = direction_to(stack_obj);\n        stack_obj.attr[1] = d;"),
+    );
 }
 
 #[test]
@@ -237,8 +244,7 @@ fn misuse_is_refused() {
 #[test]
 fn a_user_function_shadows_the_builtins() {
     let src = "#[derive(Default)]\nstruct SynthShadow {}\n\nimpl Object for SynthShadow {\n    const NAME: &str = \"Synth Shadow\";\n    const GUID: u32 = 0x7E28_0002;\n    const PRICE: u16 = 10;\n}\n\nimpl SynthShadow {\n    fn direction_to(o: ObjectId) -> i16 {\n        return 5;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        temp[0] = direction_to(stack_obj);\n    }\n}\n";
-    let air = air(src);
-    assert!(!air.contains("get_direction_to"), "{air}");
+    assert!(nodes(src).iter().all(|n| n.opcode != op::GET_DIRECTION_TO));
 }
 
 /// A tree of the same name is called, not the builtin, and stack-object analysis sees the
@@ -347,32 +353,24 @@ fn a_distance_from_an_id_word() {
             "get_distance_to(temp[0], from: temp[3]);",
         ),
     ] {
-        let air = air(&object(&format!("        {stmt}")));
-        assert!(air.contains(node), "{stmt}:\n{air}");
+        has_node("", &format!("        {stmt}"), node);
     }
     // A frame word named by number lowers to no code: the target is not copied first.
-    let air = air(&object(
-        "        let o = self;\n        temp[0] = Distance::to(o).from(local[1]).get();",
-    ));
-    assert!(!air.contains("__dist_target"), "{air}");
-    assert!(
-        air.contains("get_distance_to(temp[0], from: local[1]);"),
-        "{air}"
-    );
+    // (The save, the target, the move, the node, the restore and the result's store.)
+    let body = "        let o = self;\n        temp[0] = Distance::to(o).from(local[1]).get();";
+    assert_eq!(nodes(&roomy(&object(body))).len(), 7);
+    has_node("", body, "get_distance_to(temp[0], from: local[1]);");
     let err = try_compile(&object(
         "        temp[0] = Distance::to(stack_obj).from(self.lit).get();",
     ))
     .expect_err("bool from");
-    assert!(
-        err.contains("distance_to from must be an object or an i16 object ID"),
-        "{err}"
+    assert_contains_all(
+        &err,
+        &["distance_to from must be an object or an i16 object ID"],
     );
     let err = try_compile(&object("        temp[0] = Distance::to(temp[1]).get();"))
         .expect_err("i16 target");
-    assert!(
-        err.contains("distance_to target must be an object,"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["distance_to target must be an object,"]);
 }
 
 /// The lift spells a distance from an ID word as `Distance::from`: stored into a place with
@@ -418,10 +416,7 @@ fn the_lift_spells_a_distance_from_an_id_word() {
             );
             assert!(!lifted.contains("raw {"), "{lifted}");
         } else {
-            assert!(
-                lifted.contains("get_distance_to(temp[0], from: my.data[6]);"),
-                "{lifted}"
-            );
+            assert_contains_all(lifted, &["get_distance_to(temp[0], from: my.data[6]);"]);
         }
         compile_bytes(lifted);
     }

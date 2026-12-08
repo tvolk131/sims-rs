@@ -11,6 +11,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E3B_xxxx`) here is synthetic.
 
+use crate::common::{assert_contains_all, assert_same_bytes};
 use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
 use sims_antics::prim_schema::{Target, op, prim};
 
@@ -26,15 +27,6 @@ fn act(body: &str) -> String {
     object(&format!(
         "    #[bhav(id = 4400)]\n    fn act(&mut self, lot: &mut Lot) -> bool {{\n{body}    }}\n"
     ))
-}
-
-#[track_caller]
-fn assert_same_bytes(sugar: &str, cursor: &str) {
-    assert_eq!(
-        compile_bytes(sugar),
-        compile_bytes(cursor),
-        "--- sugar ---\n{sugar}\n--- cursor ---\n{cursor}"
-    );
 }
 
 // ---- SetToNext walks ----
@@ -81,10 +73,7 @@ fn a_walk_whose_body_moves_the_cursor_is_refused() {
     let err = compile_err(&act(
         "        for o in SetToNext::person() {\n            stack_obj = self.id;\n            o.attr[1] = 1;\n        }\n        true\n",
     ));
-    assert!(
-        err.contains("moves the cursor inside a 'SetToNext' walk"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["moves the cursor inside a 'SetToNext' walk"]);
 }
 
 #[test]
@@ -408,10 +397,7 @@ fn walks_refuse_moves_from_nested_walks_targets_and_helpers() {
         "        for o in SetToNext::person() {\n            notify_out_of_idle().on(self.id);\n        }\n        true\n",
     ] {
         let err = compile_err(&act(body));
-        assert!(
-            err.contains("moves the cursor inside a 'SetToNext' walk"),
-            "{err}"
-        );
+        assert_contains_all(&err, &["moves the cursor inside a 'SetToNext' walk"]);
     }
     let helper = format!(
         "fn hop() {{\n    stack_obj = 0;\n}}\n\n{}",
@@ -420,8 +406,5 @@ fn walks_refuse_moves_from_nested_walks_targets_and_helpers() {
         )
     );
     let err = compile_err(&helper);
-    assert!(
-        err.contains("moves the cursor inside a 'SetToNext' walk"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["moves the cursor inside a 'SetToNext' walk"]);
 }

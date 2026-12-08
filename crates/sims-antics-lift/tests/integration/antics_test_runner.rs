@@ -1,6 +1,7 @@
 //! `sims-antics test` end to end: the repository's own `open-pack/tests/*.test.toml` specs
 //! pass through the built binary, and failing or broken specs fail it with a summary.
 
+use crate::common::assert_contains_all;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -171,17 +172,13 @@ expect = {{ result = false, attrs = {{ power = 0 }}, sounds = [] }}
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("PASS ") && text.contains(": right"), "{text}");
     assert!(text.contains("FAIL ") && text.contains(": wrong"), "{text}");
-    assert!(
-        text.contains("    result: expected false, got true"),
-        "{text}"
-    );
-    assert!(
-        text.contains("    attrs.power (attr[1]): expected 0, got 1"),
-        "{text}"
-    );
-    assert!(
-        text.contains("    sounds: expected [], got [\"open_tv_click\"]"),
-        "{text}"
+    assert_contains_all(
+        &text,
+        &[
+            "    result: expected false, got true",
+            "    attrs.power (attr[1]): expected 0, got 1",
+            "    sounds: expected [], got [\"open_tv_click\"]",
+        ],
     );
     assert_eq!(text.lines().last(), Some("1 passed, 1 failed"), "{text}");
 }

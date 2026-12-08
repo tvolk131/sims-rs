@@ -3,6 +3,7 @@
 //! destination, the frame-shape rule, behavioral local renaming, fault-time last
 //! results, and `--assume-equiv`. Every tree here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::equiv_helpers::{
     assert_equivalent, assert_inconclusive, behavioral, bhav_chunk, expr, live_with, prim, tree,
 };
@@ -60,9 +61,10 @@ fn route_to_own_versus_global_slot_is_different() {
     let b = tree(4096, 0, 0, vec![prim(45, route(8, 1), T, F)]);
     for opts in [LiveOptions::default(), behavioral()] {
         let why = assert_counterexample(&live_with(&a, &b, &opts));
-        assert!(why.contains("global routing slot 8"), "{why}");
-        assert!(why.contains("own slot 8"), "{why}");
-        assert!(why.contains("Not replayed"), "{why}");
+        assert_contains_all(
+            &why,
+            &["global routing slot 8", "own slot 8", "Not replayed"],
+        );
     }
 }
 
@@ -660,8 +662,10 @@ fn verify_equiv_cli_prints_assumptions_and_the_modulo_set() {
     );
     let (code, stdout) = run(&["--assume-equiv", "4097", "--ignore-fault-last-result"]);
     assert_eq!(code, Some(0), "{stdout}");
-    assert!(stdout.contains("ASSUME: BHAV #4097"), "{stdout}");
-    assert!(stdout.contains("ASSUME: a path that faults"), "{stdout}");
+    assert_contains_all(
+        &stdout,
+        &["ASSUME: BHAV #4097", "ASSUME: a path that faults"],
+    );
     let (code, _) = run(&["--assume-equiv", "x"]);
     assert_ne!(code, Some(0));
 }

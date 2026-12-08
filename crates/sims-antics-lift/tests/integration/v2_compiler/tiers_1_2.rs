@@ -1,6 +1,7 @@
 //! Tiers 1 and 2: compact slots, lock clauses, templates, value returns, skills and diagnostics.
 
 use super::*;
+use crate::common::{wrap_object, wrap_probe, wrap_probe_with, wrap_tree, wrap_tree_with};
 
 // ===========================================================================
 // 7. `.antics` v2 Tiers 1 + 2 Ergonomics & Language Extensions
@@ -100,10 +101,10 @@ impl CompactDefaultsProbe {
         (0, 0, 0, 5)
     );
     // play_sound(ding) defaults to stack_obj in interaction context.
-    assert!(
-        obj_exp.air_source().contains("play_sound(1, stack_obj);"),
-        "{}",
-        obj_exp.air_source()
+    assert_same_tree(
+        src,
+        &src.replace("play_sound(DING);", "play_sound(DING, stack_obj);"),
+        4098,
     );
 
     let compiled = compile_v2_source("compact.antics", src, &cfg).expect("compile compact");
@@ -127,63 +128,27 @@ impl CompactDefaultsProbe {
     assert_eq!(sound_names, vec!["compact_ding"]);
 
     // Auto-sized attributes grows above 8 when > 8 states are declared, and respects explicit attributes.
-    let ten_states = r#"struct TenStates {
-    s0: i16,
-    s1: i16,
-    s2: i16,
-    s3: i16,
-    s4: i16,
-    s5: i16,
-    s6: i16,
-    s7: i16,
-    s8: i16,
-    s9: i16,
-}
-
-impl Default for TenStates {
-    fn default() -> Self {
-        Self {
-            s0: 0,
-            s1: 0,
-            s2: 0,
-            s3: 0,
-            s4: 0,
-            s5: 0,
-            s6: 0,
-            s7: 0,
-            s8: 0,
-            s9: 0,
-        }
-    }
-}
-
-impl Object for TenStates {
-    const NAME: &str = "Ten States";
-    const GUID: u32 = 0x7F40_0002;
-}
-"#;
+    let ten_states = wrap_probe(
+        &[
+            "s0: i16 = 0",
+            "s1: i16 = 0",
+            "s2: i16 = 0",
+            "s3: i16 = 0",
+            "s4: i16 = 0",
+            "s5: i16 = 0",
+            "s6: i16 = 0",
+            "s7: i16 = 0",
+            "s8: i16 = 0",
+            "s9: i16 = 0",
+        ],
+        "",
+        "",
+    );
     let exp_ten = sims_antics::v2::expand_v2_source_to_objects("ten.antics", ten_states, &cfg)
         .expect("expand ten states");
     assert_eq!(exp_ten[0].manifest.attributes, 10);
 
-    let explicit_four = r#"struct ExplicitFour {
-    s0: i16,
-}
-
-impl Default for ExplicitFour {
-    fn default() -> Self {
-        Self {
-            s0: 0,
-        }
-    }
-}
-
-impl Object for ExplicitFour {
-    const NAME: &str = "Explicit Four";
-    const GUID: u32 = 0x7F40_0003;
-    const ATTRIBUTES: u16 = 4;
-}
-"#;
+    let explicit_four = wrap_probe(&["s0: i16 = 0"], "const ATTRIBUTES: u16 = 4;", "");
     let exp_four = sims_antics::v2::expand_v2_source_to_objects("four.antics", explicit_four, &cfg)
         .expect("expand explicit four");
     assert_eq!(exp_four[0].manifest.attributes, 4);
@@ -260,22 +225,14 @@ impl DeclarativeLockProbe {
     }
 }
 "#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("lock_probe.antics", src, &cfg)
-        .expect("expand lock probe");
-    // Verify redundant guard does not emit duplicate `stack.attr[0] != 0` checks inside `Can_LockRedundantGuard`.
-    let air = &expanded[0].air_source();
-    let redundant_tree = air
-        .split("tree ")
-        .find(|s| s.contains("Can_LockRedundantGuard"))
-        .expect("Can_LockRedundantGuard tree");
-    assert_eq!(
-        redundant_tree.matches("stack.attr[0] == 0").count()
-            + redundant_tree.matches("stack.attr[0] != 0").count(),
-        1,
-        "redundant leading !self.occupied must be deduplicated:\n{redundant_tree}"
-    );
-
     let compiled = compile_v2_source("lock_probe.antics", src, &cfg).expect("compile lock probe");
+    // A redundant leading `!self.occupied` in the guard is deduplicated: the guard tree matches
+    // the one the lock conjoins onto a plain `energy < 80`.
+    let guard = |label: &str| {
+        let tree = compiled.behaviors.values().find(|b| b.label == label);
+        format!("{:?}", tree.expect(label).instructions)
+    };
+    assert_eq!(guard("Can_LockRedundantGuard"), guard("Can_LockAndGuard"));
     let report = verify_object_safety(&compiled).expect("verify lock probe");
     assert!(
         report.is_ok(),
@@ -687,352 +644,200 @@ fn tiers_1_2_error_diagnostics() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "lock_non_bool",
-            r#"struct BadLockType {
-    count: i16,
-}
-
-impl Default for BadLockType {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for BadLockType {
-    const NAME: &str = "Bad Lock Type";
-    const GUID: u32 = 0x7F41_0001;
-}
-
-impl BadLockType {
+            wrap_probe(
+                &["count: i16 = 0"],
+                "",
+                r#"
     #[interaction("Go", lock = self.count)]
     fn go(&mut self, sim: &mut Sim) {
         sleep(1);
     }
-}
 "#,
+            ),
             "requires a bool state",
         ),
         (
             "lock_unknown",
-            r#"#[derive(Default)]
-struct BadLockField {}
-
-impl Object for BadLockField {
-    const NAME: &str = "Bad Lock Field";
-    const GUID: u32 = 0x7F41_0002;
-}
-
-impl BadLockField {
-    #[interaction("Go", lock = self.missing)]
-    fn go(&mut self, sim: &mut Sim) {
-        sleep(1);
-    }
-}
-"#,
+            wrap_tree(
+                r#"#[interaction("Go", lock = self.missing)] fn go(&mut self, sim: &mut Sim)"#,
+                "sleep(1);",
+            ),
             "unknown state 'missing'",
         ),
         (
             "lock_not_self",
-            r#"#[derive(Default)]
-struct BadLockBase {}
-
-impl Object for BadLockBase {
-    const NAME: &str = "Bad Lock Base";
-    const GUID: u32 = 0x7F41_0003;
-}
-
-impl BadLockBase {
-    #[interaction("Go", lock = sim.occupied)]
-    fn go(&mut self, sim: &mut Sim) {
-        sleep(1);
-    }
-}
-"#,
+            wrap_tree(
+                r#"#[interaction("Go", lock = sim.occupied)] fn go(&mut self, sim: &mut Sim)"#,
+                "sleep(1);",
+            ),
             "'lock' must name a bool field of 'self'",
         ),
         (
             "lock_reentrant",
-            r#"struct DoubleLock {
-    busy: bool,
-}
-
-impl Default for DoubleLock {
-    fn default() -> Self {
-        Self {
-            busy: false,
-        }
-    }
-}
-
-impl Object for DoubleLock {
-    const NAME: &str = "Double Lock";
-    const GUID: u32 = 0x7F41_0004;
-}
-
-impl DoubleLock {
+            wrap_probe(
+                &["busy: bool = false"],
+                "",
+                r#"
     #[interaction("Go", lock = self.busy)]
     fn go(&mut self, sim: &mut Sim) {
         with lock(self.busy) {
             sleep(1);
         }
     }
-}
 "#,
+            ),
             "re-entrant",
         ),
         (
             "dup_named_arg",
-            r#"fn f(a: i16, b: i16 = 1) -> i16 {
+            wrap_tree_with(
+                r#"fn f(a: i16, b: i16 = 1) -> i16 {
     return a + b;
 }
 
-#[derive(Default)]
-struct DupNamed {}
-
-impl Object for DupNamed {
-    const NAME: &str = "Dup Named";
-    const GUID: u32 = 0x7F41_0005;
-}
-
-impl DupNamed {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = f(1, a: 2);
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = f(1, a: 2);",
+            ),
             "named call argument 'a: ...' is not supported",
         ),
         (
             "pos_after_named",
-            r#"fn f(a: i16, b: i16) -> i16 {
+            wrap_tree_with(
+                r#"fn f(a: i16, b: i16) -> i16 {
     return a + b;
 }
 
-#[derive(Default)]
-struct PosAfterNamed {}
-
-impl Object for PosAfterNamed {
-    const NAME: &str = "Pos After Named";
-    const GUID: u32 = 0x7F41_0006;
-}
-
-impl PosAfterNamed {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = f(a: 1, 2);
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = f(a: 1, 2);",
+            ),
             "named call argument 'a: ...' is not supported",
         ),
         (
             "unknown_named_arg",
-            r#"fn f(a: i16) -> i16 {
+            wrap_tree_with(
+                r#"fn f(a: i16) -> i16 {
     return a;
 }
 
-#[derive(Default)]
-struct UnknownNamed {}
-
-impl Object for UnknownNamed {
-    const NAME: &str = "Unknown Named";
-    const GUID: u32 = 0x7F41_0007;
-}
-
-impl UnknownNamed {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = f(bogus: 1);
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = f(bogus: 1);",
+            ),
             "named call argument 'bogus: ...' is not supported",
         ),
         (
             "missing_required_arg",
-            r#"fn f(a: i16, b: i16 = 2) -> i16 {
+            wrap_tree_with(
+                r#"fn f(a: i16, b: i16 = 2) -> i16 {
     return a + b;
 }
 
-#[derive(Default)]
-struct MissingReq {}
-
-impl Object for MissingReq {
-    const NAME: &str = "Missing Req";
-    const GUID: u32 = 0x7F41_0008;
-}
-
-impl MissingReq {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = f();
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = f();",
+            ),
             "missing required argument 'a'",
         ),
         (
             "req_after_default",
-            r#"fn f(a: i16 = 1, b: i16) -> i16 {
+            wrap_probe_with(
+                r#"fn f(a: i16 = 1, b: i16) -> i16 {
     return a + b;
 }
 
-#[derive(Default)]
-struct ReqAfterDefault {}
-
-impl Object for ReqAfterDefault {
-    const NAME: &str = "Req After Default";
-    const GUID: u32 = 0x7F41_0009;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "cannot follow a parameter with a default value",
         ),
         (
             "mutref_default",
-            r#"fn f(x: &mut i16 = 0) {}
+            wrap_probe_with(
+                r#"fn f(x: &mut i16 = 0) {}
 
-#[derive(Default)]
-struct MutRefDefault {}
-
-impl Object for MutRefDefault {
-    const NAME: &str = "MutRef Default";
-    const GUID: u32 = 0x7F41_000A;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "cannot have a default value",
         ),
         (
             "i16_fn_returns_bool",
-            r#"fn bad() -> i16 {
+            wrap_tree_with(
+                r#"fn bad() -> i16 {
     return true;
 }
 
-#[derive(Default)]
-struct WrongRet {}
-
-impl Object for WrongRet {
-    const NAME: &str = "Wrong Ret";
-    const GUID: u32 = 0x7F41_000C;
-}
-
-impl WrongRet {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = bad();
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = bad();",
+            ),
             "returning 'i16' cannot return 'bool'",
         ),
         (
             "i16_fn_missing_return",
-            r#"fn bad(c: bool) -> i16 {
+            wrap_tree_with(
+                r#"fn bad(c: bool) -> i16 {
     if c {
         return 1;
     }
 }
 
-#[derive(Default)]
-struct MissingRet {}
-
-impl Object for MissingRet {
-    const NAME: &str = "Missing Ret";
-    const GUID: u32 = 0x7F41_000D;
-}
-
-impl MissingRet {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = bad(true);
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = bad(true);",
+            ),
             "does not return on all control-flow paths",
         ),
         (
             "i16_fn_used_as_bool",
-            r#"fn num() -> i16 {
+            wrap_tree_with(
+                r#"fn num() -> i16 {
     return 1;
 }
 
-#[derive(Default)]
-struct I16AsBool {}
-
-impl Object for I16AsBool {
-    const NAME: &str = "I16 As Bool";
-    const GUID: u32 = 0x7F41_000E;
-}
-
-impl I16AsBool {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+"#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"
         if num() {
             sleep(1);
         }
-    }
-}
 "#,
+            ),
             "returns 'i16' and cannot be used directly as a bool condition",
         ),
         (
             "unknown_skill",
-            r#"fn train(sim: &mut Sim, sk: Skill) {
+            wrap_tree_with(
+                r#"fn train(sim: &mut Sim, sk: Skill) {
     sim.skill[sk] += 10;
 }
 
-#[derive(Default)]
-struct BadSkill {}
-
-impl Object for BadSkill {
-    const NAME: &str = "Bad Skill";
-    const GUID: u32 = 0x7F41_000F;
-}
-
-impl BadSkill {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        train(sim, Skill::Alchemy);
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "train(sim, Skill::Alchemy);",
+            ),
             "unknown Skill::Alchemy",
         ),
         (
             "shadowed_skill_ident",
-            r#"#[derive(Default)]
-struct ShadowSkill {}
-
-impl Object for ShadowSkill {
-    const NAME: &str = "Shadow Skill";
-    const GUID: u32 = 0x7F41_0010;
-}
-
-impl ShadowSkill {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"
         let cooking: i16 = 5;
         sim.skill[cooking] += 10;
-    }
-}
 "#,
+            ),
             "variable 'cooking' is not a Skill",
         ),
         (
             "unknown_slot_ctor",
-            r#"#[derive(Default)]
-struct BadSlotCtor {}
-
-impl Object for BadSlotCtor {
-    const NAME: &str = "Bad Slot Ctor";
-    const GUID: u32 = 0x7F41_0011;
-}
-
-impl BadSlotCtor {
-    const FRONT: Slot = Slot::magic([0.0, 0.0, 0.0]);
-}
-"#,
+            wrap_object("const FRONT: Slot = Slot::magic([0.0, 0.0, 0.0]);"),
             "unknown Slot constructor 'Slot::magic'",
         ),
     ];

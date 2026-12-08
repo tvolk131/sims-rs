@@ -8,6 +8,7 @@
 //!
 //! Every object, identifier, string and GUID (`0x7E20_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -381,19 +382,13 @@ fn std_rel_try_helpers_build_the_chain_they_name_and_init_their_out_value() {
         "use std::rel::try_daily;\n\n",
         &sim_tree("        let x: i16;\n        let _ = try_daily(&mut x);\n        self.n = x;\n"),
     ));
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["may be read before it is initialized"]);
     // A user function of the same name is the user's: its `&mut` argument must be set first.
     let err = compile_err(&object(
         "",
         "    fn try_daily(v: &mut i16) -> bool {\n        *v = 1;\n        return true;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n    }",
     ));
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 }
 
 #[test]
@@ -474,10 +469,7 @@ fn std_rel_try_aliases_and_unused_locals_agree_with_the_compiler() {
     ] {
         let src = object(uses, &guarded);
         let err = compile_err(&src);
-        assert!(
-            err.contains("may be read before it is initialized"),
-            "{err}"
-        );
+        assert_contains_all(&err, &["may be read before it is initialized"]);
         assert_eq!(
             of_rule(&lint(&src), "uninitialized_local_read").len(),
             1,
@@ -583,10 +575,7 @@ fn only_the_built_in_std_rel_helpers_skip_the_out_values_init() {
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
-        assert!(
-            err.contains("may be read before it is initialized"),
-            "{err}"
-        );
+        assert_contains_all(&err, &["may be read before it is initialized"]);
     }
     let root = object(
         "fn try_daily(_v: &mut i16) -> bool {\n    return true;\n}\n\n",
@@ -596,10 +585,7 @@ fn only_the_built_in_std_rel_helpers_skip_the_out_values_init() {
         Ok(_) => panic!("a root named std::rel compiled an unset read"),
         Err(e) => e.to_string(),
     };
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 }
 
 /// `lint` judges a try helper's name against the scope of the body it is in, as the compiler

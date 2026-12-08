@@ -2,15 +2,9 @@
 //! the forms the lift writes internally build only in its own scope, and the v3.0 spellings
 //! build and lift back.
 
-use crate::v2_helpers::{air, compile_bytes, expect_err, lift_source};
+use crate::common::{assert_contains_all, assert_same_bytes};
+use crate::v2_helpers::{compile_bytes, expect_err, lift_source};
 use sims_antics::v2::lift_syntax_scope;
-
-/// Asserts `a` compiles to the `.air` and bytes of `b`.
-#[track_caller]
-fn same(a: &str, b: &str) {
-    assert_eq!(air(a), air(b));
-    assert!(compile_bytes(a) == compile_bytes(b), "bytes differ");
-}
 
 const HEAD: &str = "#[derive(Default)]\nstruct SynthProbe {\n    n: i16,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0322;\n}\n\nimpl SynthProbe {\n    #[bhav(id = 4096)]\n    fn main(&mut self) {\n";
 const TAIL: &str = "    }\n}\n";
@@ -86,10 +80,7 @@ fn the_lift_writes_handlers_as_event_param_loops() {
             ),
             behavioral,
         );
-        assert!(
-            read.contains("for event in Anim::new(3).event_param() {"),
-            "{read}"
-        );
+        assert_contains_all(&read, &["for event in Anim::new(3).event_param() {"]);
         assert!(!read.contains("play_events"), "{read}");
         let unread = lift_source(
             &probe(
@@ -97,10 +88,7 @@ fn the_lift_writes_handlers_as_event_param_loops() {
             ),
             behavioral,
         );
-        assert!(
-            unread.contains("for _ in Anim::new(3).event_param() {"),
-            "{unread}"
-        );
+        assert_contains_all(&unread, &["for _ in Anim::new(3).event_param() {"]);
     }
 }
 
@@ -209,12 +197,12 @@ fn a_cursor_move_quarantined_with_a_handles_last_use_builds_the_same() {
     };
     let plain = "        stack_obj = obj.attr[0];\n        if stack_obj.attr[2] >= 40 {\n            let obj: Object = slot_0;\n            obj.attr[9] = 3;\n        }\n        stack_obj = slot_0;\n";
     let wrapped = "        unsafe {\n            stack_obj = obj.attr[0];\n            if stack_obj.attr[2] >= 40 {\n                let obj: Object = slot_0;\n                obj.attr[9] = 3;\n            }\n            stack_obj = slot_0;\n        }\n";
-    same(&tree(wrapped), &tree(plain));
+    assert_same_bytes(&tree(wrapped), &tree(plain));
     // A block that declares a name keeps its scope, so it is one statement that moves the
     // cursor and reads the handle: cursor allocation (v3.1 Wave 3C) looks into it.
     let scoped = "        unsafe {\n            stack_obj = obj.attr[0];\n            let other: Object = slot_0;\n            other.attr[9] = 3;\n        }\n";
     let scoped_cursor = "        unsafe {\n            stack_obj = stack_obj.attr[0];\n            stack_obj = slot_0;\n            stack_obj.attr[9] = 3;\n        }\n";
-    same(&tree(scoped), &tree(scoped_cursor));
+    assert_same_bytes(&tree(scoped), &tree(scoped_cursor));
 }
 
 // --- the retired forms ---------------------------------------------------------------------------

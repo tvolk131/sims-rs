@@ -7,8 +7,8 @@
 //!
 //! Every object, identifier and GUID (`0x7E25_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, try_compile};
-use sims_antics::v2::PackResolverConfig;
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics_lift::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::{
@@ -116,15 +116,11 @@ fn each_literal_range_builds_the_hand_written_loop() {
         );
     }
     let repeat = tree("        for _ in 0..3 {\n            self.m += 1;\n        }");
-    let air = sims_antics::v2::expand_v2_source_to_objects(
-        "v2_25.antics",
-        &repeat,
-        &PackResolverConfig::default(),
-    )
-    .expect("expand")[0]
-        .air_source()
-        .clone();
-    assert!(air.contains("while __rep_0 < 3 {"), "{air}");
+    // An unnamed binding counts up a local of its own, tested at the head.
+    let counted = tree(
+        "        let mut c: i16 = 0;\n        while c < 3 {\n            self.m += 1;\n            c += 1;\n        }",
+    );
+    assert_eq!(compile_bytes(&repeat), compile_bytes(&counted));
 }
 
 /// The binding is read-only, as in Rust: writing it is refused as before.
@@ -383,8 +379,7 @@ fn the_lift_writes_range_loops() {
         let lifted = lift(&src, behavioral);
         let start = lifted.find("#[bhav(id = 4300").expect("tree 4300");
         let work = &lifted[start..];
-        assert!(work.contains("for i in 0..3 {"), "{lifted}");
-        assert!(work.contains(" in (1..6).rev() {"), "{lifted}");
+        assert_contains_all(work, &["for i in 0..3 {", " in (1..6).rev() {"]);
         assert_eq!(work.matches("inc_lt(&mut ").count(), 1, "{lifted}");
         assert!(!work.contains("dec_gt("), "{lifted}");
     }
@@ -406,10 +401,7 @@ fn a_draw_into_a_saved_self_local_forgets_it_held_self() {
     };
     compile_bytes(&with("x = self;"));
     let overwritten = compile_err(&with("x = 7;"));
-    assert!(
-        overwritten.contains("after 'stack_obj' moved"),
-        "{overwritten}"
-    );
+    assert_contains_all(&overwritten, &["after 'stack_obj' moved"]);
     for draw in [
         "random(&mut x, 2);",
         "x = random(2);",
@@ -462,8 +454,10 @@ fn the_lift_folds_the_let_a_counter_leaves_alone() {
         let lifted = lift(&src, behavioral);
         let start = lifted.find("#[bhav(id = 4300").expect("tree 4300");
         let work = &lifted[start..];
-        assert!(work.contains(" in (1..6).rev() {"), "{lifted}");
-        assert!(work.contains("let slot_0: i16 = self.attr_0;"), "{lifted}");
+        assert_contains_all(
+            work,
+            &[" in (1..6).rev() {", "let slot_0: i16 = self.attr_0;"],
+        );
     }
 }
 

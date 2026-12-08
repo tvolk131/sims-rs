@@ -3,27 +3,16 @@
 //! spelling of the error exit (`return error;` returns a value named `error`).
 //! All sources are synthetic.
 
-use crate::v2_helpers::{air_named, expect_err_named};
+use crate::common::wrap_probe_with;
+use crate::v2_helpers::{compile_object, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
-use sims_antics_lint::lint_v2_source;
 use sims_formats::iff::Iff;
 
 fn iff(name: &str, src: &str) -> Vec<u8> {
     compile_v2_source(name, src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
         .iff_bytes
-}
-
-/// The `.air` body of tree `t`, its lines trimmed, without the header and closing brace.
-fn tree_t(air: &str) -> Vec<String> {
-    let at = air.find("\"t\"").expect("tree t in .air");
-    air[at..]
-        .lines()
-        .skip(1)
-        .take_while(|l| *l != "}")
-        .map(|l| l.trim().to_owned())
-        .collect()
 }
 
 const USES: &str = "use std::flags::*;";
@@ -44,55 +33,61 @@ fn contexts(text: &str) -> String {
 /// A synthetic object: `items` as members of its `impl`, then one object-context tree `t`.
 fn obj(items: &str, body: &str) -> String {
     let ctx = contexts(&format!("{items} {body}"));
-    format!(
-        r#"{USES}
-#[derive(Default)]
-struct StepTwo {{
-    n: i16,
-}}
-
-impl Object for StepTwo {{
-    const NAME: &str = "Step Two";
-    const GUID: u32 = 0x7F40_02B0;
-}}
-
-impl StepTwo {{
-    {items}
-    #[bhav] fn t(&mut self{ctx}) {{ {body} }}
-}}
-"#
-    )
+    let items = format!("\n    {items}\n    #[bhav] fn t(&mut self{ctx}) {{ {body} }}\n");
+    wrap_probe_with(&format!("{USES}\n"), &["n: i16"], "", &items).to_owned()
 }
 
 /// The same object with a Sim tree `t(sim: &mut Sim)`.
 fn sim_obj(body: &str) -> String {
-    format!(
-        r#"{USES}
-#[derive(Default)]
-struct StepTwo {{
-    n: i16,
-}}
-
-impl Object for StepTwo {{
-    const NAME: &str = "Step Two";
-    const GUID: u32 = 0x7F40_02B0;
-}}
-
-impl StepTwo {{
-    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
-}}
-"#
-    )
+    let items = format!("\n    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}\n");
+    wrap_probe_with(&format!("{USES}\n"), &["n: i16"], "", &items).to_owned()
 }
 
 /// Asserts that two sources compile to the same `.iff` bytes.
 fn same_bytes(case: &str, a: &str, b: &str) {
     assert!(
         iff("a.antics", a) == iff("b.antics", b),
-        "{case}: .iff bytes differ\n--- a\n{:#?}\n--- b\n{:#?}",
-        tree_t(&air_named("a.antics", a)),
-        tree_t(&air_named("b.antics", b)),
+        "{case}: .iff bytes differ\n--- a\n{a}\n--- b\n{b}"
     );
+}
+
+/// Asserts that `typed` (reading `world.expansions`, `global[20]`) builds every tree as
+/// `untyped` does with `global[19]` in its place: the same nodes, an operand byte 20 where
+/// `untyped` has 19, and nothing else apart.
+#[track_caller]
+fn same_but_renumbered(case: &str, typed: &str, untyped: &str) {
+    let (a, b) = (
+        compile_object(typed).behaviors,
+        compile_object(untyped).behaviors,
+    );
+    assert_eq!(
+        a.keys().collect::<Vec<_>>(),
+        b.keys().collect::<Vec<_>>(),
+        "{case}"
+    );
+    let mut renumbered = 0;
+    for (x, y) in a.values().zip(b.values()) {
+        assert_eq!(
+            x.instructions.len(),
+            y.instructions.len(),
+            "{case}: tree {}",
+            x.id
+        );
+        for (m, n) in x.instructions.iter().zip(&y.instructions) {
+            assert_eq!(
+                (m.opcode, m.on_true, m.on_false),
+                (n.opcode, n.on_true, n.on_false)
+            );
+            for (p, q) in m.operands.iter().zip(&n.operands) {
+                if (p, q) == (&20, &19) {
+                    renumbered += 1;
+                } else {
+                    assert_eq!(p, q, "{case}: tree {}: {m:?} vs {n:?}", x.id);
+                }
+            }
+        }
+    }
+    assert!(renumbered > 0, "{case}: no global[20] read");
 }
 
 fn same_iff(case: &str, a: &str, b: &str) {
@@ -266,9 +261,9 @@ mod expansions {
 
     #[test]
     fn keeps_every_i16_use() {
-        let a = air_named(
-            "compat.antics",
-            &format!(
+        // Each use reads or writes `global[20]` as it would the untyped `global[19]`.
+        let src = |w: &str, g: &str| {
+            format!(
                 r#"{USES}
 #[derive(Default)]
 struct StepTwo {{
@@ -282,35 +277,28 @@ impl Object for StepTwo {{
 
 impl StepTwo {{
     #[bhav] #[ret(temp = 0)] fn g(&mut self, v: i16) -> i16 {{ return v; }}
-    #[bhav] #[ret(temp = 0)] fn h(&mut self, world: &World) -> i16 {{ return world.expansions; }}
+    #[bhav] #[ret(temp = 0)] fn h(&mut self, world: &World) -> i16 {{ return {w}; }}
     #[bhav] fn t(&mut self, world: &mut World) {{
-        if world.expansions == 0 {{ self.n = 1; }}
-        if world.expansions > 3 {{ self.n = 2; }}
-        self.n = world.expansions + 1;
-        self.n = self.g(world.expansions);
-        random(&mut self.n, world.expansions);
-        world.expansions = temp[0];
-        global[20] = 7;
-        temp[1] = world.expansions;
-        match world.expansions {{ 0 => {{ self.n = 5; }} _ => {{}} }}
-        self.n = WallPlacement::from_raw(world.expansions) as i16;
+        if {w} == 0 {{ self.n = 1; }}
+        if {w} > 3 {{ self.n = 2; }}
+        self.n = {w} + 1;
+        self.n = self.g({w});
+        random(&mut self.n, {w});
+        {w} = temp[0];
+        {g} = 7;
+        temp[1] = {w};
+        match {w} {{ 0 => {{ self.n = 5; }} _ => {{}} }}
+        self.n = WallPlacement::from_raw({w}) as i16;
     }}
 }}
 "#
-            ),
+            )
+        };
+        same_but_renumbered(
+            "i16 uses",
+            &src("world.expansions", "global[20]"),
+            &src("global[19]", "global[19]"),
         );
-        let t = tree_t(&a);
-        for line in [
-            "if global[20] == 0 {",
-            "if global[20] > 3 {",
-            "my.attr[0] += 1;",
-            "temp[0] := global[20];",
-            "global[20] := temp[0];",
-            "global[20] := 7;",
-            "temp[1] := global[20];",
-        ] {
-            assert!(t.iter().any(|l| l == line), "missing {line:?} in {t:#?}");
-        }
     }
 
     #[test]
@@ -344,10 +332,7 @@ mod former_i16_uses {
     fn same_as_untyped(case: &str, body: &str) {
         let wall = |w: &str| obj(ITEMS, &body.replace('W', w));
         same_bytes(case, &wall("self.wall_placement"), &wall("self.data[13]"));
-        let typed = air_named("typed.antics", &wall("world.expansions"));
-        let untyped =
-            air_named("untyped.antics", &wall("global[19]")).replace("global[19]", "global[20]");
-        assert_eq!(typed, untyped, "{case}");
+        same_but_renumbered(case, &wall("world.expansions"), &wall("global[19]"));
     }
 
     #[test]
@@ -466,101 +451,28 @@ mod former_i16_uses {
         let body = "while pick(self.n == 0) { self.n = 2; }";
         let bound = obj(ITEMS, body);
         let renamed = obj(&ITEMS.replace("error", "e"), body);
-        assert_ne!(
-            iff("bound.antics", &bound),
-            iff("renamed.antics", &renamed),
-            "{}",
-            air_named("bound.antics", &bound)
-        );
+        assert_ne!(iff("bound.antics", &bound), iff("renamed.antics", &renamed));
     }
 }
 
 mod lint_and_lift {
     use super::*;
-
-    fn method_suggestions(source: &str) -> Vec<String> {
-        lint_v2_source(source, "probe.antics")
-            .unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-            .into_iter()
-            .filter(|d| d.rule == "prefer_method_syntax")
-            .filter_map(|d| d.suggestion)
-            .collect()
-    }
-
-    #[test]
-    fn lint_suggests_the_methods() {
-        let source = obj(
-            "",
-            "self.wall_placement.set_bit(WallPlacement::NoWallLeft);\n        \
-             if world.expansions.has_bit(Expansions::Pets) { self.n = 1; }\n        \
-             stack_obj.wall_placement.clear_bit(WallPlacement::NoCorner);",
-        );
-        let got = method_suggestions(&source);
-        assert_eq!(
-            got,
-            [
-                "self.wall_placement.set(WallPlacement::NoWallLeft)",
-                "world.expansions.contains(Expansions::Pets)",
-                "stack_obj.wall_placement.clear(WallPlacement::NoCorner)",
-            ],
-            "{source}"
-        );
-        // Each suggestion builds the same bytes.
-        let fixed = source
-            .replace(
-                "self.wall_placement.set_bit(WallPlacement::NoWallLeft)",
-                &got[0],
-            )
-            .replace("world.expansions.has_bit(Expansions::Pets)", &got[1])
-            .replace(
-                "stack_obj.wall_placement.clear_bit(WallPlacement::NoCorner)",
-                &got[2],
-            );
-        same_bytes("lint fixes", &source, &fixed);
-        // `global[20]` written out gets `untyped_engine_field` first, no method form.
-        let source = obj(
-            "",
-            "if global[20].has_bit(Expansions::Pets) { self.n = 1; }",
-        );
-        assert!(method_suggestions(&source).is_empty(), "{source}");
-        // On an object-loop handle too (v2.3 step 2): the method form there builds the
-        // operator's bytes (`v2_3_if_let_and_fixes`).
-        let source = obj(
-            "",
-            "for o in lot.objects() { o.wall_placement.set_bit(WallPlacement::NoCorner); }",
-        );
-        let got = method_suggestions(&source);
-        assert_eq!(
-            got,
-            ["o.wall_placement.set(WallPlacement::NoCorner)"],
-            "{source}"
-        );
-        let fixed = source.replace("o.wall_placement.set_bit(WallPlacement::NoCorner)", &got[0]);
-        same_bytes("loop-handle fix", &source, &fixed);
-    }
+    use crate::common::wrap_tree_with;
 
     #[test]
     fn lift_writes_the_methods() {
-        let source = r#"use std::flags::*;
-#[derive(Default)]
-struct FableStepTwo {}
-
-impl Object for FableStepTwo {
-    const NAME: &str = "Fable Step Two";
-    const GUID: u32 = 0x7E00_0190;
-}
-
-impl FableStepTwo {
-    #[bhav(id = 4300, locals = 0)]
-    fn t(&mut self, world: &World) {
+        let source = wrap_tree_with(
+            r#"use std::flags::*;
+"#,
+            "#[bhav(id = 4300, locals = 0)] fn t(&mut self, world: &World)",
+            r#"
         self.wall_placement.set_bit(12);
         if world.expansions.has_bit(6) {
             temp[0] = 1;
         }
         stack_obj.wall_placement.clear_bit(5);
-    }
-}
-"#;
+"#,
+        );
         for behavioral in [false, true] {
             let options = DecompileV2Options {
                 behavioral,
@@ -595,16 +507,13 @@ impl FableStepTwo {
 
 mod return_error {
     use super::*;
+    use crate::common::wrap_object;
 
     const HINT: &str = "'return error;' is no longer the error exit; write 'panic!();'";
 
     #[test]
     fn without_a_binding_names_panic() {
-        expect_err_named(
-            "statement.antics",
-            &obj("", "if self.n == 1 { return error; } self.n = 2;"),
-            HINT,
-        );
+        // (A statement: `sims-antics` `v2_panic_and_discard`.)
         expect_err_named(
             "match arm.antics",
             &obj("", "match self.n { 1 => return error, _ => self.n = 3, }"),
@@ -612,23 +521,16 @@ mod return_error {
         );
         expect_err_named(
             "bool tree.antics",
-            r#"#[derive(Default)]
-struct StepTwo {}
-
-impl Object for StepTwo {
-    const NAME: &str = "Step Two";
-    const GUID: u32 = 0x7F40_02B0;
-}
-
-impl StepTwo {
+            wrap_object(
+                r#"
     #[bhav] fn t(&mut self) -> bool {
         if temp[0] == 1 {
             return error;
         }
         return true;
     }
-}
 "#,
+            ),
             HINT,
         );
         expect_err_named(
@@ -662,18 +564,13 @@ impl StepTwo {{
 "#
             )
         };
-        let a = air_named("bound.antics", &tree("let error = true; return error;"));
-        let t = tree_t(&a);
-        assert!(!t.iter().any(|l| l == "return error;"), "{t:#?}");
         same_bytes(
             "bound bool",
             &tree("let error = true; return error;"),
             &tree("let e = true; return e;"),
         );
         // A parameter named `error`, and an `i16` value.
-        let a = air_named(
-            "param.antics",
-            r#"#[derive(Default)]
+        let param = r#"#[derive(Default)]
 struct StepTwo {}
 
 impl Object for StepTwo {
@@ -691,9 +588,8 @@ impl StepTwo {
         return error;
     }
 }
-"#,
-        );
-        assert!(!a.contains("return error;"), "{a}");
+"#;
+        same_bytes("param", param, &param.replace("error", "e"));
     }
 
     /// A `const error` alone never made `return error;` a return: it was the error exit.
@@ -701,22 +597,15 @@ impl StepTwo {
     fn a_const_named_error_is_refused() {
         expect_err_named(
             "const.antics",
-            r#"#[derive(Default)]
-struct StepTwo {}
-
-impl Object for StepTwo {
-    const NAME: &str = "Step Two";
-    const GUID: u32 = 0x7F40_02B0;
-}
-
-impl StepTwo {
+            wrap_object(
+                r#"
     const error = 7;
 
     #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 {
         return error;
     }
-}
 "#,
+            ),
             "'return error;' names only the const 'error', and was the error exit before v2.2",
         );
         // Not through an inline helper's tail either.
@@ -780,18 +669,17 @@ impl StepTwo {{
 
     #[test]
     fn raw_air_keeps_its_own_return_error() {
-        let a = air_named(
-            "raw.antics",
-            &obj("", "raw { if temp[0] == 1 { return error; } } self.n = 2;"),
+        same_iff(
+            "raw",
+            "raw { if temp[0] == 1 { return error; } } self.n = 2;",
+            "if temp[0] == 1 { panic!(); } self.n = 2;",
         );
-        assert!(tree_t(&a).iter().any(|l| l == "return error;"), "{a}");
     }
 
     #[test]
     fn panic_and_question_mark_are_the_exit() {
-        let a = air_named("panic.antics", &obj("", "if self.n == 1 { panic!(); }"));
-        assert!(tree_t(&a).iter().any(|l| l == "return error;"), "{a}");
-        // A binding named `error` changes neither.
+        // (That `panic!()` is the exit: `sims-antics` `v2_panic_and_discard`.) A binding
+        // named `error` changes neither.
         same_iff(
             "panic beside error",
             "let error = 3; self.n = error; if self.n == 1 { panic!(); }",

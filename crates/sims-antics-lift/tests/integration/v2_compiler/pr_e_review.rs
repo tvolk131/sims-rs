@@ -1,36 +1,22 @@
 //! Review fixes for expression `match` and the zero-`raw` gaps.
 
 use super::*;
+use crate::common::{wrap_probe, wrap_probe_with};
 
 /// Review fixes: one-arm matches still read the scrutinee, `&mut` sprite cells fix their index
 /// at the call, and functionals see the four-word frame.
 #[test]
 fn pr_e_review_fixes_lower_soundly() {
-    let src = r#"fn bump(flag: &mut i16, i: &mut i16) {
+    let src = wrap_probe_with(
+        r#"fn bump(flag: &mut i16, i: &mut i16) {
     *i = 0;
     *flag = 1;
 }
 
-struct PrEReview {
-    n: i16,
-    k: i16,
-}
-
-impl Default for PrEReview {
-    fn default() -> Self {
-        Self {
-            n: 0,
-            k: 0,
-        }
-    }
-}
-
-impl Object for PrEReview {
-    const NAME: &str = "Pr E Review";
-    const GUID: u32 = 0x7F40_0170;
-}
-
-impl PrEReview {
+"#,
+        &["n: i16 = 0", "k: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4400, label = "One Arm")]
     fn one_arm(&mut self, sim: &mut Sim) {
         self.n = match sim.person[12] {
@@ -57,45 +43,40 @@ impl PrEReview {
         let p3: i16 = unsafe { param[3] };
         self.n = p3;
     }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "review.antics",
-        src,
-        &PackResolverConfig::default(),
-    )
-    .expect("expand review probe");
-    let air = &expanded[0].air_source();
-    let tree = |label: &str| {
-        let start = air
-            .find(&format!("\"{label}\""))
-            .unwrap_or_else(|| panic!("tree {label}:\n{air}"));
-        let end = air[start..].find("\n}\n").map_or(air.len(), |e| start + e);
-        &air[start..end]
-    };
+"#,
+    );
     // The wildcard-only match still reads its scrutinee once (a person cell read can fault).
-    assert!(tree("One Arm").contains("= my.person[12];"), "{air}");
-    // The reference keeps the index the call saw; the helper's `*i = 0` does not move it.
-    let sprite = tree("Sprite Ref");
-    let select = sprite
-        .lines()
-        .find(|l| l.trim_start().starts_with("temp[0] := "))
-        .unwrap_or_else(|| panic!("{sprite}"));
-    assert!(
-        select.contains("__ref_") && !select.contains("__v_i_"),
-        "{sprite}"
+    assert_same_tree(
+        src,
+        &src.replace(
+            "self.n = match sim.person[12] {\n            _ => 4\n        };",
+            "let s = sim.person[12];\n        self.n = 4;",
+        ),
+        4400,
     );
-    assert!(
-        sprite.find("= stack.attr[1];").expect("snapshot")
-            < sprite.find("__v_i_0 := 0;").expect("helper write"),
-        "the index snapshot is taken before the helper runs:\n{sprite}"
+    // The reference keeps the index the call saw (snapshot before the helper runs); the
+    // helper's `*i = 0` does not move it.
+    assert_same_tree(
+        src,
+        &src.replace(
+            "let i = self.k;\n        bump(&mut self.sprite_flags[i], &mut i);",
+            "let i: i16;\n        let r = self.k;\n        i = 0;\n        self.sprite_flags[r] = 1;",
+        ),
+        4401,
     );
-    assert!(tree("Pinned").contains("local[0] := stack_obj;"), "{air}");
+    // The pinned handle lives in `local[0]` itself.
+    assert_same_tree(
+        src,
+        &src.replace(
+            "let o = stack_obj;\n        stack_obj = sim;\n        PushInteraction::new(0, o)",
+            "unsafe {\n            local[0] = stack_obj;\n        }\n        stack_obj = sim;\n        PushInteraction::new(0, local[0])",
+        ),
+        4402,
+    );
     // `param[3]` is inside a functional's frame, and its header declares the four words.
-    assert!(air.contains("param[3]"), "{air}");
-    assert!(air.contains("(args: 4)"), "{air}");
-    compile_v2_source("review.antics", src, &PackResolverConfig::default())
+    let review = compile_v2_source("review.antics", src, &PackResolverConfig::default())
         .expect("the functional's header covers param[3]");
+    assert!(review.behaviors.values().any(|b| b.args == 4));
 
     // A helper argument bound to a tunable template param is a BCON read, not a constant: the
     // match inside the helper stays a run-time test.
@@ -133,35 +114,21 @@ impl Object for PrETuned {
 
 impl Tuned for PrETuned {}
 "#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "tuned.antics",
+    assert_same_tree(
         tuned,
-        &PackResolverConfig::default(),
-    )
-    .expect("expand tuned probe");
-    let air = &expanded[0].air_source();
-    assert!(air.contains(":= 31;") && air.contains(":= 17;"), "{air}");
+        &tuned.replace(
+            "self.n = pick(CYCLES);",
+            "self.n = match CYCLES {\n            3 => 31,\n            _ => 17\n        };",
+        ),
+        4096,
+    );
 
     // Trees whose bytes matter beyond `.air` semantics skip the backend pass: a raw block
     // (its literal calls may read the next instruction), or a literal call to a wide frame.
-    let layout = r#"struct PrELayout {
-    n: i16,
-}
-
-impl Default for PrELayout {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for PrELayout {
-    const NAME: &str = "Pr E Layout";
-    const GUID: u32 = 0x7F40_0172;
-}
-
-impl PrELayout {
+    let layout = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4410, label = "Wide", args = 6, format = 0x8002)]
     fn wide(&mut self, a: i16) {
         let p5: i16 = unsafe { param[5] };
@@ -180,25 +147,18 @@ impl PrELayout {
         self.wide(1);
         let unused = 5;
     }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "layout.antics",
-        layout,
-        &PackResolverConfig::default(),
-    )
-    .expect("expand layout probe");
-    let air = &expanded[0].air_source();
-    let tree = |label: &str| {
-        let start = air
-            .find(&format!("\"{label}\""))
-            .unwrap_or_else(|| panic!("tree {label}:\n{air}"));
-        let end = air[start..].find("\n}\n").map_or(air.len(), |e| start + e);
-        air[start..end].to_owned()
-    };
-    assert!(tree("With Raw").contains(" = 5;"), "{air}");
-    assert!(tree("Caller").contains("call 4410(1)"), "{air}");
-    assert!(tree("Caller").contains(" = 5;"), "{air}");
+"#,
+    );
+    // Each keeps its unread local, and the call keeps its literal argument.
+    assert_eq!(bhav_of(layout, 4411).locals, 1);
+    let caller = bhav_of(layout, 4412);
+    assert_eq!(caller.locals, 1);
+    let call = caller
+        .instructions
+        .iter()
+        .find(|n| n.opcode == 4410)
+        .expect("call 4410");
+    assert_eq!(call.operands, [1, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 #[test]

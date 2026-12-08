@@ -8,7 +8,7 @@ use sims_antics_lint::{
     ENUM_WILDCARD_ALL_COVERED, LINT_RULES, LintInput, Severity, diagnostics_to_json, lint_v2_paths,
     lint_v2_source, lint_v2_sources, render_diagnostic,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 mod consts;

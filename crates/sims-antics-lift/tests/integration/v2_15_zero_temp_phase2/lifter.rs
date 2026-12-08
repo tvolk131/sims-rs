@@ -1,6 +1,9 @@
 //! The Phase 2 lifter end to end.
 
 use super::*;
+use crate::common::assert_contains_all;
+use crate::common::wrap_probe;
+use crate::v2_helpers::lacks;
 
 // ============================================================================
 // 6. Phase 2 Lifter End-to-End Tests (`decompile_iff_to_v2_report`, `fmt`, `lint`)
@@ -10,24 +13,9 @@ use super::*;
 fn lifter_phase2_dead_temp_random_and_locals_from_zero() {
     // Non-Main private helper (args = 0, locals = 0) uses `random(&mut temp[0], 5)` and dead
     // temp[1] scratch; Main calls it and overwrites temp[0..2] before returning.
-    let src = r#"struct SynthRandomWidget {
-    attr_0: i16,
-    attr_1: i16,
-}
-
-impl Default for SynthRandomWidget {
-    fn default() -> Self {
-        Self {
-            attr_0: 0,
-            attr_1: 0,
-        }
-    }
-}
-
-impl Object for SynthRandomWidget {
-    const NAME: &str = "Synth Random Widget";
-    const GUID: u32 = 0x55AA_1501;
-    const PRICE: u16 = 100;
+    let src = wrap_probe(
+        &["attr_0: i16 = 0", "attr_1: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn run(&mut self) -> bool {
@@ -38,9 +26,8 @@ impl Object for SynthRandomWidget {
         temp[1] = 0;
         return true;
     }
-}
-
-impl SynthRandomWidget {
+"#,
+        r#"
     #[bhav(id = 4097, label = "roll and store", args = 0, locals = 0)]
     fn roll_and_store(&mut self) -> bool {
         random(&mut temp[0], 5);
@@ -50,8 +37,8 @@ impl SynthRandomWidget {
         self.attr_1 = temp[1];
         return true;
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_v2_source("synth_random_widget", src, &PackResolverConfig::default())
         .expect("compile synthetic widget");
     let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
@@ -74,15 +61,11 @@ impl SynthRandomWidget {
         );
     }
     check_fmt_and_lint("synth_random_widget_beh", &beh_report.source);
-    assert!(
-        !beh_report.source.contains("random(&mut temp["),
-        "expected dead random(&mut temp[0], 5) to be eliminated in behavioral mode:\n{}",
-        beh_report.source
-    );
-    assert!(
-        !beh_report.source.contains("temp[1] = self.attr_0"),
-        "expected dead temp[1] scratch in non-Main locals=0 helper to be promoted:\n{}",
-        beh_report.source
+    // expected dead random(&mut temp[0], 5) to be eliminated in behavioral mode
+    // expected dead temp[1] scratch in non-Main locals=0 helper to be promoted
+    lacks(
+        &beh_report.source,
+        &["random(&mut temp[", "temp[1] = self.attr_0"],
     );
 
     // Strict lift: every tree Identical, 0 lint warnings.
@@ -106,26 +89,9 @@ fn lifter_phase2_lever3_passthrough_and_multiexit_ret_temp_k() {
     // 2. Pass-through `#[temp(0)]` helper wrapping `run_tree_by_name(...)`.
     // 3. Private helper called with both an atomic arg and a compound arg in a `copy_staging`
     //    caller (atomic fallback in Stage 1 + compound fold in Stage 2 behavioral).
-    let src = r#"struct SynthLever3Widget {
-    attr_0: i16,
-    attr_1: i16,
-    attr_2: i16,
-}
-
-impl Default for SynthLever3Widget {
-    fn default() -> Self {
-        Self {
-            attr_0: 0,
-            attr_1: 0,
-            attr_2: 0,
-        }
-    }
-}
-
-impl Object for SynthLever3Widget {
-    const NAME: &str = "Synth Lever3 Widget";
-    const GUID: u32 = 0x55AA_1502;
-    const PRICE: u16 = 100;
+    let src = wrap_probe(
+        &["attr_0: i16 = 0", "attr_1: i16 = 0", "attr_2: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn run(&mut self) -> bool {
@@ -141,9 +107,8 @@ impl Object for SynthLever3Widget {
         temp[1] = 0;
         return true;
     }
-}
-
-impl SynthLever3Widget {
+"#,
+        r#"
     #[strings(id = 303)]
     const TREE_NAMES = &["SynthDynamicTarget"];
 
@@ -168,8 +133,8 @@ impl SynthLever3Widget {
         self.attr_2 = temp[0];
         return true;
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_v2_source("synth_lever3_widget", src, &PackResolverConfig::default())
         .expect("compile synth_lever3_widget");
     // Patch BHAV 4096 calls to 4098/4099 to `[0xFF; 8]` (temp-passing call convention used by
@@ -218,11 +183,8 @@ impl SynthLever3Widget {
         );
     }
     check_fmt_and_lint("synth_lever3_widget_beh", &beh_report.source);
-    assert!(
-        beh_report.source.contains("#[ret(temp = 1)]"),
-        "expected multi-exit #[ret(temp = 1)] lift:\n{}",
-        beh_report.source
-    );
+    // expected multi-exit #[ret(temp = 1)] lift
+    assert_contains_all(&beh_report.source, &["#[ret(temp = 1)]"]);
     assert!(
         beh_report
             .source
@@ -230,11 +192,8 @@ impl SynthLever3Widget {
         "expected pass-through #[temp(0)] lift on forward_event:\n{}",
         beh_report.source
     );
-    assert!(
-        beh_report.source.contains("self.apply_value(4)"),
-        "expected atomic apply_value(4) fold:\n{}",
-        beh_report.source
-    );
+    // expected atomic apply_value(4) fold
+    assert_contains_all(&beh_report.source, &["self.apply_value(4)"]);
 
     let strict_report =
         decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("strict decompile");

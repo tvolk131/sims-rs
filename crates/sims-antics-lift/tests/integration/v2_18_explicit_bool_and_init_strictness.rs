@@ -5,8 +5,11 @@
 //!
 //! Every object, identifier, string, and GUID (`0x7E18_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_probe, wrap_probe_with};
+use crate::v2_helpers::lacks;
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
-use sims_antics::v2::{PackResolverConfig, compile_v2_source, expand_v2_source_to_objects};
+use sims_antics::v2::{PackResolverConfig, compile_v2_source};
 use sims_antics_lift::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::{
     Applicability, LINT_RULES, LintInput, SEPARATE_LET_INIT, UNINITIALIZED_LOCAL_READ,
@@ -23,13 +26,6 @@ fn compile_err(src: &str) -> String {
     let err = compile_v2_source("v2_18.antics", src, &PackResolverConfig::default())
         .expect_err(&format!("expected compile error, succeeded:\n{src}"));
     err.message
-}
-
-fn expand_air(src: &str) -> String {
-    expand_v2_source_to_objects("v2_18.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected expand ok, got: {e}\n--- source ---\n{src}"))
-        .remove(0)
-        .air_source()
 }
 
 fn wrap_obj(members: &str) -> String {
@@ -55,10 +51,7 @@ fn void_bare_fn_and_impl_object_hooks_reject_value_returns_and_bool_tests() {
         let err = compile_err(&wrap_obj(&format!(
             "    #[bhav(id = 4300)]\n    fn work(&mut self) {{\n        {bad_ret}\n    }}"
         )));
-        assert!(
-            err.contains("void tree 'work' cannot return a value"),
-            "bad_ret={bad_ret}: {err}"
-        );
+        assert_contains_all(&err, &["void tree 'work' cannot return a value"]);
     }
 
     // Bare `impl Object` hooks (`init`/`run`/`load`/`reset`/`cleanup`) accept bare `return;`
@@ -215,10 +208,7 @@ fn explicit_bool_bhav_and_impl_object_hooks_enforce_return_paths() {
         "    fn init(&mut self) -> i16 {\n        return 1;\n    }",
         "",
     ));
-    assert!(
-        err.contains("lifecycle hook 'init' can only return 'bool'"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["lifecycle hook 'init' can only return 'bool'"]);
 
     // `empty` and `no_trailing_return` bypass the trailing-return requirement.
     let _ = compile_ok(&wrap_obj(
@@ -344,52 +334,30 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
             wrap_obj(members)
         };
         let err = compile_err(&src);
-        assert!(
-            err.contains("may be read before it is initialized"),
-            "case={case}: expected definite-init error, got: {err}"
-        );
+        // case=: expected definite-init error, got
+        assert_contains_all(&err, &["may be read before it is initialized"]);
     }
 
     // Free module helper function is also checked at declaration time.
     let free_fn_err = compile_err(
         "fn free_bad() -> i16 {\n    let x: i16;\n    x\n}\n\n#[derive(Default)]\nstruct SynthFree {}\n\nimpl Object for SynthFree {\n    const NAME: &str = \"Synth Free\";\n    const GUID: u32 = 0x7E18_0003;\n}\n\nimpl SynthFree {\n    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        temp[0] = free_bad();\n    }\n}\n",
     );
-    assert!(
-        free_fn_err.contains("may be read before it is initialized"),
-        "{free_fn_err}"
-    );
+    assert_contains_all(&free_fn_err, &["may be read before it is initialized"]);
 
     // Valid definite-init patterns compile cleanly: pure-out builtins, conditional out-params
     // on their guaranteed edge, exhaustive if/else, closed enum match, for...else, #[slot(N)],
     // and raw { local[N] } bodies.
-    let valid = r#"enum Mode {
+    let valid = wrap_probe_with(
+        r#"enum Mode {
     Off = 0,
     Low = 1,
     High = 2
 }
 
-struct SynthValidInit {
-    mode: Mode,
-    n: i16,
-    m: i16,
-}
-
-impl Default for SynthValidInit {
-    fn default() -> Self {
-        Self {
-            mode: Mode::Off,
-            n: 0,
-            m: 0,
-        }
-    }
-}
-
-impl Object for SynthValidInit {
-    const NAME: &str = "Synth Valid Init";
-    const GUID: u32 = 0x7E18_0004;
-}
-
-impl SynthValidInit {
+"#,
+        &["mode: Mode = Mode::Off", "n: i16 = 0", "m: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)]
     fn good(&mut self, sim: &mut Sim, lot: &Lot) {
         // Pure-out builtins
@@ -439,8 +407,8 @@ impl SynthValidInit {
         #[slot(7)] let pinned: i16;
         self.m = pinned;
     }
-}
-"#;
+"#,
+    );
     let _ = compile_ok(valid);
 }
 
@@ -466,11 +434,6 @@ fn sound_dead_store_elision_drops_overwritten_zero_init_while_preserving_live_ze
     let live_zero = wrap_obj(
         "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut count: i16 = 0;\n        while count < 4 {\n            self.m += 1;\n            count += 1;\n        }\n    }",
     );
-    let air = expand_air(&live_zero);
-    assert!(
-        air.contains("= 0;"),
-        "live `= 0` initializer must remain in lowered AIR:\n{air}"
-    );
     let compiled = compile_ok(&live_zero);
     // The BHAV must contain an Expression assigning literal 0 to local[0] (opcode 2, op 5).
     let has_zero_store = compiled.behaviors[&4300].instructions.iter().any(|ins| {
@@ -492,24 +455,10 @@ fn live_zero_init_survives_polluted_frame_storage_in_sims_vm() {
     // in `frame_storage`. `count_loop` then runs in a new frame with `let mut count: i16 = 0;`.
     // Because live `= 0` is preserved (not unsafely elided), `count_loop` runs all 4 iterations
     // and sets `self.hits = 4`.
-    let src = r#"struct FrameStorageProbe {
-    hits: i16,
-}
-
-impl Default for FrameStorageProbe {
-    fn default() -> Self {
-        Self {
-            hits: 0,
-        }
-    }
-}
-
-impl Object for FrameStorageProbe {
-    const NAME: &str = "Frame Storage Probe";
-    const GUID: u32 = 0x7E18_0005;
-}
-
-impl FrameStorageProbe {
+    let src = wrap_probe(
+        &["hits: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300, label = "Pollute")]
     fn pollute(&mut self) {
         let a: i16 = 99;
@@ -533,8 +482,8 @@ impl FrameStorageProbe {
         self.pollute();
         self.count_loop();
     }
-}
-"#;
+"#,
+    );
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("v2-18-frame-storage-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -617,20 +566,13 @@ fn separate_let_init_lint_and_autofix_fold_cleanly_with_same_bytes() {
     })
     .expect("fix ok");
     assert!(fixed.changed);
-    assert!(
-        fixed.fixed_source.contains("let a: i16 = 5;"),
-        "{}",
-        fixed.fixed_source
-    );
-    assert!(
-        fixed.fixed_source.contains("let mut b: i16 = self.n + a;"),
-        "{}",
-        fixed.fixed_source
-    );
-    assert!(
-        fixed.fixed_source.contains("#[slot(2)] let s: i16 = 14;"),
-        "{}",
-        fixed.fixed_source
+    assert_contains_all(
+        &fixed.fixed_source,
+        &[
+            "let a: i16 = 5;",
+            "let mut b: i16 = self.n + a;",
+            "#[slot(2)] let s: i16 = 14;",
+        ],
     );
     assert_eq!(
         compile_ok(&src).iff_bytes,
@@ -690,22 +632,9 @@ fn separate_let_init_lint_and_autofix_fold_cleanly_with_same_bytes() {
 
 #[test]
 fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
-    let src = r#"struct SynthLiftStrict {
-    level: i16,
-}
-
-impl Default for SynthLiftStrict {
-    fn default() -> Self {
-        Self {
-            level: 0,
-        }
-    }
-}
-
-impl Object for SynthLiftStrict {
-    const NAME: &str = "Synth Lift Strict";
-    const GUID: u32 = 0x7E18_0006;
-    const PRICE: u16 = 25;
+    let src = wrap_probe(
+        &["level: i16 = 0"],
+        r#"    const PRICE: u16 = 25;
 
     fn run(&mut self) {
         loop {
@@ -713,9 +642,8 @@ impl Object for SynthLiftStrict {
             self.work();
         }
     }
-}
-
-impl SynthLiftStrict {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Is Ready")]
     fn is_ready(&self) -> bool {
         if self.level < 3 {
@@ -744,8 +672,8 @@ impl SynthLiftStrict {
     fn can_interaction_use(&self, sim: &Sim) -> bool {
         self.level < 10
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_ok(src);
     let iff = Iff::parse(compiled.iff_bytes).expect("parse iff");
     for behavioral in [false, true] {
@@ -771,11 +699,8 @@ impl SynthLiftStrict {
             report.trees,
             report.source
         );
-        assert!(
-            report.source.contains("fn is_ready(&self) -> bool {"),
-            "expected explicit -> bool on is_ready:\n{}",
-            report.source
-        );
+        // expected explicit -> bool on is_ready
+        assert_contains_all(&report.source, &["fn is_ready(&self) -> bool {"]);
         assert!(
             report
                 .source
@@ -783,11 +708,8 @@ impl SynthLiftStrict {
             "expected explicit -> bool on TTAB guard:\n{}",
             report.source
         );
-        assert!(
-            !report.source.contains("let slot_0: i16;\n"),
-            "expected separate let+init to be folded:\n{}",
-            report.source
-        );
+        // expected separate let+init to be folded
+        lacks(&report.source, &["let slot_0: i16;\n"]);
         let formatted = format_v2_source(&report.source).expect("fmt");
         assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
         let diags = crate::common::without_advisory(
@@ -815,10 +737,8 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
     }"#,
     );
     let err = compile_err(&raw_jump_skip);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "raw jump skipping init must fail: {err}"
-    );
+    // raw jump skipping init must fail
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     let raw_comment_mention = wrap_obj(
         r#"    #[bhav(id = 4300)]
@@ -829,10 +749,8 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
     }"#,
     );
     let err = compile_err(&raw_comment_mention);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "raw comment containing local name must not initialize it: {err}"
-    );
+    // raw comment containing local name must not initialize it
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     let raw_jump_before_init = wrap_obj(
         r#"    #[bhav(id = 4300)]
@@ -859,10 +777,8 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
     }"#,
     );
     let err = compile_err(&defer_lifo_bad);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "older deferred write must not mask newer deferred read: {err}"
-    );
+    // older deferred write must not mask newer deferred read
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     let defer_lifo_good = wrap_obj(
         r#"    #[bhav(id = 4300)]
@@ -892,10 +808,8 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
     }"#,
     );
     let err = compile_err(&shadow_for_break);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "shadowed for binding must not initialize outer local: {err}"
-    );
+    // shadowed for binding must not initialize outer local
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     let shadow_if_let_break = wrap_obj(
         r#"    #[bhav(id = 4300)]
@@ -914,10 +828,8 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
     }"#,
     );
     let err = compile_err(&shadow_if_let_break);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "break inside shadowed if-let-some must record unwritten break: {err}"
-    );
+    // break inside shadowed if-let-some must record unwritten break
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     // 4. P2: imported helper checked in its own defining module's namespace, not the importer's.
     let mut cfg = PackResolverConfig::default();
@@ -925,38 +837,25 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
         "crate::helpers".to_owned(),
         "pub fn pick() -> i16 {\n    let x: i16;\n    random(&mut x, 2);\n    x\n}\n".to_owned(),
     );
-    let main_src = r#"use crate::helpers::pick;
+    let main_src = wrap_probe_with(
+        r#"use crate::helpers::pick;
 
 fn random(dst: &mut i16, limit: i16) {
     *dst = limit;
 }
 
-struct ImportedHelperProbe {
-    n: i16,
-}
-
-impl Default for ImportedHelperProbe {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for ImportedHelperProbe {
-    const NAME: &str = "Imported Helper Probe";
-    const GUID: u32 = 0x7E18_0042;
-}
-
-impl ImportedHelperProbe {
+"#,
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)]
     fn f(&mut self) {
         let mut y: i16 = 0;
         random(&mut y, 3);
         self.n = pick() + y;
     }
-}
-"#;
+"#,
+    );
     compile_v2_source("main.antics", main_src, &cfg)
         .expect("imported helper calling builtin random must pass even if importer shadows random");
 
@@ -990,9 +889,10 @@ impl BaseBoolHook for DerivedVoidHook {{}}
 "#
         );
         let err = compile_err(&mixed);
-        assert!(
-            err.contains(&format!("lifecycle hook '{hook}' inherits '-> bool'")),
-            "hook={hook}: expected merged -> bool error, got: {err}"
+        // hook=: expected merged -> bool error, got
+        assert_contains_all(
+            &err,
+            &[&format!("lifecycle hook '{hook}' inherits '-> bool'")],
         );
     }
 
@@ -1079,10 +979,8 @@ fn review_round2_regressions_defer_mutated_flags_and_bare_or_raw_jump_targets() 
     }"#,
     );
     let err = compile_err(&defer_mutated_flag_stmt);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "flag mutated after defer registration must fail: {err}"
-    );
+    // flag mutated after defer registration must fail
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     let defer_mutated_flag_newer_defer = wrap_obj(
         r#"    #[bhav(id = 4300)]
@@ -1102,10 +1000,8 @@ fn review_round2_regressions_defer_mutated_flags_and_bare_or_raw_jump_targets() 
     }"#,
     );
     let err = compile_err(&defer_mutated_flag_newer_defer);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "flag mutated in newer defer must fail: {err}"
-    );
+    // flag mutated in newer defer must fail
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     // Unmutated flag still validly guards a deferred read.
     let defer_unmutated_flag = wrap_obj(
@@ -1138,10 +1034,8 @@ fn review_round2_regressions_defer_mutated_flags_and_bare_or_raw_jump_targets() 
     }"#,
     );
     let err = compile_err(&raw_bare_label_skip);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "bare label raw jump skipping init must fail: {err}"
-    );
+    // bare label raw jump skipping init must fail
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 
     let raw_numeric_target_skip = wrap_obj(
         r#"    #[bhav(id = 4300)]
@@ -1153,8 +1047,6 @@ fn review_round2_regressions_defer_mutated_flags_and_bare_or_raw_jump_targets() 
     }"#,
     );
     let err = compile_err(&raw_numeric_target_skip);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "raw(N) jump skipping init must fail: {err}"
-    );
+    // raw(N) jump skipping init must fail
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 }

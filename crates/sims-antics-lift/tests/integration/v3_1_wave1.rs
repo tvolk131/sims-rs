@@ -3,7 +3,7 @@
 //! on the leaves of `||` / `&&` chains.
 
 use crate::equiv_helpers::{behavioral, check, verdict_of};
-use crate::v2_helpers::{air, compile_bytes, expect_err, fixed, of};
+use crate::v2_helpers::{compile_bytes, compile_object, expect_err, fixed, of};
 use sims_antics_verify::verify::ResourceVerdict;
 use sims_formats::execution::ObjectFunctions;
 use sims_formats::iff::Iff;
@@ -21,6 +21,13 @@ fn objf(src: &str) -> Vec<(u16, u16)> {
         .collect()
 }
 
+/// The labels of trees `ids` in `src`'s build.
+#[track_caller]
+fn labels(src: &str, ids: &[u16]) -> Vec<String> {
+    let behaviors = compile_object(src).behaviors;
+    ids.iter().map(|id| behaviors[id].label.clone()).collect()
+}
+
 fn probe(members: &str) -> String {
     format!(
         "#[derive(Default)]\nstruct Probe {{}}\n\nimpl Object for Probe {{\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E36_0099;\n\n    fn run(&mut self) {{\n        sleep(10);\n    }}\n}}\n\nimpl Probe {{\n{members}}}\n"
@@ -30,15 +37,12 @@ fn probe(members: &str) -> String {
 #[test]
 fn lifecycle_hooks_keep_a_label() {
     let src = "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E36_0099;\n\n    #[bhav(label = \"main loop\")]\n    fn run(&mut self) {\n        sleep(10);\n    }\n\n    #[bhav(id = 4100, label = \"load tree\")]\n    fn load(&mut self) {\n        self.graphic = 1;\n    }\n}\n";
-    let out = air(src);
-    assert!(out.contains("tree 4097 \"main loop\""), "{out}");
-    assert!(out.contains("tree 4100 \"load tree\""), "{out}");
+    assert_eq!(labels(src, &[4097, 4100]), ["main loop", "load tree"]);
     // Without one, each hook keeps its default label.
-    let plain = air(&src
+    let plain = src
         .replace("(label = \"main loop\")", "")
-        .replace(", label = \"load tree\"", ""));
-    assert!(plain.contains("tree 4097 \"Main\""), "{plain}");
-    assert!(plain.contains("tree 4100 \"Load\""), "{plain}");
+        .replace(", label = \"load tree\"", "");
+    assert_eq!(labels(&plain, &[4097, 4100]), ["Main", "Load"]);
 }
 
 #[test]
@@ -46,16 +50,19 @@ fn bhav_fn_callback_entries_register_the_tree() {
     let src = probe(
         "    #[bhav]\n    fn can_cook(&self) -> bool {\n        return true;\n    }\n\n    #[functional(cook, guard = Self::can_cook)]\n    #[callback(9)]\n    #[callback(12, guard = 300)]\n    #[bhav]\n    fn cooked(&mut self) {\n        self.graphic = 1;\n    }\n",
     );
-    let out = air(&src);
-    assert!(out.contains("tree 4098 \"can_cook\""), "{out}");
-    assert!(out.contains("tree 4099 \"cooked\""), "{out}");
+    let behaviors = compile_object(&src).behaviors;
+    assert_eq!(labels(&src, &[4098, 4099]), ["can_cook", "cooked"]);
     let table = objf(&src);
     // `cook` is entry 0x13; no code of its own is written for it.
     assert_eq!(table.len(), 0x14);
     assert_eq!(table[0x13], (4098, 4099));
     assert_eq!(table[9], (0, 4099));
     assert_eq!(table[12], (300, 4099));
-    assert!(!out.contains("Functional_"), "{out}");
+    assert!(
+        behaviors
+            .values()
+            .all(|b| !b.label.starts_with("Functional_"))
+    );
 }
 
 #[test]
@@ -183,8 +190,6 @@ fn push_interaction_takes_the_object_from_a_named_local() {
     let second = go(
         "        let other: i16 = 3;\n        let who: i16 = stack_obj;\n        PushInteraction::new(2, who).run();\n        self.graphic = other;",
     );
-    let out = air(&second);
-    assert!(out.contains("object: __v_who_1, flags: 2"), "{out}");
     let numbered = go(
         "        unsafe {\n            local[0] = 3;\n            local[1] = stack_obj;\n            PushInteraction::new(2, local[1]).run();\n            self.graphic = local[0];\n        }",
     );

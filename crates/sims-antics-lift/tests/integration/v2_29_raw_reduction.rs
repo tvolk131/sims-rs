@@ -4,20 +4,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E29_xxxx`) here is synthetic.
 
-use crate::v2_helpers::{keeps_raw, lifts_to, lifts_to_in_each_mode};
-use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects};
-
-/// The `.air` of the object's tree 4300.
-fn air(src: &str) -> String {
-    let air = expand_v2_source_to_objects("v2_29.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected lower ok, got: {e}\n{src}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source();
-    let start = air.find("tree 4300").expect("tree 4300");
-    air[start..].to_owned()
-}
+use crate::v2_helpers::{compile_bytes, keeps_raw, lifts_to, lifts_to_in_each_mode};
 
 /// An object whose tree 4300 runs `body`.
 fn object(body: &str) -> String {
@@ -34,15 +21,14 @@ fn object_in(ctx: &str, body: &str) -> String {
 /// `let _ = x.is_type(..);` is the one type test node, both of whose exits go on.
 #[test]
 fn a_discarded_type_test_is_the_one_node() {
-    let text = air(&object(
-        "        let _ = stack_obj.is_type(0x7E29_0002);\n        self.mood = 1;",
-    ));
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let test = lines
-        .iter()
-        .position(|l| l.starts_with("if test_object_type("))
-        .unwrap_or_else(|| panic!("{text}"));
-    assert_eq!(lines[test + 1], "}", "{text}");
+    assert_eq!(
+        compile_bytes(&object(
+            "        let _ = stack_obj.is_type(0x7E29_0002);\n        self.mood = 1;"
+        )),
+        compile_bytes(&object(
+            "        raw {\n            test_object_type(0x7E29_0002, stack_obj);\n        }\n        self.mood = 1;"
+        )),
+    );
 }
 
 /// The lift spells a discarded type test as `let _ = ..`, in strict and in behavioral mode.

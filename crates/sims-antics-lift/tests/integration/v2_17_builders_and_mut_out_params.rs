@@ -1,14 +1,20 @@
 //! Track 8 clean-slate v2 redesign: Noun Builders, `&mut` out-params, zero named call arguments,
 //! and `std::prelude` convenience verbs (`animate`, `route_to`, `snap`) with `LintFix` shorthands.
 
-use sims_antics::v2::{
-    PackResolverConfig, compile_v2_source, expand_v2_source_to_objects, format_v2_source,
+use crate::common::assert_contains_all;
+use crate::common::{
+    wrap_main, wrap_object, wrap_object_with, wrap_probe, wrap_probe_with, wrap_sim_main,
+    wrap_tree, wrap_tree_with,
 };
+use crate::equiv_helpers::behavioral;
+use crate::v2_helpers::lacks;
+use sims_antics::v2::{PackResolverConfig, compile_v2_source, format_v2_source};
 use sims_antics_lift::{DecompileV2Options, decompile_iff_to_v2_report};
 use sims_antics_lint::lint_v2_source;
 use sims_antics_lint::{
     PREFER_ANIMATE_SHORTHAND, PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, apply_fix_plan_raw,
 };
+use sims_antics_verify::verify::{EquivResult, LiveContext, check_bhav_live_equivalent};
 use sims_formats::iff::Iff;
 
 fn compile_ok(src: &str) -> Vec<u8> {
@@ -17,13 +23,13 @@ fn compile_ok(src: &str) -> Vec<u8> {
         .iff_bytes
 }
 
-fn lower_air(src: &str) -> String {
-    expand_v2_source_to_objects("test.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected lower ok, got: {e}\n{src}"))
-        .into_iter()
-        .next()
-        .expect("at least one object")
-        .air_source()
+/// Tree 4096 of `src`.
+fn tree_4096(src: &str) -> sims_antics::ir::BhavChunk {
+    compile_v2_source("test.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n{src}"))
+        .behaviors
+        .remove(&4096)
+        .expect("tree 4096")
 }
 
 fn compile_err(src: &str) -> String {
@@ -37,96 +43,27 @@ fn compile_err(src: &str) -> String {
 fn rejects_named_call_arguments_everywhere() {
     let cases = [
         // User function call with named arg
-        r#"
+        wrap_tree_with(
+            r#"
 fn helper(x: i16, y: i16) {}
-#[derive(Default)]
-struct NamedCallReject1 {}
-
-impl Object for NamedCallReject1 {
-    const NAME: &str = "Named Call Reject 1";
-    const GUID: u32 = 0x7E00_0401;
-}
-
-impl NamedCallReject1 {
-    #[bhav(id = 4096)]
-    fn main(&mut self) {
-        helper(1, y: 2);
-    }
-}
 "#,
+            "#[bhav(id = 4096)] fn main(&mut self)",
+            "helper(1, y: 2);",
+        ),
         // Primitive call with named arg
-        r#"
-#[derive(Default)]
-struct NamedCallReject2 {}
-
-impl Object for NamedCallReject2 {
-    const NAME: &str = "Named Call Reject 2";
-    const GUID: u32 = 0x7E00_0402;
-}
-
-impl NamedCallReject2 {
-    #[bhav(id = 4096)]
-    fn main(&mut self, sim: &mut Sim) {
-        debit_funds(10, category: 5);
-    }
-}
-"#,
+        wrap_sim_main("debit_funds(10, category: 5);"),
         // Sound::fwav with named arg
-        r#"
-#[derive(Default)]
-struct NamedCallReject3 {}
-
-impl Object for NamedCallReject3 {
-    const NAME: &str = "Named Call Reject 3";
-    const GUID: u32 = 0x7E00_0403;
-}
-
-impl NamedCallReject3 {
-    const chime: Sound = Sound::fwav(1, wav: "bell");
-}
-"#,
+        wrap_object(r#"const chime: Sound = Sound::fwav(1, wav: "bell");"#),
         // Sprite::procedural with named arg
-        r#"
-#[derive(Default)]
-struct NamedCallReject4 {}
-
-impl Object for NamedCallReject4 {
-    const NAME: &str = "Named Call Reject 4";
-    const GUID: u32 = 0x7E00_0404;
-    const SPRITE: Sprite = Sprite::procedural("chair", primary: #112233, accent: #445566, trim: #778899);
-}
-"#,
+        wrap_probe(
+            &[],
+            r#"const SPRITE: Sprite = Sprite::procedural("chair", primary: #112233, accent: #445566, trim: #778899);"#,
+            "",
+        ),
         // Slot::routing with named arg
-        r#"
-#[derive(Default)]
-struct NamedCallReject5 {}
-
-impl Object for NamedCallReject5 {
-    const NAME: &str = "Named Call Reject 5";
-    const GUID: u32 = 0x7E00_0405;
-}
-
-impl NamedCallReject5 {
-    const front: Slot = Slot::routing([0.0, -0.7, 0.0], facing: north);
-}
-"#,
+        wrap_object("const front: Slot = Slot::routing([0.0, -0.7, 0.0], facing: north);"),
         // Builder constructor with named arg
-        r#"
-#[derive(Default)]
-struct NamedCallReject6 {}
-
-impl Object for NamedCallReject6 {
-    const NAME: &str = "Named Call Reject 6";
-    const GUID: u32 = 0x7E00_0406;
-}
-
-impl NamedCallReject6 {
-    #[bhav(id = 4096)]
-    fn main(&mut self) {
-        Dialog::ok(title: "Hi", message: "There").show();
-    }
-}
-"#,
+        wrap_main(r#"Dialog::ok(title: "Hi", message: "There").show();"#),
     ];
 
     for (idx, src) in cases.iter().enumerate() {
@@ -140,19 +77,14 @@ impl NamedCallReject6 {
 
 #[test]
 fn all_nineteen_noun_builders_and_typed_flags_compile() {
-    let src = r#"use std::engine::{AnimTable, BudgetCategory, BurnMode, CreateMode, DialogKind, GenericRoutine, InventoryOp, LookMode, NamedTreeMode, RefreshMode, RelColumn, RelFacing, RelLocation, Species, };
+    let src = wrap_probe_with(
+        r#"use std::engine::{AnimTable, BudgetCategory, BurnMode, CreateMode, DialogKind, GenericRoutine, InventoryOp, LookMode, NamedTreeMode, RefreshMode, RelColumn, RelFacing, RelLocation, Species, };
 use std::flags::{AnimFlags, BurnFlags, CreateFlags, FindBestFlags, FindLocationFlags, GoToRelFlags, RemoveFlags, RouteFlags, SnapFlags, SpecialEffectFlags, };
 
-#[derive(Default)]
-struct AllBuildersShowcase {}
-
-impl Object for AllBuildersShowcase {
-    const NAME: &str = "All Builders Showcase";
-    const GUID: u32 = 0x7E00_0410;
-    const SPRITE: Sprite = Sprite::procedural("chair", #112233, #445566, #778899);
-}
-
-impl AllBuildersShowcase {
+"#,
+        &[],
+        r#"const SPRITE: Sprite = Sprite::procedural("chair", #112233, #445566, #778899);"#,
+        r#"
     const DING: Sound = Sound::fwav(1, "ding");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(south).sitting();
@@ -291,8 +223,8 @@ impl AllBuildersShowcase {
     fn do_refresh(&mut self) {
         self.refresh(RefreshMode::RecountRoom);
     }
-}
-"#;
+"#,
+    );
 
     let bytes = compile_ok(src);
     assert!(!bytes.is_empty());
@@ -344,15 +276,8 @@ impl MutOutReject {{
 
 #[test]
 fn prelude_verbs_match_builder_bytes_including_inside_cancel_on_abort() {
-    let builder_src = r#"#[derive(Default)]
-struct PreludeParity {}
-
-impl Object for PreludeParity {
-    const NAME: &str = "Prelude Parity";
-    const GUID: u32 = 0x7E00_0430;
-}
-
-impl PreludeParity {
+    let builder_src = wrap_object(
+        r#"
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
@@ -375,17 +300,10 @@ impl PreludeParity {
         }
         return true;
     }
-}
-"#;
-    let prelude_src = r#"#[derive(Default)]
-struct PreludeParity {}
-
-impl Object for PreludeParity {
-    const NAME: &str = "Prelude Parity";
-    const GUID: u32 = 0x7E00_0430;
-}
-
-impl PreludeParity {
+"#,
+    );
+    let prelude_src = wrap_object(
+        r#"
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
@@ -408,8 +326,8 @@ impl PreludeParity {
         }
         return true;
     }
-}
-"#;
+"#,
+    );
     let b1 = compile_ok(builder_src);
     let b2 = compile_ok(prelude_src);
     assert_eq!(
@@ -420,15 +338,8 @@ impl PreludeParity {
 
 #[test]
 fn prelude_shorthand_lint_and_fix_and_shadowing() {
-    let src = r#"#[derive(Default)]
-struct ShorthandLint {}
-
-impl Object for ShorthandLint {
-    const NAME: &str = "Shorthand Lint";
-    const GUID: u32 = 0x7E00_0431;
-}
-
-impl ShorthandLint {
+    let src = wrap_object(
+        r#"
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
@@ -449,8 +360,8 @@ impl ShorthandLint {
         temp[0] = ev;
         return true;
     }
-}
-"#;
+"#,
+    );
     let orig_bytes = compile_ok(src);
     let diags = lint_v2_source(src, "test.antics").expect("lint ok");
     let rules: Vec<&str> = diags.iter().map(|d| d.rule).collect();
@@ -480,13 +391,10 @@ impl ShorthandLint {
         .filter_map(|d| d.fix.as_ref())
         .collect();
     let applied = apply_fix_plan_raw(src, &fixes).expect("apply fix ok");
-    assert!(
-        applied.source.contains("route_to(FRONT)"),
-        "{}",
-        applied.source
+    assert_contains_all(
+        &applied.source,
+        &["route_to(FRONT)", "snap(FRONT)", "animate(5);"],
     );
-    assert!(applied.source.contains("snap(FRONT)"), "{}", applied.source);
-    assert!(applied.source.contains("animate(5);"), "{}", applied.source);
     assert_eq!(
         compile_ok(&applied.source),
         orig_bytes,
@@ -494,7 +402,8 @@ impl ShorthandLint {
     );
 
     // Shadowed prelude verbs must work as user functions AND suppress the shorthand lints.
-    let shadowed = r#"fn animate(x: i16) {
+    let shadowed = wrap_object_with(
+        r#"fn animate(x: i16) {
     temp[0] = x;
 }
 
@@ -508,15 +417,8 @@ fn snap(x: i16) -> bool {
     true
 }
 
-#[derive(Default)]
-struct ShadowedPrelude {}
-
-impl Object for ShadowedPrelude {
-    const NAME: &str = "Shadowed Prelude";
-    const GUID: u32 = 0x7E00_0432;
-}
-
-impl ShadowedPrelude {
+"#,
+        r#"
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
@@ -528,8 +430,8 @@ impl ShadowedPrelude {
         let _ = Route::to(FRONT).run();
         let _ = Snap::to(FRONT).run();
     }
-}
-"#;
+"#,
+    );
     let _ = compile_ok(shadowed);
     let shadowed_diags = lint_v2_source(shadowed, "test.antics").expect("lint ok");
     for d in &shadowed_diags {
@@ -545,15 +447,8 @@ impl ShadowedPrelude {
 
 #[test]
 fn lifter_emits_builders_mut_out_params_and_prelude_shorthands() {
-    let src = r#"#[derive(Default)]
-struct LiftRoundtripBuilders {}
-
-impl Object for LiftRoundtripBuilders {
-    const NAME: &str = "Lift Roundtrip Builders";
-    const GUID: u32 = 0x7E00_0440;
-}
-
-impl LiftRoundtripBuilders {
+    let src = wrap_object(
+        r#"
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096, locals = 2)]
@@ -571,8 +466,8 @@ impl LiftRoundtripBuilders {
         temp[0] = r;
         return true;
     }
-}
-"#;
+"#,
+    );
     let bytes = compile_ok(src);
     let iff = Iff::parse(bytes).expect("parse iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift ok");
@@ -581,30 +476,20 @@ impl LiftRoundtripBuilders {
         "lifted file must compile:\n{}",
         report.source
     );
-    assert!(
-        report.source.contains("route_to(0)"),
-        "expected route_to shorthand:\n{}",
-        report.source
-    );
-    assert!(
-        report.source.contains("snap(0)"),
-        "expected snap shorthand:\n{}",
-        report.source
-    );
-    assert!(
-        report.source.contains("animate(7);"),
-        "expected animate shorthand:\n{}",
-        report.source
-    );
-    assert!(
-        report.source.contains(" = random("),
-        "expected a random draw value:\n{}",
-        report.source
-    );
-    assert!(
-        report.source.contains("Rel::from_me().get(&mut "),
-        "expected Rel::from_me().get(&mut ...):\n{}",
-        report.source
+    // expected route_to shorthand
+    // expected snap shorthand
+    // expected animate shorthand
+    // expected a random draw value
+    // expected Rel::from_me().get(&mut ...)
+    assert_contains_all(
+        &report.source,
+        &[
+            "route_to(0)",
+            "snap(0)",
+            "animate(7);",
+            " = random(",
+            "Rel::from_me().get(&mut ",
+        ],
     );
     assert!(
         !report.source.contains("random_into(") && !report.source.contains("relationship("),
@@ -618,29 +503,16 @@ fn round1_review_p1_and_p2_regressions() {
     // P1-1a: `distance_to(&mut stack_obj.attr[0], select(other, entry))` snapshots the borrowed
     // stack_obj handle BEFORE `select` moves `stack_obj` to `entry`, so it writes to `other`,
     // never to `entry` (even under `&self`).
-    let src_p1_1a = r#"fn select(ret: ObjectId, move_to: ObjectId) -> ObjectId {
+    let src_p1_1a = wrap_probe_with(
+        r#"fn select(ret: ObjectId, move_to: ObjectId) -> ObjectId {
     stack_obj = move_to;
     ret
 }
 
-struct DistAliasProbe {
-    n: i16,
-}
-
-impl Default for DistAliasProbe {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for DistAliasProbe {
-    const NAME: &str = "Dist Alias Probe";
-    const GUID: u32 = 0x7E00_0451;
-}
-
-impl DistAliasProbe {
+"#,
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4096)]
     fn check(&self, sim: &mut Sim) {
         let entry: ObjectId = self;
@@ -648,38 +520,28 @@ impl DistAliasProbe {
         stack_obj = other;
         distance_to(&mut stack_obj.attr[0], select(other, entry));
     }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "dist_alias.antics",
-        src_p1_1a,
-        &PackResolverConfig::default(),
-    )
-    .expect("dist_alias compiles");
-    let air = &expanded[0].air_source();
-    assert!(
-        air.contains("__dist_out_obj"),
-        "expected snapshot of borrowed stack_obj before cursor-moving target:\n{air}"
-    );
-    // P1-1b: `distance_to(&mut sim.person[temp[0]], stack_obj)` rejects temp-indexed destination
-    // because `get_distance_to` overwrites `temp[0]` before the store.
-    let err_p1_1b = compile_err(
-        r#"#[derive(Default)]
-struct DistTempIndexProbe {}
-
-impl Object for DistTempIndexProbe {
-    const NAME: &str = "Dist Temp Index Probe";
-    const GUID: u32 = 0x7E00_0452;
-}
-
-impl DistTempIndexProbe {
-    #[bhav(id = 4096)]
-    fn check(&mut self, sim: &mut Sim) {
-        distance_to(&mut sim.person[temp[0]], stack_obj);
-    }
-}
 "#,
     );
+    // The destination's object is saved before the target moves the cursor, as here.
+    let by_hand = src_p1_1a.replace(
+        "fn check(&self, sim: &mut Sim)",
+        "fn check(&mut self, sim: &mut Sim)",
+    ).replace(
+        "        distance_to(&mut stack_obj.attr[0], select(other, entry));",
+        "        let out = stack_obj;\n        let t = select(other, entry);\n        distance_to(&mut temp[0], t);\n        let after = stack_obj;\n        stack_obj = out;\n        stack_obj.attr[0] = temp[0];\n        stack_obj = after;",
+    );
+    let (typed, by_hand) = (tree_4096(src_p1_1a), tree_4096(&by_hand));
+    let ctx = LiveContext::default();
+    for (x, y) in [(&typed, &by_hand), (&by_hand, &typed)] {
+        let r = check_bhav_live_equivalent(x, &ctx, y, &ctx, &behavioral());
+        assert!(matches!(r, EquivResult::Equivalent { .. }), "{r:?}");
+    }
+    // P1-1b: `distance_to(&mut sim.person[temp[0]], stack_obj)` rejects temp-indexed destination
+    // because `get_distance_to` overwrites `temp[0]` before the store.
+    let err_p1_1b = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn check(&mut self, sim: &mut Sim)",
+        "distance_to(&mut sim.person[temp[0]], stack_obj);",
+    ));
     assert!(
         err_p1_1b.contains("constant")
             || err_p1_1b.contains("borrow")
@@ -690,71 +552,31 @@ impl DistTempIndexProbe {
     // P1-2: `Rel::flags(...)` rejects bit 0x04 (write) on modern Rel and bit 0x01
     // (fail-if-missing) on all Rel forms so getters cannot silently write or alter missing-row
     // behavior.
-    let err_rel_write = compile_err(
-        r#"#[derive(Default)]
-struct RelFlagWrite {}
-
-impl Object for RelFlagWrite {
-    const NAME: &str = "Rel Flag Write";
-    const GUID: u32 = 0x7E00_0453;
-}
-
-impl RelFlagWrite {
-    #[bhav(id = 4096)]
-    fn probe(&mut self, sim: &mut Sim) {
+    let err_rel_write = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim)",
+        r#"
         let mut score: i16 = 0;
         Rel::from_me().flags(4).get(&mut score);
-    }
-}
 "#,
-    );
-    assert!(
-        err_rel_write.contains("0x04"),
-        "expected 0x04 write-bit refusal, got: {err_rel_write}"
-    );
-    let err_rel_missing = compile_err(
-        r#"#[derive(Default)]
-struct RelFlagMissing {}
-
-impl Object for RelFlagMissing {
-    const NAME: &str = "Rel Flag Missing";
-    const GUID: u32 = 0x7E00_0454;
-}
-
-impl RelFlagMissing {
-    #[bhav(id = 4096)]
-    fn probe(&mut self, sim: &mut Sim) {
+    ));
+    // expected 0x04 write-bit refusal, got
+    assert_contains_all(&err_rel_write, &["0x04"]);
+    let err_rel_missing = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim)",
+        r#"
         let mut score: i16 = 0;
         Rel::from_me().flags(1).get(&mut score);
-    }
-}
 "#,
-    );
-    assert!(
-        err_rel_missing.contains("0x01"),
-        "expected 0x01 fail-if-missing refusal, got: {err_rel_missing}"
-    );
+    ));
+    // expected 0x01 fail-if-missing refusal, got
+    assert_contains_all(&err_rel_missing, &["0x01"]);
 
     // P1-3: `PlaySound::new(ding).on(self).play()` inside positive and negated conditions saves
     // and restores `stack_obj` around `__self_obj` when the Sim tree moves `stack_obj`.
-    let src_p1_3 = r#"struct PlaySoundCondProbe {
-    n: i16,
-}
-
-impl Default for PlaySoundCondProbe {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for PlaySoundCondProbe {
-    const NAME: &str = "PlaySound Cond Probe";
-    const GUID: u32 = 0x7E00_0455;
-}
-
-impl PlaySoundCondProbe {
+    let src_p1_3 = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     const ding: Sound = Sound::preset("ui_click");
 
     #[bhav(id = 4096)]
@@ -767,105 +589,67 @@ impl PlaySoundCondProbe {
             self.n = 2;
         }
     }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "play_sound_cond.antics",
-        src_p1_3,
-        &PackResolverConfig::default(),
-    )
-    .expect("play_sound_cond compiles");
-    let air = &expanded[0].air_source();
+"#,
+    );
+    // Both conditions play on the saved self object and put the cursor back, as here.
+    let by_hand = src_p1_3.replace(
+        "        SetToNext::all().step();\n        if PlaySound::new(ding).on(self).play() {\n            self.n = 1;\n        }\n        if !PlaySound::new(ding).on(self).play() {\n            self.n = 2;\n        }",
+        "        let s = stack_obj;\n        SetToNext::all().step();\n        let mut snd: i16 = 0;\n        let pre = stack_obj;\n        stack_obj = s;\n        if PlaySound::new(ding).on(stack_obj).play() {\n            snd = 1;\n        }\n        stack_obj = pre;\n        if snd != 0 {\n            snd = stack_obj;\n            stack_obj = s;\n            stack_obj.attr[0] = 1;\n            stack_obj = snd;\n        }\n        snd = 0;\n        stack_obj = s;\n        if PlaySound::new(ding).on(stack_obj).play() {\n            snd = 1;\n        }\n        if snd == 0 {\n            stack_obj = s;\n            stack_obj.attr[0] = 2;\n        }",
+    );
     assert_eq!(
-        air.matches("stack_obj := __self_obj;").count(),
-        4,
-        "expected both positive and negated PlaySound conditions (plus 2 self.n writes) to switch stack_obj to __self_obj:\n{air}"
+        format!("{:?}", tree_4096(src_p1_3)),
+        format!("{:?}", tree_4096(&by_hand))
     );
 
     // P1-4: `let _ = Anim::...play_events(|event| { SetToNext::all().step(); });` tracks cursor
     // movement inside the closure body so a following `self.graphic = 1;` writes to `__self_obj`.
-    let src_p1_4 = r#"#[derive(Default)]
-struct DiscardClosureCursorProbe {}
-
-impl Object for DiscardClosureCursorProbe {
-    const NAME: &str = "Discard Closure Cursor Probe";
-    const GUID: u32 = 0x7E00_0456;
-}
-
-impl DiscardClosureCursorProbe {
-    #[bhav(id = 4096)]
-    fn probe(&mut self, sim: &mut Sim, lot: &Lot) {
+    let src_p1_4 = wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim, lot: &Lot)",
+        r#"
         for event in Anim::new(1).table(1).event_param() {
             SetToNext::all().step();
         }
         self.graphic = 1;
-    }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "discard_closure.antics",
-        src_p1_4,
-        &PackResolverConfig::default(),
-    )
-    .expect("discard_closure compiles");
-    let air = &expanded[0].air_source();
-    assert!(
-        air.contains("let __self_obj = stack_obj;") && air.contains("stack_obj := __self_obj;"),
-        "expected cursor save and self switch after discarded play_events closure:\n{air}"
+"#,
+    );
+    // The cursor is saved before the loop and put back for the write, as here.
+    assert_eq!(
+        format!("{:?}", tree_4096(src_p1_4)),
+        format!(
+            "{:?}",
+            tree_4096(wrap_tree(
+                "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim, lot: &Lot)",
+                r#"
+        let s = stack_obj;
+        for event in Anim::new(1).table(1).event_param() {
+            SetToNext::all().step();
+        }
+        stack_obj = s;
+        stack_obj.graphic = 1;
+"#,
+            ))
+        )
     );
 
     // P2-1: `Rel::legacy().get(&mut score)` rejects immutable named BHAV parameter `score`, while
     // the same call on `mut score` compiles cleanly.
-    let err_p2_1 = compile_err(
-        r#"#[derive(Default)]
-struct LegacyRelParamMut {}
-
-impl Object for LegacyRelParamMut {
-    const NAME: &str = "Legacy Rel Param Mut";
-    const GUID: u32 = 0x7E00_0457;
-}
-
-impl LegacyRelParamMut {
-    #[bhav(id = 4096)]
-    fn probe(&mut self, sim: &mut Sim, score: i16) {
-        Rel::from_me().legacy().get(&mut score);
-    }
-}
-"#,
-    );
+    let err_p2_1 = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim, score: i16)",
+        "Rel::from_me().legacy().get(&mut score);",
+    ));
     assert!(
         err_p2_1.contains("immutable") && err_p2_1.contains("mut score"),
         "expected immutable named param refusal, got: {err_p2_1}"
     );
-    compile_ok(
-        r#"#[derive(Default)]
-struct LegacyRelExplicitParam {}
-
-impl Object for LegacyRelExplicitParam {
-    const NAME: &str = "Legacy Rel Explicit Param";
-    const GUID: u32 = 0x7E00_0458;
-}
-
-impl LegacyRelExplicitParam {
-    #[bhav(id = 4096)]
-    fn probe(&mut self, sim: &mut Sim, mut score: i16) {
-        Rel::from_me().legacy().get(&mut score);
-    }
-}
-"#,
-    );
+    compile_ok(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim, mut score: i16)",
+        "Rel::from_me().legacy().get(&mut score);",
+    ));
 
     // P2-2: A user BHAV named `route_to` shadows `std::prelude::route_to` during specialization
     // too, so argument evaluation order is preserved (arg 0 evaluated before arg 1's `if`).
-    let src_p2_2 = r#"#[derive(Default)]
-struct ShadowPreludeBhav {}
-
-impl Object for ShadowPreludeBhav {
-    const NAME: &str = "Shadow Prelude Bhav";
-    const GUID: u32 = 0x7E00_0459;
-}
-
-impl ShadowPreludeBhav {
+    let src_p2_2 = wrap_object(
+        r#"
     #[bhav(id = 4100)]
     fn route_to(me: &mut Actor, a: i16, b: i16) {}
 
@@ -881,41 +665,24 @@ impl ShadowPreludeBhav {
             }
         );
     }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "shadow_prelude.antics",
-        src_p2_2,
-        &PackResolverConfig::default(),
-    )
-    .expect("shadow_prelude compiles");
-    let air = &expanded[0].air_source();
-    let caller = &air[air.find("tree 4096").expect("caller tree")..];
-    let div_pos = caller.find("/= temp[0]").expect("arg 0 division");
-    let cmp_pos = caller.find("stack.attr[2] > 0").expect("arg 1 if");
-    assert!(
-        div_pos < cmp_pos,
-        "arg 0 must evaluate before arg 1's condition for shadowing BHAV:\n{caller}"
+"#,
     );
+    // Arg 0 is evaluated before arg 1's condition, as written out here.
+    let by_hand = src_p2_2.replace(
+        "        route_to(\n            me,\n            1 / temp[0],\n            if stack_obj.attr[2] > 0 {\n                1\n            } else {\n                2\n            }\n        );",
+        "        let mut a = 1;\n        a /= temp[0];\n        let b = a;\n        if stack_obj.attr[2] > 0 {\n            a = 1;\n        } else {\n            a = 2;\n        }\n        route_to(me, b, a);",
+    );
+    assert_eq!(compile_ok(src_p2_2), compile_ok(&by_hand));
 
     // P2-3: `Rel::get(&mut x)` initializes `x`; `if Rel::try_get(&mut x) {}` does not.
-    let rel_get_src = r#"#[derive(Default)]
-struct RelInitGet {}
-
-impl Object for RelInitGet {
-    const NAME: &str = "Rel Init Get";
-    const GUID: u32 = 0x7E00_045A;
-}
-
-impl RelInitGet {
-    #[bhav(id = 4096)]
-    fn probe(&mut self, sim: &mut Sim) -> bool {
+    let rel_get_src = wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim) -> bool",
+        r#"
         let x: i16;
         Rel::from_me().get(&mut x);
         x > 0
-    }
-}
-"#;
+"#,
+    );
     let diags_get = lint_v2_source(rel_get_src, "rel_get.antics").expect("lint ok");
     assert!(
         !diags_get
@@ -923,23 +690,14 @@ impl RelInitGet {
             .any(|d| d.rule == "uninitialized_local_read"),
         "Rel::get(&mut x) always writes x on normal exit: {diags_get:?}"
     );
-    let rel_try_join_src = r#"#[derive(Default)]
-struct RelInitTryJoin {}
-
-impl Object for RelInitTryJoin {
-    const NAME: &str = "Rel Init Try Join";
-    const GUID: u32 = 0x7E00_045B;
-}
-
-impl RelInitTryJoin {
-    #[bhav(id = 4096)]
-    fn probe(&mut self, sim: &mut Sim) -> bool {
+    let rel_try_join_src = wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&mut self, sim: &mut Sim) -> bool",
+        r#"
         let x: i16;
         if Rel::from_me().try_get(&mut x) {}
         x > 0
-    }
-}
-"#;
+"#,
+    );
     let diags_try = lint_v2_source(rel_try_join_src, "rel_try.antics").expect("lint ok");
     assert!(
         diags_try
@@ -951,17 +709,9 @@ impl RelInitTryJoin {
     // P2-4: Zero-temp behavioral rewrite of `random(&mut temp[0], 5); dst = temp[0];` with a
     // tracked local destination emits `random(&mut dst, 5)` (not removed `random_into`) and
     // compiles + proves equivalent.
-    let src_p2_4 = r#"#[derive(Default)]
-struct ZeroTempRandomLocal {}
-
-impl Object for ZeroTempRandomLocal {
-    const NAME: &str = "ZeroTemp Random Local";
-    const GUID: u32 = 0x7E00_045C;
-}
-
-impl ZeroTempRandomLocal {
-    #[interaction("Roll")]
-    fn roll(&mut self, sim: &mut Sim) {
+    let src_p2_4 = wrap_tree(
+        r#"#[interaction("Roll")] fn roll(&mut self, sim: &mut Sim)"#,
+        r#"
         #[slot(0)] let dst: i16 = 0;
         random(&mut temp[0], 5);
         dst = temp[0];
@@ -970,9 +720,8 @@ impl ZeroTempRandomLocal {
             return true;
         }
         return false;
-    }
-}
-"#;
+"#,
+    );
     let bytes = compile_ok(src_p2_4);
     let iff = Iff::parse(bytes).expect("parse iff");
     let report = decompile_iff_to_v2_report(
@@ -984,43 +733,22 @@ impl ZeroTempRandomLocal {
     )
     .expect("beh lift ok");
     assert!(report.compiled, "beh lift must compile:\n{}", report.source);
-    assert!(
-        !report.source.contains("random_into("),
-        "must never emit removed random_into:\n{}",
-        report.source
-    );
+    // must never emit removed random_into
+    lacks(&report.source, &["random_into("]);
     assert!(
         !report.source.contains("random(&mut temp[")
             && !report.source.contains("temp[0] = random("),
         "expected dead temp[0] in random to fold directly into local:\n{}",
         report.source
     );
-    assert!(
-        report.source.contains(" = random(5)"),
-        "expected the draw folded into a local, `x = random(5)`:\n{}",
-        report.source
-    );
+    // expected the draw folded into a local, `x = random(5)`
+    assert_contains_all(&report.source, &[" = random(5)"]);
 
     // P2-5: `Reach::new(0).run()` works both as an `if` condition and as a `bool` binding.
-    compile_ok(
-        r#"struct ReachCondProbe {
-    n: i16,
-}
-
-impl Default for ReachCondProbe {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for ReachCondProbe {
-    const NAME: &str = "Reach Cond Probe";
-    const GUID: u32 = 0x7E00_045D;
-}
-
-impl ReachCondProbe {
+    compile_ok(wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4096)]
     fn probe(&mut self, sim: &mut Sim) {
         if Reach::new(0).run() {
@@ -1031,9 +759,8 @@ impl ReachCondProbe {
             self.n = 2;
         }
     }
-}
 "#,
-    );
+    ));
 }
 
 #[test]
@@ -1041,26 +768,15 @@ fn round2_review_p1_and_p2_regressions() {
     // R2-P1: Animation handler loop joins pre-loop cursor facts (0-event completion) and
     // rechecks widened cursor facts on a second event iteration.
     // Case A: zero-event clip skips handler -> `stack_obj` still aliases `&self` after loop.
-    let err_zero_ev = compile_err(
-        r#"#[derive(Default)]
-struct AnimZeroEventCursor {}
-
-impl Object for AnimZeroEventCursor {
-    const NAME: &str = "Anim Zero Event Cursor";
-    const GUID: u32 = 0x7E00_0460;
-}
-
-impl AnimZeroEventCursor {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim) {
+    let err_zero_ev = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim)",
+        r#"
         for _ev in Anim::new(0).event_param() {
             stack_obj = sim;
         }
         stack_obj.attr[0] = 1;
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_zero_ev.contains("&self") || err_zero_ev.contains("immutable"),
         "expected &self mutability rejection after 0-event anim handler: {err_zero_ev}"
@@ -1068,27 +784,16 @@ impl AnimZeroEventCursor {
 
     // Case B: handler starts with foreign cursor, mutates `stack_obj`, then restores `stack_obj = self`
     // -> second event iteration would mutate `&self`!
-    let err_second_ev = compile_err(
-        r#"#[derive(Default)]
-struct AnimSecondEventCursor {}
-
-impl Object for AnimSecondEventCursor {
-    const NAME: &str = "Anim Second Event Cursor";
-    const GUID: u32 = 0x7E00_0461;
-}
-
-impl AnimSecondEventCursor {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim) {
+    let err_second_ev = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim)",
+        r#"
         stack_obj = sim;
         for _ev in Anim::new(1).events(2).event_param() {
             stack_obj.attr[0] = 1;
             stack_obj = self;
         }
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_second_ev.contains("&self") || err_second_ev.contains("immutable"),
         "expected &self mutability rejection on second event iteration: {err_second_ev}"
@@ -1182,16 +887,8 @@ impl AnimSecondEventCursor {
 
     // R2-P2-3: Receiver-taking `#[bhav]` methods named `route_to`/`animate`/`snap` leave bare
     // `std::prelude` calls reachable while `self.<method>(...)` still calls the BHAV.
-    let air_r2_p2_3 = lower_air(
-        r#"#[derive(Default)]
-struct MethodPreludeCoexist {}
-
-impl Object for MethodPreludeCoexist {
-    const NAME: &str = "Method Prelude Coexist";
-    const GUID: u32 = 0x7E00_0463;
-}
-
-impl MethodPreludeCoexist {
+    let src_r2_p2_3 = wrap_object(
+        r#"
     #[bhav(id = 4096)]
     fn route_to(&self, sim: &mut Sim) -> bool {
         true
@@ -1216,49 +913,34 @@ impl MethodPreludeCoexist {
         let _ = self.animate(sim);
         let _ = self.snap(sim);
     }
-}
 "#,
     );
-    assert!(
-        air_r2_p2_3.contains("if route_to(0)"),
-        "bare route_to should call prelude verb:\n{air_r2_p2_3}"
+    // The bare calls are the prelude verbs: they build as the builders do.
+    assert_eq!(
+        compile_ok(src_r2_p2_3),
+        compile_ok(
+            &src_r2_p2_3
+                .replace("route_to(0)?;", "Route::to(0).run()?;")
+                .replace("animate(1);", "Anim::new(1).play();")
+                .replace("snap(0)?;", "Snap::to(0).run()?;")
+        )
     );
-    assert!(
-        air_r2_p2_3.contains("animate(clip: 1"),
-        "bare animate should call prelude verb:\n{air_r2_p2_3}"
-    );
-    assert!(
-        air_r2_p2_3.contains("snap("),
-        "bare snap should call prelude verb:\n{air_r2_p2_3}"
-    );
-    assert!(
-        air_r2_p2_3.contains("call 4096")
-            && air_r2_p2_3.contains("call 4097")
-            && air_r2_p2_3.contains("call 4098"),
-        "self.method(...) should still call the receiver-taking BHAVs:\n{air_r2_p2_3}"
-    );
+    let compiled = compile_v2_source("test.antics", src_r2_p2_3, &PackResolverConfig::default())
+        .expect("compiles");
+    let use_both = compiled
+        .behaviors
+        .values()
+        .find(|b| b.label == "UseBoth")
+        .expect("the interaction's tree");
+    let calls: Vec<u16> = use_both.instructions.iter().map(|i| i.opcode).collect();
+    assert_eq!(&calls[calls.len() - 3..], [4096, 4097, 4098], "{calls:?}");
 
     // R2-P2-4: Two-argument `random(&mut x, n)` in bool value position is refused: the draw
     // never fails, so it has no result to read (v3.1 Wave 2B).
-    let err_r2_p2_4 = compile_err(
-        r#"struct RandomTwoArgValue {
-    n: i16,
-}
-
-impl Default for RandomTwoArgValue {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for RandomTwoArgValue {
-    const NAME: &str = "Random Two Arg Value";
-    const GUID: u32 = 0x7E00_0464;
-}
-
-impl RandomTwoArgValue {
+    let err_r2_p2_4 = compile_err(wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4096)]
     fn probe(&mut self, sim: &mut Sim) {
         let x: i16 = 0;
@@ -1267,72 +949,32 @@ impl RandomTwoArgValue {
             self.n = x;
         }
     }
-}
 "#,
-    );
-    assert!(
-        err_r2_p2_4.contains("'random' never fails"),
-        "expected the never-fails refusal:\n{err_r2_p2_4}"
-    );
+    ));
+    // expected the never-fails refusal
+    assert_contains_all(&err_r2_p2_4, &["'random' never fails"]);
 
     // R2-P2-5: `Rel::legacy()` rejects `.local(...)`, while `Rel::between(stack_obj, who).legacy()`
     // still compiles.
-    let err_legacy_local = compile_err(
-        r#"#[derive(Default)]
-struct LegacyRelLocalReject {}
-
-impl Object for LegacyRelLocalReject {
-    const NAME: &str = "Legacy Rel Local Reject";
-    const GUID: u32 = 0x7E00_0465;
-}
-
-impl LegacyRelLocalReject {
-    #[bhav(id = 4096, args = 1)]
-    fn probe(&mut self, sim: &mut Sim, mut out: i16) {
-        Rel::from_me().local(unknown_var).legacy().get(&mut out);
-    }
-}
-"#,
-    );
-    assert!(
-        err_legacy_local.contains("does not take '.local()'"),
-        "expected Rel::legacy() to reject .local(): {err_legacy_local}"
-    );
-    compile_ok(
-        r#"#[derive(Default)]
-struct LegacyRelBetweenOk {}
-
-impl Object for LegacyRelBetweenOk {
-    const NAME: &str = "Legacy Rel Between Ok";
-    const GUID: u32 = 0x7E00_0466;
-}
-
-impl LegacyRelBetweenOk {
-    #[bhav(id = 4096, args = 2)]
-    fn probe(&mut self, sim: &mut Sim, who: i16, mut out: i16) {
-        Rel::between(stack_obj, who).legacy().get(&mut out);
-    }
-}
-"#,
-    );
+    let err_legacy_local = compile_err(wrap_tree(
+        "#[bhav(id = 4096, args = 1)] fn probe(&mut self, sim: &mut Sim, mut out: i16)",
+        "Rel::from_me().local(unknown_var).legacy().get(&mut out);",
+    ));
+    // expected Rel::legacy() to reject .local()
+    assert_contains_all(&err_legacy_local, &["does not take '.local()'"]);
+    compile_ok(wrap_tree(
+        "#[bhav(id = 4096, args = 2)] fn probe(&mut self, sim: &mut Sim, who: i16, mut out: i16)",
+        "Rel::between(stack_obj, who).legacy().get(&mut out);",
+    ));
 }
 
 #[test]
 fn round3_review_p1_and_p2_regressions() {
     // R3-P1: Animation handler `break` and `continue` propagate cursor facts past later
     // `stack_obj = sim;` reassignments (both after loop exit and on the next event iteration).
-    let err_break = compile_err(
-        r#"#[derive(Default)]
-struct AnimBreakCursor {}
-
-impl Object for AnimBreakCursor {
-    const NAME: &str = "Anim Break Cursor";
-    const GUID: u32 = 0x7E00_0470;
-}
-
-impl AnimBreakCursor {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool) {
+    let err_break = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, cond: bool)",
+        r#"
         stack_obj = sim;
         for _ev in Anim::new(1).events(2).event_param() {
             if cond {
@@ -1342,27 +984,16 @@ impl AnimBreakCursor {
             stack_obj = sim;
         }
         stack_obj.attr[0] = 1;
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_break.contains("&self") || err_break.contains("immutable"),
         "expected &self rejection after handler `break` with `stack_obj = self`: {err_break}"
     );
 
-    let err_continue = compile_err(
-        r#"#[derive(Default)]
-struct AnimContinueCursor {}
-
-impl Object for AnimContinueCursor {
-    const NAME: &str = "Anim Continue Cursor";
-    const GUID: u32 = 0x7E00_0471;
-}
-
-impl AnimContinueCursor {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool) {
+    let err_continue = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, cond: bool)",
+        r#"
         stack_obj = sim;
         for _ev in Anim::new(1).events(2).event_param() {
             stack_obj.attr[0] = 1;
@@ -1372,10 +1003,8 @@ impl AnimContinueCursor {
             }
             stack_obj = sim;
         }
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_continue.contains("&self") || err_continue.contains("immutable"),
         "expected &self rejection on next event after handler `continue` with `stack_obj = self`: {err_continue}"
@@ -1443,18 +1072,9 @@ impl AnimContinueCursor {
 fn round4_review_p1_p2_and_p3_regressions() {
     // R4-P1-1: Discarded jumps (`if false { stack_obj = self; break/continue; }`) do not leak
     // cursor facts into enclosing anim handlers, labelled blocks, or `while` loops.
-    compile_ok(
-        r#"#[derive(Default)]
-struct DiscardedJumpsClean {}
-
-impl Object for DiscardedJumpsClean {
-    const NAME: &str = "Discarded Jumps Clean";
-    const GUID: u32 = 0x7E00_0475;
-}
-
-impl DiscardedJumpsClean {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool) {
+    compile_ok(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, cond: bool)",
+        r#"
         stack_obj = sim;
         for _ev in Anim::new(1).events(2).event_param() {
             if false {
@@ -1479,24 +1099,13 @@ impl DiscardedJumpsClean {
             break;
         }
         stack_obj.attr[0] = 4;
-    }
-}
 "#,
-    );
+    ));
 
     // R4-P1-2: Range loops propagate live `break` and `continue` cursor facts.
-    let err_range_break = compile_err(
-        r#"#[derive(Default)]
-struct RangeBreakCursor {}
-
-impl Object for RangeBreakCursor {
-    const NAME: &str = "Range Break Cursor";
-    const GUID: u32 = 0x7E00_0476;
-}
-
-impl RangeBreakCursor {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool) {
+    let err_range_break = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, cond: bool)",
+        r#"
         stack_obj = sim;
         for _i in 0..3 {
             if cond {
@@ -1506,27 +1115,16 @@ impl RangeBreakCursor {
             stack_obj = sim;
         }
         stack_obj.attr[0] = 1;
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_range_break.contains("&self") || err_range_break.contains("immutable"),
         "expected &self rejection after range loop `break` with `stack_obj = self`: {err_range_break}"
     );
 
-    let err_range_continue = compile_err(
-        r#"#[derive(Default)]
-struct RangeContinueCursor {}
-
-impl Object for RangeContinueCursor {
-    const NAME: &str = "Range Continue Cursor";
-    const GUID: u32 = 0x7E00_0477;
-}
-
-impl RangeContinueCursor {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool) {
+    let err_range_continue = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, cond: bool)",
+        r#"
         stack_obj = sim;
         for _i in 0..3 {
             stack_obj.attr[0] = 1;
@@ -1536,10 +1134,8 @@ impl RangeContinueCursor {
             }
             stack_obj = sim;
         }
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_range_continue.contains("&self") || err_range_continue.contains("immutable"),
         "expected &self rejection on next iteration after range loop `continue`: {err_range_continue}"
@@ -1641,18 +1237,9 @@ impl RangeContinueCursor {
 fn round5_review_p1_and_p2_regressions() {
     // R5-P1-1: Loop recheck preserves live jumps to nested labelled blocks created inside the
     // recheck while still isolating enclosing scopes during `if false`.
-    let err_nested_break = compile_err(
-        r#"#[derive(Default)]
-struct RecheckNestedLabelBreak {}
-
-impl Object for RecheckNestedLabelBreak {
-    const NAME: &str = "Recheck Nested Label Break";
-    const GUID: u32 = 0x7E00_0480;
-}
-
-impl RecheckNestedLabelBreak {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool, flag: bool) {
+    let err_nested_break = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, cond: bool, flag: bool)",
+        r#"
         stack_obj = sim;
         while cond {
             'inner: {
@@ -1668,10 +1255,8 @@ impl RecheckNestedLabelBreak {
             }
             stack_obj = sim;
         }
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_nested_break.contains("&self") || err_nested_break.contains("immutable"),
         "expected &self rejection when recheck enters nested `break 'inner;` carrying `self`: {err_nested_break}"
@@ -1679,18 +1264,9 @@ impl RecheckNestedLabelBreak {
 
     // R5-P1-2: `for ... else` separates exhaustion (`else`) cursor state from `break` cursor state.
     // Case A: `break` carrying `stack_obj = self` does NOT poison `else` (which only runs on exhaustion).
-    compile_ok(
-        r#"#[derive(Default)]
-struct ForElseBreakSafeElse {}
-
-impl Object for ForElseBreakSafeElse {
-    const NAME: &str = "ForElse Break Safe Else";
-    const GUID: u32 = 0x7E00_0481;
-}
-
-impl ForElseBreakSafeElse {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool) {
+    compile_ok(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool)",
+        r#"
         stack_obj = sim;
         for _o in lot.objects() {
             if cond {
@@ -1700,23 +1276,12 @@ impl ForElseBreakSafeElse {
         } else {
             stack_obj.attr[0] = 1;
         }
-    }
-}
 "#,
-    );
+    ));
     // Case B: `stack_obj = sim;` in `else` does NOT erase a `break` carrying `stack_obj = self`.
-    let err_forelse_after = compile_err(
-        r#"#[derive(Default)]
-struct ForElseBreakUnsafeAfter {}
-
-impl Object for ForElseBreakUnsafeAfter {
-    const NAME: &str = "ForElse Break Unsafe After";
-    const GUID: u32 = 0x7E00_0482;
-}
-
-impl ForElseBreakUnsafeAfter {
-    #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool) {
+    let err_forelse_after = compile_err(wrap_tree(
+        "#[bhav(id = 4096)] fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool)",
+        r#"
         stack_obj = sim;
         for _o in lot.objects() {
             if cond {
@@ -1727,10 +1292,8 @@ impl ForElseBreakUnsafeAfter {
             stack_obj = sim;
         }
         stack_obj.attr[0] = 1;
-    }
-}
 "#,
-    );
+    ));
     assert!(
         err_forelse_after.contains("&self") || err_forelse_after.contains("immutable"),
         "expected &self rejection after `for ... else` whose `break` leaves `stack_obj = self`: {err_forelse_after}"
@@ -1846,25 +1409,10 @@ impl ForElseBreakUnsafeAfter {
 fn round6_review_p1_and_p2_regressions() {
     // R6-P1a: `for ... else` second-iteration `break` carrying `stack_obj = self` must still be
     // rejected after a diverging `else` on `&self`.
-    let for_second_iter_break = r#"struct SynthR6ForSecondIterBreak {
-    v: i16,
-}
-
-impl Default for SynthR6ForSecondIterBreak {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR6ForSecondIterBreak {
-    const NAME: &str = "Synth R6 For Second Iter Break";
-    const GUID: u32 = 0x7E17_0060;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR6ForSecondIterBreak {
+    let for_second_iter_break = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
@@ -1881,8 +1429,8 @@ impl SynthR6ForSecondIterBreak {
         }
         stack_obj.attr[0] = 1;
     }
-}
-"#;
+"#,
+    );
     let err = compile_err(for_second_iter_break);
     assert!(
         err.contains("&self") || err.contains("immutable"),
@@ -1891,25 +1439,10 @@ impl SynthR6ForSecondIterBreak {
 
     // R6-P1b: Second-iteration `break 'outer` inside a loop recheck must propagate its widened
     // `stack_obj = self` cursor fact to `'outer`.
-    let outer_second_iter_break = r#"struct SynthR6OuterSecondIterBreak {
-    v: i16,
-}
-
-impl Default for SynthR6OuterSecondIterBreak {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR6OuterSecondIterBreak {
-    const NAME: &str = "Synth R6 Outer Second Iter Break";
-    const GUID: u32 = 0x7E17_0061;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR6OuterSecondIterBreak {
+    let outer_second_iter_break = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
@@ -1927,8 +1460,8 @@ impl SynthR6OuterSecondIterBreak {
         }
         stack_obj.attr[0] = 1;
     }
-}
-"#;
+"#,
+    );
     let err = compile_err(outer_second_iter_break);
     assert!(
         err.contains("&self") || err.contains("immutable"),
@@ -1937,25 +1470,10 @@ impl SynthR6OuterSecondIterBreak {
 
     // R6-P1c: Exhaustive `match` whose arms all `break` leaves the `for` body, so its dead
     // post-match state does not leak into `else`.
-    let match_all_break_else_safe = r#"struct SynthR6MatchBreakElseSafe {
-    v: i16,
-}
-
-impl Default for SynthR6MatchBreakElseSafe {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR6MatchBreakElseSafe {
-    const NAME: &str = "Synth R6 Match Break Else Safe";
-    const GUID: u32 = 0x7E17_0062;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR6MatchBreakElseSafe {
+    let match_all_break_else_safe = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&self, sim: &mut Sim, lot: &Lot, tag: i16) {
         let _ = SetToNext::all().step(&mut stack_obj);
@@ -1975,8 +1493,8 @@ impl SynthR6MatchBreakElseSafe {
             stack_obj.attr[0] = 1;
         }
     }
-}
-"#;
+"#,
+    );
     let _ = compile_ok(match_all_break_else_safe);
 
     let lint_has_uninit = |extra: &str, body: &str| -> bool {
@@ -2032,25 +1550,10 @@ impl SynthR6MatchBreakElseSafe {
 fn round7_review_p1_and_p2_regressions() {
     // R7-P1-1: `while` condition evaluating `SetToNext::all().step(&mut stack_obj)` carries its
     // cursor state onto the false-exit path even when the loop body always returns.
-    let while_cond_exit = r#"struct SynthR7WhileCondExit {
-    v: i16,
-}
-
-impl Default for SynthR7WhileCondExit {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR7WhileCondExit {
-    const NAME: &str = "Synth R7 While Cond Exit";
-    const GUID: u32 = 0x7E17_0070;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR7WhileCondExit {
+    let while_cond_exit = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&self, sim: &mut Sim, lot: &Lot, ready: bool) {
         let _ = SetToNext::all().step(&mut stack_obj);
@@ -2060,8 +1563,8 @@ impl SynthR7WhileCondExit {
         }
         stack_obj.attr[0] = 1;
     }
-}
-"#;
+"#,
+    );
     let err = compile_err(while_cond_exit);
     assert!(
         err.contains("&self") || err.contains("immutable"),
@@ -2070,25 +1573,10 @@ impl SynthR7WhileCondExit {
 
     // R7-P1-2a: Nested loop recheck inside a live outer loop recheck must run and propagate
     // `break 'outer` cursor state out of `'outer`.
-    let nested_loop_recheck = r#"struct SynthR7NestedLoopRecheck {
-    v: i16,
-}
-
-impl Default for SynthR7NestedLoopRecheck {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR7NestedLoopRecheck {
-    const NAME: &str = "Synth R7 Nested Loop Recheck";
-    const GUID: u32 = 0x7E17_0071;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR7NestedLoopRecheck {
+    let nested_loop_recheck = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
@@ -2111,8 +1599,8 @@ impl SynthR7NestedLoopRecheck {
         }
         stack_obj.attr[0] = 1;
     }
-}
-"#;
+"#,
+    );
     let err = compile_err(nested_loop_recheck);
     assert!(
         err.contains("&self") || err.contains("immutable"),
@@ -2121,25 +1609,10 @@ impl SynthR7NestedLoopRecheck {
 
     // R7-P1-2b: Pre-existing local widened to self-alias during a live loop recheck must retain
     // its self-alias fact after the loop.
-    let outer_local_alias_recheck = r#"struct SynthR7OuterLocalAliasRecheck {
-    v: i16,
-}
-
-impl Default for SynthR7OuterLocalAliasRecheck {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR7OuterLocalAliasRecheck {
-    const NAME: &str = "Synth R7 Outer Local Alias Recheck";
-    const GUID: u32 = 0x7E17_0072;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR7OuterLocalAliasRecheck {
+    let outer_local_alias_recheck = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
@@ -2152,8 +1625,8 @@ impl SynthR7OuterLocalAliasRecheck {
         stack_obj = saved;
         stack_obj.attr[0] = 1;
     }
-}
-"#;
+"#,
+    );
     let err = compile_err(outer_local_alias_recheck);
     assert!(
         err.contains("&self") || err.contains("immutable"),
@@ -2162,25 +1635,10 @@ impl SynthR7OuterLocalAliasRecheck {
 
     // R7-P2-2: Exhaustive full `i16` range match (`-32768..=32767`) whose arms all `break`
     // leaves the `for` body and does not poison `else`.
-    let full_i16_range_match_else_safe = r#"struct SynthR7FullI16MatchElse {
-    v: i16,
-}
-
-impl Default for SynthR7FullI16MatchElse {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR7FullI16MatchElse {
-    const NAME: &str = "Synth R7 Full I16 Match Else";
-    const GUID: u32 = 0x7E17_0073;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR7FullI16MatchElse {
+    let full_i16_range_match_else_safe = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&self, sim: &mut Sim, lot: &Lot, tag: i16) {
         let _ = SetToNext::all().step(&mut stack_obj);
@@ -2196,32 +1654,17 @@ impl SynthR7FullI16MatchElse {
             stack_obj.attr[0] = 1;
         }
     }
-}
-"#;
+"#,
+    );
     let _ = compile_ok(full_i16_range_match_else_safe);
 
     // R7-P2-1: Unconditional deferred write covers `break` in `for ... else` (so reading `x`
     // after the loop is initialized), while an uninitialized deferred read before a deferred
     // write is NOT masked by the later write (hard definite-init soundness).
-    let defer_write_covers_break = r#"struct SynthR7DeferWriteCoversBreak {
-    v: i16,
-}
-
-impl Default for SynthR7DeferWriteCoversBreak {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR7DeferWriteCoversBreak {
-    const NAME: &str = "Synth R7 Defer Write Covers Break";
-    const GUID: u32 = 0x7E17_0074;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR7DeferWriteCoversBreak {
+    let defer_write_covers_break = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
@@ -2241,8 +1684,8 @@ impl SynthR7DeferWriteCoversBreak {
         }
         x > 0
     }
-}
-"#;
+"#,
+    );
     let _ = compile_ok(defer_write_covers_break);
     let diags = lint_v2_source(defer_write_covers_break, "r7_defer.antics").expect("lint ok");
     assert!(
@@ -2250,25 +1693,10 @@ impl SynthR7DeferWriteCoversBreak {
         "deferred unconditional write must cover break: {diags:?}"
     );
 
-    let defer_read_before_write = r#"struct SynthR7DeferReadBeforeWrite {
-    v: i16,
-}
-
-impl Default for SynthR7DeferReadBeforeWrite {
-    fn default() -> Self {
-        Self {
-            v: 0,
-        }
-    }
-}
-
-impl Object for SynthR7DeferReadBeforeWrite {
-    const NAME: &str = "Synth R7 Defer Read Before Write";
-    const GUID: u32 = 0x7E17_0075;
-    const PRICE: u16 = 1;
-}
-
-impl SynthR7DeferReadBeforeWrite {
+    let defer_read_before_write = wrap_probe(
+        &["v: i16 = 0"],
+        "const PRICE: u16 = 1;",
+        r#"
     #[bhav]
     fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
@@ -2288,11 +1716,9 @@ impl SynthR7DeferReadBeforeWrite {
         }
         x > 0
     }
-}
-"#;
-    let err = compile_err(defer_read_before_write);
-    assert!(
-        err.contains("may be read before it is initialized"),
-        "uninitialized deferred read before deferred write must be rejected: {err}"
+"#,
     );
+    let err = compile_err(defer_read_before_write);
+    // uninitialized deferred read before deferred write must be rejected
+    assert_contains_all(&err, &["may be read before it is initialized"]);
 }

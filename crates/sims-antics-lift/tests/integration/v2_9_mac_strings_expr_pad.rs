@@ -11,7 +11,6 @@
 
 use crate::v2_helpers::compile_object;
 use crate::v2_helpers::expect_err;
-use sims_antics::v2::PackResolverConfig;
 use sims_formats::iff::Iff;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,7 +71,7 @@ mod mac_strings {
         let air = sims_antics::v2::expand_v2_source_to_objects(
             "v29m.antics",
             &object(TABLE),
-            &PackResolverConfig::default(),
+            &sims_antics::v2::PackResolverConfig::default(),
         )
         .expect("expand")
         .remove(0)
@@ -126,12 +125,11 @@ mod mac_strings {
             "'#[mac_resource]' is not allowed on a struct field",
         );
         // The loader reads the count signed: 32768 strings would read as none.
-        let many: String = (0..32768).map(|_| "    \"x\",\n").collect();
-        let err = sims_antics::compile_air(&format!(
-            "str 300 \"Synth many\" mac_resource {{\n{many}}}\n"
-        ))
-        .and_then(|module| sims_antics::encode::encode_string_table(&module.strings[&300]))
-        .expect_err("32768 classic strings");
+        // (A v2 table refuses a 256th entry first, so the encoder is asked directly.)
+        use sims_antics::ir::{StringEntry, StringFormat, StringTableChunk};
+        let many = vec![StringEntry::english("x"); 32768];
+        let chunk = StringTableChunk::new(*b"STR#", 300, "", StringFormat::MacResource, many);
+        let err = sims_antics::encode::encode_string_table(&chunk).expect_err("32768 strings");
         assert!(err.message.contains("at most 32767"), "{err}");
         // A classic text has a one-byte length.
         let long = "x".repeat(256);
@@ -473,6 +471,7 @@ mod expr_pad {
 /// comparison as `expr(.., )`, and the trees that read them prove identical.
 mod lift {
     use super::*;
+    use crate::common::assert_contains_all;
     use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
     use sims_formats::iff::{ChunkData, write as write_iff};
 
@@ -582,11 +581,7 @@ mod lift {
             .collect();
         let iff = Iff::parse(write_iff(&chunks).expect("write IFF")).expect("parse IFF");
         let report = lift(&iff);
-        assert!(
-            report.source.contains("#[strings(id = 300"),
-            "{}",
-            report.source
-        );
+        assert_contains_all(&report.source, &["#[strings(id = 300"]);
         assert!(
             !report
                 .source
@@ -594,11 +589,7 @@ mod lift {
             "{}",
             report.source
         );
-        assert!(
-            report.source.contains("// strings 301 is not written"),
-            "{}",
-            report.source
-        );
+        assert_contains_all(&report.source, &["// strings 301 is not written"]);
     }
 
     /// A padded comparison lifts as `expr(.., )` and its tree proves identical.

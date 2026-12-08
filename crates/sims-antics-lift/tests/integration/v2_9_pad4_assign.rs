@@ -39,6 +39,7 @@ fn tree(body: &str) -> String {
 
 mod lowering {
     use super::*;
+    use crate::common::assert_contains_all;
 
     /// The padded assignment is the plain one's node with byte 4 set, for each operator and
     /// cell kind, and next to a padded comparison.
@@ -134,10 +135,7 @@ mod lowering {
     fn fmt_keeps_it() {
         let src = tree("        #[pad4(0xff)]   self.n   = 3;\n        self.m = 1;");
         let formatted = sims_antics::v2::format_v2_source(&src).expect("fmt");
-        assert!(
-            formatted.contains("#[pad4(0xff)] self.n = 3;"),
-            "{formatted}"
-        );
+        assert_contains_all(&formatted, &["#[pad4(0xff)] self.n = 3;"]);
         assert_eq!(
             sims_antics::v2::format_v2_source(&formatted).expect("fmt"),
             formatted

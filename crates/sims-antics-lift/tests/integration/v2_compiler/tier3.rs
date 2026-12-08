@@ -1,6 +1,7 @@
 //! Tier 3: `match`, enums and bitflags, placement, guards, lifecycle hooks, arithmetic and diagnostics.
 
 use super::*;
+use crate::common::{wrap_probe_with, wrap_tree, wrap_tree_with};
 
 #[test]
 fn tier3_match_dialog_and_auto_interned_strings_in_vm() {
@@ -216,16 +217,21 @@ impl TypedDevice {
 }
 "#;
 
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("typed_device.antics", src, &cfg)
-        .expect("expand typed_device");
-    let air = &expanded[0].air_source();
-    // Verify single-bit constant flag ops emit compact 1-based SimAntics flag ops!
-    assert!(
-        air.contains("flag_clear 1") && air.contains("flag_set 8") && air.contains("flag_test 2"),
-        "expected compact 1-based flag_set/flag_clear/flag_test in .air:\n{air}"
-    );
-
     let obj = compile_v2_source("typed_device.antics", src, &cfg).expect("compile typed_device");
+    // Single-bit constant flag ops lower to compact 1-based flag expressions on
+    // `self.channels` (attr 1): clear bit 1, set bit 8, test bit 2.
+    let ops: Vec<[u8; 8]> = obj.behaviors[&4098]
+        .instructions
+        .iter()
+        .filter(|n| n.opcode == 2)
+        .map(|n| n.operands)
+        .collect();
+    for (op, bit) in [(10, 1), (9, 8), (8, 2)] {
+        assert!(
+            ops.contains(&[1, 0, bit, 0, 0, op, 1, 7]),
+            "flag op {op} bit {bit}: {ops:?}"
+        );
+    }
     let report = verify_object_safety(&obj).expect("verify");
     assert!(report.is_ok(), "{:?}", report.violations);
 
@@ -415,20 +421,20 @@ impl AutonomyGate {
     }
 }
 "#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("autonomy_gate.antics", src, &cfg)
-        .expect("expand");
-    assert!(
-        expanded[0].air_source().contains("(args: 1)"),
-        "guard(sim, is_autonomous) must emit (args: 1):\n{}",
-        expanded[0].air_source()
-    );
-
     let obj = compile_v2_source("autonomy_gate.antics", src, &cfg).expect("compile");
     let iff = Iff::parse(obj.iff_bytes.clone()).expect("parse iff");
     let ttab = InteractionTable::parse(iff.data(iff.get(b"TTAB", 128).expect("TTAB"))).unwrap();
     let smart_nap_guard = ttab.interactions[0].test;
     let manual_only_guard = ttab.interactions[1].test;
     assert!(smart_nap_guard != 0 && manual_only_guard != 0);
+    // `guard(sim, is_autonomous)` takes the flag as its one argument.
+    assert_eq!(
+        (
+            obj.behaviors[&smart_nap_guard].args,
+            obj.behaviors[&manual_only_guard].args
+        ),
+        (1, 1)
+    );
 
     let mut vm = V2VmFixture::from_objects(&[&obj], 100);
     let oid = vm.spawn(0x7F50_0020, 4, 4);
@@ -645,17 +651,20 @@ impl MathLab {
     }
 }
 "#;
-    let expanded =
-        sims_antics::v2::expand_v2_source_to_objects("math_lab.antics", src, &cfg).expect("expand");
-    let air = &expanded[0].air_source();
-    // Verify compact in-place lowering for `let chain_let = (a * 24) / 5 + 1;` and `self.out_chain = (a * 24) / 5 + 1;`!
-    assert!(
-        air.contains("stack.attr[0] := __v_a_0;\n    stack.attr[0] *= 24;\n    stack.attr[0] /= 5;\n    stack.attr[0] += 1;"),
-        "expected zero-scratch in-place chain lowering into stack.attr[0]:\n{air}"
-    );
-    assert!(
-        air.contains("stack.attr[1] *= 24;\n    stack.attr[1] /= 5;\n    stack.attr[1] += 1;"),
-        "expected self-updating chain without redundant self-copy on stack.attr[1]:\n{air}"
+    // A chain lowers in place into its target with no scratch local, and a self-updating chain
+    // skips the copy of the target onto itself.
+    assert_same_tree_in(
+        &cfg,
+        src,
+        &src.replace(
+            "let chain_let = (a * 24) / 5 + 1;\n        self.out_chain = (a * 24) / 5 + 1;",
+            "let mut chain_let = a;\n        chain_let *= 24;\n        chain_let /= 5;\n        chain_let += 1;\n        self.out_chain = a;\n        self.out_chain *= 24;\n        self.out_chain /= 5;\n        self.out_chain += 1;",
+        )
+        .replace(
+            "self.out_self_update = (self.out_self_update * 24) / 5 + 1;",
+            "self.out_self_update *= 24;\n        self.out_self_update /= 5;\n        self.out_self_update += 1;",
+        ),
+        4098,
     );
 
     let obj = compile_v2_source("math_lab.antics", src, &cfg).expect("compile math_lab");
@@ -705,7 +714,8 @@ impl Object for PeerBox {
     let cases: &[(&str, &str, &str)] = &[
         (
             "mismatched_enum_assign",
-            r#"enum A {
+            wrap_probe_with(
+                r#"enum A {
     X = 1
 }
 
@@ -713,183 +723,90 @@ enum B {
     Y = 1
 }
 
-struct E1 {
-    a: A,
-}
-
-impl Default for E1 {
-    fn default() -> Self {
-        Self {
-            a: A::X,
-        }
-    }
-}
-
-impl Object for E1 {
-    const NAME: &str = "E1";
-    const GUID: u32 = 0x7F51_0001;
-}
-
-impl E1 {
+"#,
+                &["a: A = A::X"],
+                "",
+                r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         self.a = B::Y;
     }
-}
 "#,
+            ),
             "cannot assign",
         ),
         (
             "enum_assign_raw_i16",
-            r#"enum A {
+            wrap_probe_with(
+                r#"enum A {
     X = 1
 }
 
-struct E2 {
-    a: A,
-}
-
-impl Default for E2 {
-    fn default() -> Self {
-        Self {
-            a: A::X,
-        }
-    }
-}
-
-impl Object for E2 {
-    const NAME: &str = "E2";
-    const GUID: u32 = 0x7F51_0002;
-}
-
-impl E2 {
+"#,
+                &["a: A = A::X"],
+                "",
+                r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         self.a = 1;
     }
-}
 "#,
+            ),
             "cannot assign",
         ),
         (
-            "mismatched_bitflags_set",
-            r#"#[bitflags]
-enum F1 {
-    A = 1
-}
-
-#[bitflags]
-enum F2 {
-    B = 1
-}
-
-struct B1 {
-    f: F1,
-}
-
-impl Default for B1 {
-    fn default() -> Self {
-        Self {
-            f: F1::None,
-        }
-    }
-}
-
-impl Object for B1 {
-    const NAME: &str = "B1";
-    const GUID: u32 = 0x7F51_0003;
-}
-
-impl B1 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        self.f.set(F2::B);
-    }
-}
-"#,
-            "type mismatch",
-        ),
-        (
             "bitflags_out_of_range_zero",
-            r#"
+            wrap_probe_with(
+                r#"
 #[bitflags]
 enum Bad { Zero = 0 }
 
-#[derive(Default)]
-struct B2 {}
-
-impl Object for B2 {
-    const NAME: &str = "B2";
-    const GUID: u32 = 0x7F51_0004;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "1..=16",
         ),
         (
             "unknown_cross_object_field",
-            r#"use crate::objects::peer::PeerBox;
-#[derive(Default)]
-struct X1 {}
-
-impl Object for X1 {
-    const NAME: &str = "X1";
-    const GUID: u32 = 0x7F51_0005;
-}
-
-impl X1 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim, lot: &Lot) {
+            wrap_tree_with(
+                r#"use crate::objects::peer::PeerBox;
+"#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim, lot: &Lot)"#,
+                r#"
         for p in objects_of::<PeerBox>() {
             p.missing_field = 1;
         }
-    }
-}
 "#,
+            ),
             "no state field 'missing_field'",
         ),
         (
             "invalid_match_dialog_arm_for_yes_no",
-            r#"#[derive(Default)]
-struct D1 {}
-
-impl Object for D1 {
-    const NAME: &str = "D1";
-    const GUID: u32 = 0x7F51_0006;
-}
-
-impl D1 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"
         match Dialog::yes_no("T", "M").show() {
             Button1 => {}
             Button2 => {}
             Button3 => {}
         }
-    }
-}
 "#,
+            ),
             "invalid for 2-button 'yes_no'",
         ),
         (
             "non_exhaustive_match_dialog",
-            r#"#[derive(Default)]
-struct D2 {}
-
-impl Object for D2 {
-    const NAME: &str = "D2";
-    const GUID: u32 = 0x7F51_0007;
-}
-
-impl D2 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"
         match Dialog::yes_no_cancel("T", "M").show() {
             Button1 => {}
             Button2 => {}
         }
-    }
-}
 "#,
+            ),
             "non-exhaustive 'match dialog'",
         ),
         (

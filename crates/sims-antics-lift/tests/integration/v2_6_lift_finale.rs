@@ -4,6 +4,7 @@
 //! number is written (not only read) as `local[N]`. Every object is synthetic (GUIDs in the
 //! clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_bytes;
 use sims_antics_lift::{
     DecompileV2Options, DecompileV2Report, TreeCheck, TreeStyle, decompile_iff_to_v2_report,
@@ -155,11 +156,7 @@ fn every_tree_a_failed_read_build_blames_keeps_its_reads_raw() {
     }
     for i in 0..4 {
         let bad = body(&report.source, &format!("bad_{i}"));
-        assert!(
-            bad.contains("expr(temp[0] := local[0]) pad 0xff"),
-            "{}",
-            report.source
-        );
+        assert_contains_all(bad, &["expr(temp[0] := local[0]) pad 0xff"]);
     }
     assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
@@ -180,11 +177,7 @@ fn a_write_that_builds_other_bytes_costs_the_tree_no_reads() {
     for statement in ["let value = unsafe { local[0] };", "stack_obj = local[1];"] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
     }
-    assert!(
-        t.contains("expr(local[1] := stack_obj) pad 0xff"),
-        "{}",
-        report.source
-    );
+    assert_contains_all(t, &["expr(local[1] := stack_obj) pad 0xff"]);
     assert!(!t.contains("local[0] = 5;"), "{}", report.source);
     assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
@@ -196,17 +189,9 @@ fn an_inherit_tree_measures_from_me() {
     let source = "struct V26LiftFinaleInheritDistance {\n    n: i16,\n}\n\nimpl Default for V26LiftFinaleInheritDistance {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V26LiftFinaleInheritDistance {\n    const NAME: &str = \"V2.6 Lift Finale Inherit Distance\";\n    const GUID: u32 = 0x7E00_01E7;\n}\n\nimpl V26LiftFinaleInheritDistance {\n    #[bhav(id = 4300, locals = 0)] fn ring(&mut self, sim: &mut Sim) {\n        raw {\n            my.motive[1] := 2;\n            if call 4301(temps) {\n                temp[0] := 1;\n            }\n        }\n    }\n\n    #[bhav(id = 4301, locals = 0)] fn gauge(&mut self) {\n        raw {\n            my.attr[0] := 1;\n            get_distance_to(temp[0], from: my.data[11]);\n            stack.data[3] := temp[0];\n        }\n    }\n}\n";
     let report = lift(source, false);
     let gauge = body(&report.source, "gauge");
-    assert!(
-        gauge.contains("Distance::to(stack_obj).from(me.id).get()"),
-        "{}",
-        report.source
-    );
+    assert_contains_all(gauge, &["Distance::to(stack_obj).from(me.id).get()"]);
     assert!(!gauge.contains("raw {"), "{}", report.source);
-    assert!(
-        report.source.contains("fn gauge(me: &mut Actor)"),
-        "{}",
-        report.source
-    );
+    assert_contains_all(&report.source, &["fn gauge(me: &mut Actor)"]);
     let tree = report.trees.iter().find(|t| t.id == 4301).expect("tree");
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
     assert_eq!(compile_bytes(&report.source), compile_bytes(source));
@@ -264,16 +249,13 @@ fn a_raw_local_store_the_locals_pass_left_is_written_native() {
     );
     let report = lift(&source, false);
     let t = body(&report.source, "t");
-    assert!(t.contains("local[0] += 2;"), "{}", report.source);
-    assert!(
-        t.contains("SetToNext::guid(GUID_7E0001EA).step(&mut local[0]);"),
-        "{}",
-        report.source
-    );
-    assert!(
-        t.contains("expr(local[1] := stack_obj) pad 0xff"),
-        "{}",
-        report.source
+    assert_contains_all(
+        t,
+        &[
+            "local[0] += 2;",
+            "SetToNext::guid(GUID_7E0001EA).step(&mut local[0]);",
+            "expr(local[1] := stack_obj) pad 0xff",
+        ],
     );
     let tree = report.trees.iter().find(|t| t.id == 4200).expect("tree");
     assert_eq!(tree.raw_statements, 2, "{}", report.source);

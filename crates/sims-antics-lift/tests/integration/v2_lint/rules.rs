@@ -1,6 +1,7 @@
 //! The rule table, enum wildcards, dropped results, loops that never yield, and `self`.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 #[test]
 fn the_rule_table_lists_every_rule() {
@@ -253,8 +254,7 @@ fn enum_wildcard_all_covered_cannot_be_allowed() {
         let d = one(&source, "enum_wildcard_all_covered");
         assert_eq!(d.severity, Severity::Error);
         let note = d.note.unwrap();
-        assert!(note.contains("cannot be allowed"), "{note}");
-        assert!(note.contains("`i16`"), "{note}");
+        assert_contains_all(&note, &["cannot be allowed", "`i16`"]);
     }
     let file_level = format!(
         "//! antics-lint: allow(enum_wildcard_all_covered)\n{}",
@@ -362,9 +362,9 @@ fn self_after_stack_obj_reassignment_is_flagged_once() {
     );
     let d = one(&source, "stack_obj_clobber_after_self");
     assert_eq!(d.line, line_of(&source, "self.level = 1;"));
-    assert!(
-        d.message
-            .contains(&format!("line {}", line_of(&source, "stack_obj = sim;")))
+    assert_contains_all(
+        &d.message,
+        &[&format!("line {}", line_of(&source, "stack_obj = sim;"))],
     );
 }
 

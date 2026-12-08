@@ -5,6 +5,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E23_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, fixed, lint, of};
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics_lift::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
@@ -88,10 +89,7 @@ fn a_labelled_loop_keeps_its_label() {
         "        'outer: loop {\n            if self.n == 3 {\n                break;\n            }\n            if self.ready() {\n                break 'outer;\n            }\n            sleep(1);\n        }",
     );
     let after = fixed(&src);
-    assert!(
-        after.contains("        'outer: while !(self.n == 3) {\n"),
-        "{after}"
-    );
+    assert_contains_all(&after, &["        'outer: while !(self.n == 3) {\n"]);
     assert_eq!(compile_bytes(&src), compile_bytes(&after));
 }
 

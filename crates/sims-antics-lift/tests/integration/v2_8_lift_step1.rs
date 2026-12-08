@@ -1,6 +1,8 @@
 //! `lift --v2` (v2.8 Step 1): readability quick wins in the lifter. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
+use crate::common::wrap_tree;
 use crate::v2_helpers::{compile_iff, lift_report};
 use sims_antics_lift::{DecompileV2Report, TreeCheck, TreeStyle};
 
@@ -67,8 +69,7 @@ fn behavioral_mode_leaves_out_pad_bytes_where_they_buy_no_identity() {
     );
     let split = function(&report.source, "split");
     assert!(!split.contains("pad"), "{split}");
-    assert!(split.contains("play_sound("), "{split}");
-    assert!(split.contains("clear_motive_changes()"), "{split}");
+    assert_contains_all(split, &["play_sound(", "clear_motive_changes()"]);
 }
 
 #[test]
@@ -81,8 +82,7 @@ fn behavioral_mode_keeps_pad_bytes_that_make_a_tree_identical() {
         report.source
     );
     let plain = function(&report.source, "plain");
-    assert!(plain.contains(".pad(3, 0x01)"), "{plain}");
-    assert!(plain.contains("0x05, 0x01"), "{plain}");
+    assert_contains_all(plain, &[".pad(3, 0x01)", "0x05, 0x01"]);
 }
 
 #[test]
@@ -105,18 +105,9 @@ fn strict_mode_keeps_every_pad_byte() {
 
 #[test]
 fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct V28Step1BreakpointPads {}
-
-impl Object for V28Step1BreakpointPads {
-    const NAME: &str = "V2.8 Step1 Breakpoint Pads";
-    const GUID: u32 = 0x7E00_0411;
-}
-
-impl V28Step1BreakpointPads {
-    #[bhav(id = 4300, locals = 0)]
-    fn split(&mut self) {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300, locals = 0)] fn split(&mut self)",
+        r#"
         raw {
             @n0:
             expr(my.attr[0] > 1) -> true: @n1, false: @n2;
@@ -127,10 +118,8 @@ impl V28Step1BreakpointPads {
             @n3:
             expr(my.attr[2] += 1) -> true: @n1, false: error;
         }
-    }
-}
 "#,
-    );
+    ));
     let report = lift_report(&iff, true);
     let check = check(&report, 4300);
     let split = function(&report.source, "split");
@@ -140,10 +129,7 @@ impl V28Step1BreakpointPads {
         report.source
     );
     assert!(!split.contains("raw {"), "{split}");
-    assert!(
-        split.contains("Breakpoint::invalid_scope(0xffff, -1).run();"),
-        "{split}"
-    );
+    assert_contains_all(split, &["Breakpoint::invalid_scope(0xffff, -1).run();"]);
     assert!(!split.contains("pad"), "{split}");
 }
 
@@ -152,18 +138,9 @@ impl V28Step1BreakpointPads {
 /// tree was identical.
 #[test]
 fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct V28Step1LatePads {}
-
-impl Object for V28Step1LatePads {
-    const NAME: &str = "V2.8 Step1 Late Pads";
-    const GUID: u32 = 0x7E00_0412;
-}
-
-impl V28Step1LatePads {
-    #[bhav(id = 4300, locals = 10)]
-    fn late(&mut self) -> bool {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300, locals = 10)] fn late(&mut self) -> bool",
+        r#"
         #[slot(7)] let slot_7: i16;
         #[slot(8)] let slot_8: i16;
         slot_8 = 0;
@@ -176,10 +153,8 @@ impl V28Step1LatePads {
             return true;
         }
         return false;
-    }
-}
 "#,
-    );
+    ));
     let report = lift_report(&iff, true);
     // Behavioral mode holds Identical and Equivalent as one proven standing.
     assert!(
@@ -193,8 +168,7 @@ impl V28Step1LatePads {
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     let late = function(&report.source, "late");
-    assert!(late.contains(".icon(slot_8)"), "{late}");
-    assert!(late.contains(".pad(4, 8)"), "{late}");
+    assert_contains_all(late, &[".icon(slot_8)", ".pad(4, 8)"]);
 }
 
 /// A split tree (never identical) that left a `play_sound` pad out when the lift
@@ -202,18 +176,9 @@ impl V28Step1LatePads {
 /// still keeps its `pad4:` byte, since that build must be the converged bytes.
 #[test]
 fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_left_out() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct V28Step1SettledPads {}
-
-impl Object for V28Step1SettledPads {
-    const NAME: &str = "V2.8 Step1 Settled Pads";
-    const GUID: u32 = 0x7E00_0413;
-}
-
-impl V28Step1SettledPads {
-    #[bhav(id = 4300, locals = 10)]
-    fn settled(&mut self) {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300, locals = 10)] fn settled(&mut self)",
+        r#"
         raw {
             @n0:
             expr(my.attr[0] > 1) -> true: @n1, false: @n2;
@@ -226,10 +191,8 @@ impl V28Step1SettledPads {
             @n4:
             push_interaction(menu: 59, object: 7, priority: 1, flags: 2, icon: 8) -> true: true, false: false;
         }
-    }
-}
 "#,
-    );
+    ));
     let report = lift_report(&iff, true);
     assert!(
         matches!(check(&report, 4300), TreeCheck::Equivalent),
@@ -239,11 +202,10 @@ impl V28Step1SettledPads {
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     let settled = function(&report.source, "settled");
-    assert!(
-        settled.contains("PushInteraction::new(59, local[7])"),
-        "{settled}"
+    assert_contains_all(
+        settled,
+        &["PushInteraction::new(59, local[7])", ".pad(4, 8)"],
     );
-    assert!(settled.contains(".pad(4, 8)"), "{settled}");
     assert!(!settled.contains(".pad(3"), "{settled}");
 }
 
@@ -253,18 +215,9 @@ impl V28Step1SettledPads {
 /// spelling given later would leave the pad out and not rebuild the same bytes.
 #[test]
 fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct V28Step1DiscardedPads {}
-
-impl Object for V28Step1DiscardedPads {
-    const NAME: &str = "V2.8 Step1 Discarded Pads";
-    const GUID: u32 = 0x7E00_0414;
-}
-
-impl V28Step1DiscardedPads {
-    #[bhav(id = 4300, locals = 10)]
-    fn discarded(&mut self) {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300, locals = 10)] fn discarded(&mut self)",
+        r#"
         raw {
             @n0:
             expr(my.attr[0] += 1) -> true: @n1, false: error;
@@ -281,18 +234,15 @@ impl V28Step1DiscardedPads {
             @n6:
             expr(my.attr[5] := 2) -> true: true, false: error;
         }
-    }
-}
 "#,
-    );
+    ));
     let report = lift_report(&iff, true);
     check(&report, 4300);
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     let discarded = function(&report.source, "discarded");
-    assert!(
-        discarded.contains("PushInteraction::new(59, local[7])"),
-        "{discarded}"
+    assert_contains_all(
+        discarded,
+        &["PushInteraction::new(59, local[7])", ".pad(3, 0x01)"],
     );
-    assert!(discarded.contains(".pad(3, 0x01)"), "{discarded}");
 }

@@ -3,10 +3,12 @@
 //! Every object here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range); the
 //! formatter is additionally exercised on the clean-room `open-pack` sources.
 
+use crate::common::assert_contains_all;
+use crate::common::wrap_probe;
 use sims_antics::encode::{encode_bcon, encode_bhav};
 use sims_antics::ir::{BconChunk, BhavChunk};
 use sims_antics::v2::{PackResolverConfig, format_v2_source, is_v2_formatted};
-use sims_antics::{CompiledObject, compile_v2_source, expand_v2_to_air};
+use sims_antics::{CompiledObject, compile_v2_object_file, compile_v2_source};
 use sims_antics_lift::{
     DecompileV2Options, TreeCheck, TreeStyle, decompile_iff_to_v2, decompile_iff_to_v2_report,
 };
@@ -277,10 +279,7 @@ fn synthetic_counter_round_trips() {
     // The census loop's cursor is `stack_obj` itself (no loop local) since v2 PR F.
     assert!(source.contains("for o in lot.objects() {"), "{source}");
     assert!(!source.contains("set_to_next"), "{source}");
-    assert!(
-        source.contains("#[id(4096)]\n    fn init(&mut self) {"),
-        "{source}"
-    );
+    assert_contains_all(&source, &["#[id(4096)]\n    fn init(&mut self) {"]);
 }
 
 /// v2 PR F shapes: `for` loops whose cursor is `stack_obj` itself, sound ID 0, two FWAVs
@@ -513,17 +512,13 @@ fn constant_tables_follow_the_vm() {
         "{:?}\n{source}",
         report.trees
     );
-    assert!(
-        source.contains("#[bcon(id = 4100, label = \"Limits\")]\n    mod Limits {\n        const E0: i16 = 3;\n        const E1: i16 = 7;"),
-        "{source}"
-    );
-    assert!(
-        source.contains("#[bcon(id = 4101, label = \"Limits4102\")]\n    mod Limits4102 {"),
-        "{source}"
-    );
-    assert!(
-        source.contains("#[bcon(id = 4102, label = \"Limits4102_2\")]\n    mod Limits4102_2 {"),
-        "{source}"
+    assert_contains_all(
+        source,
+        &[
+            "#[bcon(id = 4100, label = \"Limits\")]\n    mod Limits {\n        const E0: i16 = 3;\n        const E1: i16 = 7;",
+            "#[bcon(id = 4101, label = \"Limits4102\")]\n    mod Limits4102 {",
+            "#[bcon(id = 4102, label = \"Limits4102_2\")]\n    mod Limits4102_2 {",
+        ],
     );
     assert!(
         source.contains("const E127: i16 = 127;") && !source.contains("E128"),
@@ -613,10 +608,7 @@ fn the_attribute_count_is_kept_and_bounds_states() {
     let source = &report.source;
     assert!(source.contains("const ATTRIBUTES: u16 = 4;"), "{source}");
     // A `state` past the count would grow the object, so attribute 20 stays `raw`.
-    assert!(
-        source.contains("    _pad_0: [i16; 2],\n    attr_2: i16,\n"),
-        "{source}"
-    );
+    assert_contains_all(source, &["    _pad_0: [i16; 2],\n    attr_2: i16,\n"]);
     assert!(!source.contains("attr_20"), "{source}");
     assert!(
         report.trees.iter().all(|t| proven(&t.check)),
@@ -698,30 +690,24 @@ fn constant_table_names_stay_distinct_for_the_compiler() {
     let report =
         decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("decompile");
     let source = &report.source;
-    assert!(
-        source.contains("#[bcon(id = 4104, label = \"LIMITS4104\")]\n    mod LIMITS4104 {"),
-        "{source}"
-    );
-    assert!(
-        source.contains(
-            "#[bcon(id = 4105, label = \"LibraryConsts4105\")]\n    mod LibraryConsts4105 {"
-        ),
-        "{source}"
+    assert_contains_all(
+        source,
+        &[
+            "#[bcon(id = 4104, label = \"LIMITS4104\")]\n    mod LIMITS4104 {",
+            "#[bcon(id = 4105, label = \"LibraryConsts4105\")]\n    mod LibraryConsts4105 {",
+        ],
     );
     let long = "Long".repeat(15);
-    assert!(
-        source.contains(&format!(
-            "#[bcon(id = 4106, label = \"{long}\")]\n    mod {long} {{"
-        )),
-        "{source}"
-    );
-    assert!(
-        source.contains(&format!(
-            "#[bcon(id = 4107, label = \"{}4107\")]\n    mod {}4107 {{",
-            &long[..51],
-            &long[..51]
-        )),
-        "{source}"
+    assert_contains_all(
+        source,
+        &[
+            &format!("#[bcon(id = 4106, label = \"{long}\")]\n    mod {long} {{"),
+            &format!(
+                "#[bcon(id = 4107, label = \"{}4107\")]\n    mod {}4107 {{",
+                &long[..51],
+                &long[..51]
+            ),
+        ],
     );
     assert!(
         report.trees.iter().all(|t| proven(&t.check)),
@@ -864,23 +850,18 @@ impl SynthDimmer {
 
 #[test]
 fn formatter_keeps_empty_frames() {
-    let source = r#"#[derive(Default)]
-struct SynthEmpty {}
-
-impl Object for SynthEmpty {
-    const NAME: &str = "Synth Empty";
-    const GUID: u32 = 0x7E00_0008;
-    const PRICE: u16 = 1;
+    let source = wrap_probe(
+        &[],
+        r#"    const PRICE: u16 = 1;
     const SPRITE: Sprite = Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
-}
-
-impl SynthEmpty {
+"#,
+        r#"
     #[bhav(id = 4300, label = "A", empty)]
     fn a(&mut self) {}
     #[bhav(id = 4301, label = "B", args = 4, empty)]
     fn b(&mut self) {}
-}
-"#;
+"#,
+    );
     let formatted = format_v2_source(source).expect("format");
     assert!(is_v2_formatted(&formatted).expect("check"), "{formatted}");
     assert_eq!(
@@ -908,16 +889,9 @@ impl SynthEmpty {
 
 #[test]
 fn formatter_handles_pr_h_attributes_and_constant_bindings() {
-    let source = r#"#[derive(Default)]
-struct SynthPRH {
-    _pad_0: [i16; 2],
-    level: i16,
-}
-
-impl Object for SynthPRH {
-    const NAME: &str = "Synth PR H";
-    const GUID: u32 = 0x7E00_0009;
-    const PRICE: u16 = 1;
+    let source = wrap_probe(
+        &["_pad_0: [i16; 2]", "level: i16"],
+        r#"    const PRICE: u16 = 1;
     const SPRITE: Sprite = Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
 
     #[id(4301)]
@@ -925,9 +899,8 @@ impl Object for SynthPRH {
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl SynthPRH {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Helper")]
     fn helper(me: &mut Actor) {
         me.attr[2] = 1;
@@ -947,8 +920,8 @@ impl SynthPRH {
         self.level = x;
         return true;
     }
-}
-"#;
+"#,
+    );
     let formatted = format_v2_source(source).expect("format");
     assert!(is_v2_formatted(&formatted).expect("check"), "{formatted}");
     assert_eq!(
@@ -1025,15 +998,12 @@ fn catalog_variants_round_trip() {
         report.resources_not_reproduced
     );
     assert!(!source.contains("multi-tile"), "{source}");
-    assert!(
-        source.contains("        Variant {\n            name: \"Budget Dimmer\",\n            guid: 0x7E00_0005,\n            price: 15,\n            description: \"A cheaper dimmer.\",\n            init: "),
-        "{source}"
-    );
-    assert!(
-        source.contains(
-            "        Variant {\n            name: \"Plain Dimmer\",\n            guid: 0x7E00_0006,\n            price: 40,\n"
-        ),
-        "{source}"
+    assert_contains_all(
+        source,
+        &[
+            "        Variant {\n            name: \"Budget Dimmer\",\n            guid: 0x7E00_0005,\n            price: 15,\n            description: \"A cheaper dimmer.\",\n            init: ",
+            "        Variant {\n            name: \"Plain Dimmer\",\n            guid: 0x7E00_0006,\n            price: 40,\n",
+        ],
     );
     let again = parse_iff(&compile("decompiled.antics", source).iff_bytes);
     let guids = |iff: &Iff| {
@@ -1148,8 +1118,7 @@ fn formatter_is_idempotent_and_keeps_comments() {
     ] {
         assert!(once.contains(comment), "lost `{comment}`:\n{once}");
     }
-    assert!(once.contains("if self.n > K.a {"), "{once}");
-    assert!(once.contains("self.n = -K.b;"), "{once}");
+    assert_contains_all(&once, &["if self.n > K.a {", "self.n = -K.b;"]);
     // A raw body keeps its relative indentation.
     assert!(
         once.contains(
@@ -1170,8 +1139,13 @@ fn formatter_handles_unicode_indentation_and_raw_comments() {
     compile("odd.antics", source);
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
-    assert!(once.contains("raw // why raw\n        {\n"), "{once}");
-    assert!(once.contains("raw /* a */ { temp[2] := 3; }"), "{once}");
+    assert_contains_all(
+        &once,
+        &[
+            "raw // why raw\n        {\n",
+            "raw /* a */ { temp[2] := 3; }",
+        ],
+    );
     assert_eq!(
         compile("odd.antics", source).iff_bytes,
         compile("odd.antics", &once).iff_bytes
@@ -1185,17 +1159,12 @@ fn end_of_line_comments_stay_on_the_line_they_end() {
     let source = "struct SynthEol {\n    on: bool,\n    _pad_1: i16,\n    level: i16,\n}\n\nimpl Default for SynthEol {\n    fn default() -> Self {\n        Self {\n            on: false,\n        }\n    }\n}\n\nimpl Object for SynthEol {\n    const NAME: &str = \"Synth Eol\";\n    const GUID: u32 = 0x7E00_0005;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthEol {\n    fn on(&mut self) -> bool {\n        if !self.on { // antics-lint: allow(redundant_bool_return)\n            return false;\n        }\n        return true;\n    }\n\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n        self.on = self.on();\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
-    assert!(
-        once.contains(
-            "        if !self.on { // antics-lint: allow(redundant_bool_return)\n            return false;\n        }\n"
-        ),
-        "{once}"
-    );
-    assert!(
-        once.contains(
-            "        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n"
-        ),
-        "{once}"
+    assert_contains_all(
+        &once,
+        &[
+            "        if !self.on { // antics-lint: allow(redundant_bool_return)\n            return false;\n        }\n",
+            "        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n",
+        ],
     );
     // The directive still covers the statement, before and after formatting.
     for text in [source, once.as_str()] {
@@ -1218,15 +1187,12 @@ fn end_of_line_directives_cover_else_arms_and_follow_raw_blocks() {
     let source = "#[derive(Default)]\nstruct SynthEol {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for SynthEol {\n    const NAME: &str = \"Synth Eol\";\n    const GUID: u32 = 0x7E00_0006;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthEol {\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        raw {\n            temp[0] := 1;\n        }\n        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n        if self.level > 1 { // antics-lint: allow(while_true)\n            sleep(1);\n        } else {\n            while true {\n                sleep(1);\n            }\n        }\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
-    assert!(
-        once.contains(
-            "        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n"
-        ),
-        "{once}"
-    );
-    assert!(
-        once.contains("        if self.level > 1 { // antics-lint: allow(while_true)\n"),
-        "{once}"
+    assert_contains_all(
+        &once,
+        &[
+            "        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n",
+            "        if self.level > 1 { // antics-lint: allow(while_true)\n",
+        ],
     );
     for text in [source, once.as_str()] {
         let found = sims_antics_lint::lint_v2_source(text, "eol.antics").expect("lint");
@@ -1286,7 +1252,7 @@ fn copy_formatted(from: &Path, to: &Path, count: &mut usize) {
 
 #[test]
 #[allow(clippy::disallowed_methods)]
-fn formatting_open_pack_keeps_expanded_air_identical() {
+fn formatting_open_pack_keeps_compiled_bytes_identical() {
     let pack = workspace_root().join("open-pack");
     let copy = scratch("open-pack-formatted");
     let mut count = 0;
@@ -1304,11 +1270,15 @@ fn formatting_open_pack_keeps_expanded_air_identical() {
         let formatted = copy
             .join("objects")
             .join(original.file_name().expect("name"));
-        let before = expand_v2_to_air(original, Some(&pack))
+        let before = compile_v2_object_file(original, Some(&pack))
             .unwrap_or_else(|e| panic!("{}: {e}", original.display()));
-        let after = expand_v2_to_air(&formatted, Some(&copy))
+        let after = compile_v2_object_file(&formatted, Some(&copy))
             .unwrap_or_else(|e| panic!("{}: {e}", formatted.display()));
-        assert_eq!(before, after, "{} expands differently", original.display());
+        assert!(
+            before.iff_bytes == after.iff_bytes,
+            "{} compiles differently",
+            original.display()
+        );
     }
 }
 
@@ -1553,11 +1523,7 @@ impl SynthRelay {
     let relay = report.trees.iter().find(|t| t.id == 4410).unwrap();
     assert!(proven(&relay.check), "{:?}\n{}", relay.check, report.source);
     assert_eq!(relay.style, TreeStyle::Idiomatic, "{}", report.source);
-    assert!(
-        report.source.contains("self.attr_2 = 3;"),
-        "{}",
-        report.source
-    );
+    assert_contains_all(&report.source, &["self.attr_2 = 3;"]);
 }
 
 #[test]

@@ -383,13 +383,7 @@ fn raw_bits_and_cells_by_number_have_no_flag_method() {
 
 #[test]
 fn untyped_receivers_and_other_operands_have_no_flag_method() {
-    // `global[20]` written out: `untyped_engine_field` names it `world.expansions` first
-    // (`world.expansions` and `wall_placement` take methods since v2.2 step 2).
-    let source = tree(
-        "use std::flags::Expansions;\n",
-        "        if global[20].has_bit(Expansions::Pets) {\n            temp[0] = 1;\n        }",
-    );
-    none(&source, "prefer_method_syntax");
+    // (`global[20]` written out, named `world.expansions` first: lint v2_2_step2_lint.)
     // A state, not the engine word.
     let source = obj_with(
         "",

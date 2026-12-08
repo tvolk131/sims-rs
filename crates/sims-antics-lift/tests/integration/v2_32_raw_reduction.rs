@@ -5,6 +5,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E32_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_bytes;
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::lint_v2_source;
@@ -124,9 +125,9 @@ fn an_indexed_trees_unreached_call_counts_as_a_caller() {
         "{:?}\n{lifted}",
         report.trees
     );
-    assert!(
-        lifted.contains("fn tally(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool"),
-        "{lifted}"
+    assert_contains_all(
+        lifted,
+        &["fn tally(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool"],
     );
 }
 
@@ -215,10 +216,7 @@ fn a_mixed_call_cycle_and_its_callee_keep_their_operands_contexts() {
         "{:?}\n{lifted}",
         report.trees
     );
-    assert!(
-        lifted.contains("fn leaf(&mut self, lot: &mut Lot) -> bool"),
-        "{lifted}"
-    );
+    assert_contains_all(lifted, &["fn leaf(&mut self, lot: &mut Lot) -> bool"]);
     assert!(!lifted.contains("fn leaf(&mut self, sim: &"), "{lifted}");
 }
 

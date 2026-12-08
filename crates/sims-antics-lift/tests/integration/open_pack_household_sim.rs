@@ -16,6 +16,7 @@
 //! pick the entry from the real pie menu and run the body it calls on arrival, as though the
 //! Sim already stood at the object.
 
+use crate::common::assert_contains_all;
 use crate::open_pack_helpers::{load_iff_into_vm, make_lot_array, open_pack_dir};
 use sims_antics::compile_standalone_pack_dir;
 use sims_antics_verify::verify_pack_safety;
@@ -1314,18 +1315,7 @@ fn cli_verify_build_and_equiv_subcommands_work_end_to_end() {
         String::from_utf8_lossy(&verify_out.stderr),
     );
     let verify_stdout = String::from_utf8_lossy(&verify_out.stdout);
-    assert!(
-        verify_stdout.contains("VERIFIED:"),
-        "stdout: {verify_stdout}"
-    );
-    assert!(
-        verify_stdout.contains("27 objects"),
-        "stdout: {verify_stdout}"
-    );
-    assert!(
-        verify_stdout.contains("0 violations"),
-        "stdout: {verify_stdout}"
-    );
+    assert_contains_all(&verify_stdout, &["VERIFIED:", "27 objects", "0 violations"]);
 
     // 2. `sims-antics build <pack_dir> --out <dir>` writes the full standalone world.
     let tmp_root =

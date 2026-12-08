@@ -544,6 +544,9 @@ mod opaque_write_havoc {
 
 mod cost_aware_callee_inherit {
     use super::*;
+    use crate::common::assert_contains_all;
+    use crate::common::wrap_probe;
+    use crate::v2_helpers::lacks;
 
     fn compile_and_lift(src: &str, behavioral: bool) -> DecompileV2Report {
         let obj = compile_v2_source("synth_ladder.antics", src, &PackResolverConfig::default())
@@ -562,26 +565,10 @@ mod cost_aware_callee_inherit {
     /// dropping `inherit` must be rejected when it would force multiple other callers raw.
     #[test]
     fn shared_inherit_callee_is_not_damaged_and_keeps_inherit_when_drop_is_worse() {
-        let src = r#"struct SynthSharedCallee {
-    slot_a: i16,
-    slot_b: i16,
-}
-
-impl Default for SynthSharedCallee {
-    fn default() -> Self {
-        Self {
-            slot_a: 0,
-            slot_b: 0,
-        }
-    }
-}
-
-impl Object for SynthSharedCallee {
-    const NAME: &str = "Synth Shared Callee";
-    const GUID: u32 = 0x7E00_0411;
-}
-
-impl SynthSharedCallee {
+        let src = wrap_probe(
+            &["slot_a: i16 = 0", "slot_b: i16 = 0"],
+            "",
+            r#"
     // Sim-context caller with an unspellable raw op that calls shared callee 4310.
     #[bhav(id = 4300, label = "Use A", locals = 1)]
     fn use_a(&mut self, sim: &mut Sim) {
@@ -629,8 +616,8 @@ impl SynthSharedCallee {
             return true;
         }
     }
-}
-"#;
+"#,
+        );
         let report = compile_and_lift(src, false);
         assert!(
             !report
@@ -654,11 +641,8 @@ impl SynthSharedCallee {
                 report.source
             );
         }
-        assert!(
-            report.source.contains("fn shared_step(me: &"),
-            "callee 4310 should keep its `me` parameter:\n{}",
-            report.source
-        );
+        // callee 4310 should keep its `me` parameter
+        assert_contains_all(&report.source, &["fn shared_step(me: &"]);
     }
 
     /// Positive + rollback end-to-end test:
@@ -720,11 +704,8 @@ EXTRA_CALLERS
         // 1. Behavioral mode does NOT run `try_drop_callee_inherit`, confirming `4310` is
         //    initially eligible for `context = inherit`.
         let report_beh = compile_and_lift(&single_caller, true);
-        assert!(
-            report_beh.source.contains("fn check_helper(me: &"),
-            "callee 4310 must be inherit-eligible in behavioral mode:\n{}",
-            report_beh.source
-        );
+        // callee 4310 must be inherit-eligible in behavioral mode
+        assert_contains_all(&report_beh.source, &["fn check_helper(me: &"]);
         let beh_4300 = report_beh
             .trees
             .iter()
@@ -743,11 +724,8 @@ EXTRA_CALLERS
             "single-caller strict lift must have 0 Different: {:?}",
             report_single.trees
         );
-        assert!(
-            !report_single.source.contains("fn check_helper(me: &"),
-            "strict mode should drop the `me` parameter of 4310:\n{}",
-            report_single.source
-        );
+        // strict mode should drop the `me` parameter of 4310
+        lacks(&report_single.source, &["fn check_helper(me: &"]);
         let strict_4300 = report_single
             .trees
             .iter()
@@ -786,11 +764,7 @@ EXTRA_CALLERS
             "dropping inherit should leave 4300 one raw block:\n{}",
             report_single.source
         );
-        assert!(
-            strict_use_main.contains("while call 4310(temps)"),
-            "{}",
-            report_single.source
-        );
+        assert_contains_all(strict_use_main, &["while call 4310(temps)"]);
 
         // 3. Adding three clean Sim-context callers of `4310` makes dropping `inherit` net-worse
         //    (+3 forced raw calls > 2 saved raw statements), so `try_drop_callee_inherit` rolls
@@ -827,11 +801,8 @@ EXTRA_CALLERS
             "multi-caller strict lift must have 0 Different: {:?}",
             report_many.trees
         );
-        assert!(
-            report_many.source.contains("fn check_helper(me: &"),
-            "with extra Sim callers, 4310 must keep its `me` parameter:\n{}",
-            report_many.source
-        );
+        // with extra Sim callers, 4310 must keep its `me` parameter
+        assert_contains_all(&report_many.source, &["fn check_helper(me: &"]);
         for cid in [4301, 4302, 4303, 4310] {
             let t = report_many
                 .trees

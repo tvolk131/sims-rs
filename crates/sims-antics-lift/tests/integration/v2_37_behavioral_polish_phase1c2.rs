@@ -4,6 +4,8 @@
 //!
 //! Every object, identifier and GUID (`0x7E37_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
+use crate::v2_helpers::lacks;
 use crate::v2_helpers::{compile_bytes, compile_err, of};
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
 use sims_antics_lift::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
@@ -94,14 +96,8 @@ fn an_anim_for_loop_builds_the_step_loop() {
 
 #[test]
 fn an_anim_for_loop_without_events_names_where_they_go() {
-    assert_eq!(
-        compile_bytes(&act(
-            "        for _ in Anim::new(4).ignore_events() {\n            temp[0] += 1;\n        }\n        true\n"
-        )),
-        compile_bytes(&act(
-            "        while !Anim::new(4).ignore_events().step() {\n            temp[0] += 1;\n        }\n        true\n"
-        )),
-    );
+    // The `.ignore_events()` loop builds the `while !..step()` bytes: see
+    // `manual_anim_loop_writes_the_for_loop_and_drops_the_let`.
     let err = compile_err(&act(
         "        for _ in Anim::new(4) {\n            temp[0] += 1;\n        }\n        true\n",
     ));
@@ -109,10 +105,7 @@ fn an_anim_for_loop_without_events_names_where_they_go() {
     let err = compile_err(&act(
         "        for event in Anim::new(4).events(event) {\n            temp[0] = event;\n        }\n        true\n",
     ));
-    assert!(
-        err.contains("name its own event 'event', which is no local"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["name its own event 'event', which is no local"]);
 }
 
 #[test]
@@ -122,9 +115,9 @@ fn manual_anim_loop_writes_the_for_loop_and_drops_the_let() {
     );
     let (found, out) = fixed(&src, MANUAL_ANIM_LOOP);
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        out.contains("for event in Anim::new(9) {\n            temp[2] = event;"),
-        "{out}"
+    assert_contains_all(
+        &out,
+        &["for event in Anim::new(9) {\n            temp[2] = event;"],
     );
     assert!(!out.contains("let mut ev"), "{out}");
     // `ignore_events`: the loop binds nothing.
@@ -132,10 +125,7 @@ fn manual_anim_loop_writes_the_for_loop_and_drops_the_let() {
         "        while !Anim::new(4).ignore_events().step() {\n            temp[0] += 1;\n        }\n        true\n",
     );
     let (_, out) = fixed(&src, MANUAL_ANIM_LOOP);
-    assert!(
-        out.contains("for _ in Anim::new(4).ignore_events() {"),
-        "{out}"
-    );
+    assert_contains_all(&out, &["for _ in Anim::new(4).ignore_events() {"]);
 }
 
 #[test]
@@ -417,18 +407,12 @@ fn manual_any_writes_the_search_as_the_result() {
     );
     let (found, out) = fixed(&src, MANUAL_ANY);
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        out.contains("        lot.sims().any(|p| p.age < 18)\n    }"),
-        "{out}"
-    );
+    assert_contains_all(&out, &["        lot.sims().any(|p| p.age < 18)\n    }"]);
     let src = act(
         "        for o in self.parts() {\n            if o.attr[0] == 3 {\n                return false;\n            }\n        }\n        return true;\n",
     );
     let (_, out) = fixed(&src, MANUAL_ANY);
-    assert!(
-        out.contains("return !self.parts().any(|o| o.attr[0] == 3);"),
-        "{out}"
-    );
+    assert_contains_all(&out, &["return !self.parts().any(|o| o.attr[0] == 3);"]);
 }
 
 #[test]
@@ -509,8 +493,7 @@ fn prefer_void_fn_makes_an_always_true_helper_void() {
     let src = object(HELPER);
     let (found, out) = fixed(&src, PREFER_VOID_FN);
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(out.contains("fn tick(&mut self) {"), "{out}");
-    assert!(out.contains("            return;\n"), "{out}");
+    assert_contains_all(&out, &["fn tick(&mut self) {", "            return;\n"]);
     assert!(!out.contains("let _ ="), "{out}");
     assert_eq!(out.matches("self.tick();").count(), 2, "{out}");
     // One report: `always_returns_const` says nothing more where the fix stands.
@@ -539,7 +522,6 @@ fn the_lift_writes_the_helper_void_in_both_modes() {
     let src = object(HELPER);
     for behavioral in [false, true] {
         let lifted = lift(&src, behavioral);
-        assert!(!lifted.contains("-> bool"), "{lifted}");
-        assert!(!lifted.contains("let _ ="), "{lifted}");
+        lacks(&lifted, &["-> bool", "let _ ="]);
     }
 }

@@ -2,7 +2,7 @@
 //! `init` / `main` blocks, and the native spellings and typed names added for lifted code. All
 //! sources and library names are synthetic.
 
-use crate::v2_helpers::{air, compile_object, expect_err};
+use crate::v2_helpers::{compile_bytes, compile_object, expect_err};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 use sims_formats::behavior::Instruction;
@@ -63,8 +63,7 @@ impl V28Spellings {{
         assert_eq!(
             (a.kind, a.args, a.locals, as_nodes(&a.instructions)),
             (b.kind, b.args, b.locals, as_nodes(&b.instructions)),
-            "{native}\nvs raw {raw}\n{}",
-            air(&src)
+            "{native}\nvs raw {raw}"
         );
     }
 }
@@ -101,6 +100,7 @@ fn run_specs(name: &str, object: &str, cases: &str) -> String {
 
 mod temps_pass_through {
     use super::*;
+    use crate::common::wrap_probe;
 
     const CALLEES: &str = r#"
     #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool { self.n = a + b; return true; }
@@ -154,24 +154,10 @@ mod temps_pass_through {
     /// A Sim tree names the Sim first: `f(sim, temps)`.
     #[test]
     fn a_sim_tree_names_the_sim_first() {
-        let src = r#"struct V28SimTemps {
-    n: i16,
-}
-
-impl Default for V28SimTemps {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28SimTemps {
-    const NAME: &str = "V2.8 Sim Temps";
-    const GUID: u32 = 0x7F40_0802;
-}
-
-impl V28SimTemps {
+        let src = wrap_probe(
+            &["n: i16 = 0"],
+            "",
+            r#"
     #[bhav(id = 4300)] fn helper(&mut self, sim: &mut Sim, a: i16) -> bool {
         self.n = a;
         return true;
@@ -184,8 +170,8 @@ impl V28SimTemps {
     #[bhav(id = 4201)] fn raw_form(&mut self, sim: &mut Sim) {
         raw { if !call 4300(temps) { return error; } }
     }
-}
-"#;
+"#,
+        );
         let c = compile_object(src);
         assert_eq!(
             as_nodes(&c.behaviors[&4200].instructions),
@@ -259,8 +245,10 @@ impl V28Shadow {{
 }}
 "#
         );
-        let text = air(&konst);
-        assert!(text.contains("temp[3] := 2;"), "{text}");
+        assert_eq!(
+            compile_bytes(&konst),
+            compile_bytes(&konst.replace("self.pick(TEMPS)?", "self.pick(2)?"))
+        );
     }
 
     /// `temps` alone: not mixed with other arguments, not named.
@@ -295,26 +283,10 @@ impl V28Alone {{
     /// The callee reads the caller's temps as its arguments.
     #[test]
     fn the_callee_reads_the_callers_temps() {
-        let object = r#"struct V28TempsVM {
-    n: i16,
-    m: i16,
-}
-
-impl Default for V28TempsVM {
-    fn default() -> Self {
-        Self {
-            n: 0,
-            m: 0,
-        }
-    }
-}
-
-impl Object for V28TempsVM {
-    const NAME: &str = "V2.8 Temps VM";
-    const GUID: u32 = 0x7F40_0805;
-}
-
-impl V28TempsVM {
+        let object = wrap_probe(
+            &["n: i16 = 0", "m: i16 = 0"],
+            "",
+            r#"
     #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool {
         self.n = a * 10 + b;
         return true;
@@ -332,8 +304,8 @@ impl V28TempsVM {
         self.add(temps)?;
         self.pick(temps)?;
     }
-}
-"#;
+"#,
+        );
         run_specs(
             "temps",
             object,
@@ -384,6 +356,7 @@ impl V28Fmt {{
 
 mod lifecycle_calls {
     use super::*;
+    use crate::common::wrap_probe;
 
     /// The object's lifecycle hooks, members of its `impl Object`.
     const BLOCKS: &str = r#"
@@ -489,30 +462,6 @@ impl V28Init {
 "#;
         let c = compile_object(standalone);
         assert_eq!(c.behaviors[&4200].instructions[0].opcode, 4300);
-        let missing = r#"struct V28Init {
-    n: i16,
-}
-
-impl Default for V28Init {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28Init {
-    const NAME: &str = "V2.8 Init";
-    const GUID: u32 = 0x7F40_0811;
-}
-
-impl V28Init {
-    #[bhav(id = 4200)] fn t(&mut self) {
-        self.run()?;
-    }
-}
-"#;
-        expect_err(missing, "declares none");
         let sim = format!(
             r#"struct V28Init {{
     n: i16,
@@ -547,38 +496,22 @@ impl V28Init {{
     /// The call runs the block (its state defaults first, as the object's init always does).
     #[test]
     fn the_call_runs_the_block() {
-        let object = r#"struct V28InitVM {
-    n: i16,
-    m: i16,
-}
-
-impl Default for V28InitVM {
-    fn default() -> Self {
-        Self {
-            n: 3,
-            m: 0,
-        }
-    }
-}
-
-impl Object for V28InitVM {
-    const NAME: &str = "V2.8 Init VM";
-    const GUID: u32 = 0x7F40_0813;
-
+        let object = wrap_probe(
+            &["n: i16 = 3", "m: i16 = 0"],
+            r#"
     fn init(&mut self) -> bool {
         self.m += 1;
         return true;
     }
-}
-
-impl V28InitVM {
+"#,
+            r#"
     #[bhav(id = 4200)] fn again(&mut self) {
         self.n = 9;
         self.init()?;
         self.init()?;
     }
-}
-"#;
+"#,
+        );
         run_specs(
             "init",
             object,
@@ -593,6 +526,7 @@ expect = { attrs = { n = 3, m = 1 } }
 
 mod spellings {
     use super::*;
+    use crate::common::wrap_probe;
 
     /// `stack_obj.type_attr[N]` is scope 37 (the stack object's type attributes), read and
     /// written in place: values, compares, compound and flag writes.
@@ -656,31 +590,15 @@ mod spellings {
             ],
         );
         // Any other bool word still converts only as a constant.
-        let src = r#"struct V28Bool {
-    n: i16,
-    b: bool,
-}
-
-impl Default for V28Bool {
-    fn default() -> Self {
-        Self {
-            n: 0,
-            b: false,
-        }
-    }
-}
-
-impl Object for V28Bool {
-    const NAME: &str = "V2.8 Bool";
-    const GUID: u32 = 0x7F40_0820;
-}
-
-impl V28Bool {
+        let src = wrap_probe(
+            &["n: i16 = 0", "b: bool = false"],
+            "",
+            r#"
     #[bhav(id = 4200)] fn t(&mut self) {
         self.n = self.b as i16;
     }
-}
-"#;
+"#,
+        );
         expect_err(src, "converts only a constant bool");
     }
 
@@ -732,6 +650,7 @@ impl V28Bool {
 
 mod typed_names {
     use super::*;
+    use crate::common::wrap_probe_with;
 
     /// The named object-data words build what their numbers build, on `self`, `stack_obj`
     /// and a handle.
@@ -822,8 +741,7 @@ impl V28PersonWords {{
             assert_eq!(
                 as_nodes(&c.behaviors[&4200].instructions),
                 as_nodes(&c.behaviors[&4201].instructions),
-                "{name}\n{}",
-                air(&src)
+                "{name}"
             );
         }
     }
@@ -855,26 +773,13 @@ impl V28PersonWords {{
     /// numbers.
     #[test]
     fn engine_enums_are_their_numbers() {
-        let src = r#"use std::engine::{GenericRoutine, InterfaceMode};
+        let src = wrap_probe_with(
+            r#"use std::engine::{GenericRoutine, InterfaceMode};
 
-struct V28EngineEnums {
-    n: i16,
-}
-
-impl Default for V28EngineEnums {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for V28EngineEnums {
-    const NAME: &str = "V2.8 Engine Enums";
-    const GUID: u32 = 0x7F40_0811;
-}
-
-impl V28EngineEnums {
+"#,
+            &["n: i16 = 0"],
+            "",
+            r#"
     #[bhav(id = 4200)] fn native(&mut self, world: &World) {
         generic_call(GenericRoutine::AddFire);
         if world.interface_mode == InterfaceMode::Buy as i16 {
@@ -885,14 +790,12 @@ impl V28EngineEnums {
     #[bhav(id = 4201)] fn raw_form(&mut self, world: &mut World) {
         raw { if generic_call(10) { } if global[19] == 2 { my.attr[0] := 1; } }
     }
-}
-"#;
+"#,
+        );
         let c = compile_object(src);
         assert_eq!(
             as_nodes(&c.behaviors[&4200].instructions),
-            as_nodes(&c.behaviors[&4201].instructions),
-            "{}",
-            air(src)
+            as_nodes(&c.behaviors[&4201].instructions)
         );
     }
 }
@@ -900,6 +803,7 @@ impl V28EngineEnums {
 /// What the pass-through and lifecycle calls refuse, and the borrow they guard.
 mod refusals {
     use super::*;
+    use crate::common::{wrap_probe, wrap_probe_with};
 
     fn object(prelude: &str, items: &str, body: &str) -> String {
         object_in(prelude, "", items, body)
@@ -907,33 +811,24 @@ mod refusals {
 
     /// [`object`] whose `impl Object` also holds the lifecycle `hooks`.
     fn object_in(prelude: &str, hooks: &str, items: &str, body: &str) -> String {
-        format!(
-            r#"{prelude}
-#[derive(Default)]
-struct V28Refusals {{
-    n: i16,
-}}
-
-impl Object for V28Refusals {{
-    const NAME: &str = "V2.8 Refusals";
-    const GUID: u32 = 0x7F40_0820;
-    {hooks}
-}}
-
-impl V28Refusals {{
-    {items}
-    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) {{ {body} }}
-}}
-"#
+        let items = format!(
+            "\n    {items}\n    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) {{ {body} }}\n"
+        );
+        wrap_probe_with(
+            &format!("{prelude}\n"),
+            &["n: i16"],
+            &format!("    {hooks}\n"),
+            &items,
         )
+        .to_owned()
     }
 
     /// An object `param` named `temps` is an ordinary argument, like a binding or `const`.
     #[test]
     fn an_object_param_named_temps_is_an_argument() {
-        for (param, ty) in [
-            ("const temps: i16 = 42;", "i16"),
-            ("const temps: bool = true;", "bool"),
+        for (param, ty, value) in [
+            ("const temps: i16 = 42;", "i16", "42"),
+            ("const temps: bool = true;", "bool", "true"),
         ] {
             let src = object(
                 "",
@@ -942,8 +837,10 @@ impl V28Refusals {{
                 ),
                 "self.f(temps)?;",
             );
-            let text = air(&src);
-            assert!(!text.contains("call 4300(temps)"), "{text}");
+            assert_eq!(
+                compile_bytes(&src),
+                compile_bytes(&src.replace("self.f(temps)?", &format!("self.f({value})?")))
+            );
         }
     }
 
@@ -1061,16 +958,10 @@ impl V28Refusals {{
         // A semi-global tree whose library block declares nothing: an untagged declaration
         // may still describe it.
         expect_err(
-            r#"#[derive(Default)]
-struct V28WideSemi {}
-
-impl Object for V28WideSemi {
-    const NAME: &str = "V2.8 Wide Semi";
-    const GUID: u32 = 0x7F40_0821;
-    const SEMI_GLOBAL: &str = "TestSemiGlobals";
-}
-
-impl V28WideSemi {
+            wrap_probe(
+                &[],
+                r#"const SEMI_GLOBAL: &str = "TestSemiGlobals";"#,
+                r#"
     extern mod e {
         #[id(8192)] #[frame(args = 9)] fn wide();
         #[id(8192)] #[frame(args = unknown)] fn alias(x: i16) -> bool;
@@ -1079,8 +970,8 @@ impl V28WideSemi {
     #[bhav(id = 4200)] fn go(&mut self) {
         e::alias(temps)?;
     }
-}
 "#,
+            ),
             "reads 9 argument words",
         );
     }

@@ -1,6 +1,8 @@
 //! Listing, filtering and resolving entries, and structured flow around inline raw ops.
 
 use super::*;
+use crate::common::assert_contains_all;
+use crate::v2_helpers::lacks;
 
 #[test]
 fn lift_far_list_filter_entry_structured_verify_and_raw() {
@@ -137,16 +139,11 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
         String::from_utf8_lossy(&watch_tv.stderr)
     );
     let watch_stdout = String::from_utf8_lossy(&watch_tv.stdout);
-    assert!(watch_stdout.contains("tree 4210"), "{watch_stdout}");
-    assert!(watch_stdout.contains("while "), "{watch_stdout}");
-    assert!(
-        !watch_stdout.contains("op 0x"),
-        "structured output must contain zero raw op instructions:\n{watch_stdout}"
-    );
-    assert!(
-        watch_stdout.contains("// verify-equiv: Equivalent"),
-        "expected Equivalent comment:\n{watch_stdout}"
-    );
+    assert_contains_all(&watch_stdout, &["tree 4210", "while "]);
+    // structured output must contain zero raw op instructions
+    lacks(&watch_stdout, &["op 0x"]);
+    // expected Equivalent comment
+    assert_contains_all(&watch_stdout, &["// verify-equiv: Equivalent"]);
 
     // 4b. Hex `--tree 0x1072` produces identical output.
     let watch_hex = Command::new(cli_bin())
@@ -179,12 +176,7 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
         String::from_utf8_lossy(&fridge_raw.stderr)
     );
     let raw_stdout = String::from_utf8(fridge_raw.stdout).expect("utf8 stdout");
-    assert!(
-        raw_stdout.contains("tree 4099 \"CookMeal\""),
-        "{raw_stdout}"
-    );
-    assert!(raw_stdout.contains("@n0:"), "{raw_stdout}");
-    assert!(raw_stdout.contains("op 0x"), "{raw_stdout}");
+    assert_contains_all(&raw_stdout, &["tree 4099 \"CookMeal\"", "@n0:", "op 0x"]);
     let raw_recompiled = compile_antics(&raw_stdout).expect("raw fridge tree compiles");
     let orig_fridge_4099 = encode_bhav(&fridge.object.behaviors[&4099]).expect("encode orig 4099");
     let rt_fridge_4099 =
@@ -208,8 +200,7 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
         String::from_utf8_lossy(&all_tv.stderr)
     );
     let all_tv_out = String::from_utf8_lossy(&all_tv.stdout);
-    assert!(all_tv_out.contains("tree 4096"), "{all_tv_out}");
-    assert!(all_tv_out.contains("tree 4103"), "{all_tv_out}");
+    assert_contains_all(&all_tv_out, &["tree 4096", "tree 4103"]);
     assert!(!all_tv_out.contains("op 0x"), "{all_tv_out}");
     assert!(
         all_tv_out.matches("// verify-equiv: Equivalent").count() >= 17,
@@ -226,14 +217,8 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
         .expect("run lift --filter WatchTv");
     assert!(filtered_lift.status.success());
     let filtered_lift_out = String::from_utf8_lossy(&filtered_lift.stdout);
-    assert!(
-        filtered_lift_out.contains("tree 4103"),
-        "{filtered_lift_out}"
-    );
-    assert!(
-        !filtered_lift_out.contains("tree 4096"),
-        "{filtered_lift_out}"
-    );
+    assert_contains_all(&filtered_lift_out, &["tree 4103"]);
+    lacks(&filtered_lift_out, &["tree 4096"]);
 
     // 6. Verify stdout-only guarantee: zero files created in temp dir or cwd, and inputs unchanged.
     let after_files = list_dir_entries(tmp.path());
@@ -362,8 +347,7 @@ fn lift_far_entry_resolution_exact_case_slash_suffix_and_ambiguous() {
         String::from_utf8_lossy(&exact.stderr)
     );
     let exact_out = String::from_utf8_lossy(&exact.stdout);
-    assert!(exact_out.contains("AlphaInit"), "{exact_out}");
-    assert!(exact_out.contains("my.attr[0] := 1"), "{exact_out}");
+    assert_contains_all(&exact_out, &["AlphaInit", "my.attr[0] := 1"]);
 
     // Case-insensitive + forward-slash normalized match.
     let ci_slash = Command::new(cli_bin())
@@ -378,8 +362,7 @@ fn lift_far_entry_resolution_exact_case_slash_suffix_and_ambiguous() {
         String::from_utf8_lossy(&ci_slash.stderr)
     );
     let ci_out = String::from_utf8_lossy(&ci_slash.stdout);
-    assert!(ci_out.contains("BetaInit"), "{ci_out}");
-    assert!(ci_out.contains("my.attr[0] := 2"), "{ci_out}");
+    assert_contains_all(&ci_out, &["BetaInit", "my.attr[0] := 2"]);
 
     // Unique basename match.
     let unique = Command::new(cli_bin())
@@ -394,8 +377,7 @@ fn lift_far_entry_resolution_exact_case_slash_suffix_and_ambiguous() {
         String::from_utf8_lossy(&unique.stderr)
     );
     let unique_out = String::from_utf8_lossy(&unique.stdout);
-    assert!(unique_out.contains("UniqueInit"), "{unique_out}");
-    assert!(unique_out.contains("my.attr[0] := 3"), "{unique_out}");
+    assert_contains_all(&unique_out, &["UniqueInit", "my.attr[0] := 3"]);
 
     // Ambiguous basename match lists both candidates.
     let ambig = Command::new(cli_bin())
@@ -528,10 +510,9 @@ fn lift_keeps_structured_flow_with_inline_raw_op_and_decodes_irreducible_cfg() {
         stdout_4096.contains("if op 0x0042") || stdout_4096.contains("if !op 0x0042"),
         "{stdout_4096}"
     );
-    assert!(stdout_4096.contains("my.attr[1] := 7;"), "{stdout_4096}");
-    assert!(
-        stdout_4096.contains("// verify-equiv: Equivalent"),
-        "{stdout_4096}"
+    assert_contains_all(
+        &stdout_4096,
+        &["my.attr[1] := 7;", "// verify-equiv: Equivalent"],
     );
 
     // Tree 4097 falls back to decoded labeled-CFG `.air` (readable `expr(...)`, zero `op 0x`)
@@ -557,10 +538,8 @@ fn lift_keeps_structured_flow_with_inline_raw_op_and_decodes_irreducible_cfg() {
         stdout_4097.contains("expr(my.attr[0] == 0) -> true: @n1, false: @n2;"),
         "{stdout_4097}"
     );
-    assert!(
-        !stdout_4097.contains("op 0x"),
-        "all modeled instructions in decoded labeled-CFG should be decoded:\n{stdout_4097}"
-    );
+    // all modeled instructions in decoded labeled-CFG should be decoded
+    lacks(&stdout_4097, &["op 0x"]);
     let compiled_4097 = compile_antics(&stdout_4097).expect("decoded labeled CFG compiles");
     assert_eq!(
         encode_bhav(&compiled_4097.behaviors[&4097]).unwrap(),

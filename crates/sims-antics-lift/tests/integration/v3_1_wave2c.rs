@@ -3,6 +3,7 @@
 //! (orphaned nodes never run), field names from the attribute label table, interaction
 //! entries whose action is a library tree, and overlay lowering without init/main stubs.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, compile_iff, expect_err, lift_source, none, of};
 use sims_antics::v2::visibility::{InstallFiles, external_trees};
 use sims_antics_lint::DEAD_CODE;
@@ -125,8 +126,7 @@ fn build_pack(name: &str, owner_src: &str) -> Result<(), String> {
 #[test]
 fn a_pack_refuses_a_by_name_run_into_another_objects_private_tree() {
     let err = build_pack("private", &owner("")).expect_err("a run into a private tree");
-    assert!(err.contains("declare that tree 'pub fn'"), "{err}");
-    assert!(err.contains("\"Helper\""), "{err}");
+    assert_contains_all(&err, &["declare that tree 'pub fn'", "\"Helper\""]);
     build_pack("public", &owner("pub ")).expect("a run into a 'pub fn' builds");
 }
 

@@ -1,6 +1,7 @@
 //! Lifting inside an install: the catalog, globals, overrides, symlinks and FIFOs.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 #[test]
 fn lift_inside_install_uses_catalog_global_and_semi_global_arities() {
@@ -42,15 +43,12 @@ fn lift_inside_install_uses_catalog_global_and_semi_global_arities() {
         OsStr::new("--verify-equiv"),
     ]);
     assert!(ok, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(
-        stdout.contains(
-            "tree 4097 \"Caller4097\": structured lift fallback (unsupported header or target: node 0 calls global tree 301 with inline operands and 6 args"
-        ),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("node 0 calls global tree 302 with inline operands but its arity is unknown; no usable arity for tree 302 in GameData/Global/Global.iff (absent, or duplicate chunks disagree))"),
-        "{stdout}"
+    assert_contains_all(
+        &stdout,
+        &[
+            "tree 4097 \"Caller4097\": structured lift fallback (unsupported header or target: node 0 calls global tree 301 with inline operands and 6 args",
+            "node 0 calls global tree 302 with inline operands but its arity is unknown; no usable arity for tree 302 in GameData/Global/Global.iff (absent, or duplicate chunks disagree))",
+        ],
     );
     assert_eq!(
         stdout.matches("// verify-equiv: Equivalent").count(),
@@ -230,10 +228,8 @@ fn install_fridges_cli_lift_is_fully_structured_and_equivalent() {
         let fallbacks = stdout.matches("structured lift fallback").count();
         let equivalent = stdout.matches("// verify-equiv: Equivalent").count();
         let header = stdout.lines().next().unwrap_or_default();
-        assert!(
-            header.contains("Global.iff (install catalog)"),
-            "global arities must come from the install catalog"
-        );
+        // global arities must come from the install catalog
+        assert_contains_all(header, &["Global.iff (install catalog)"]);
         eprintln!(
             "install_fridges_cli_lift ({extra:?}): {structured} structured, {fallbacks} labeled-CFG, {equivalent} Equivalent"
         );
@@ -317,10 +313,7 @@ fn lift_arity_override_specs_are_strict_and_validated() {
         OsStr::new(&spec),
     ]);
     assert!(ok, "stderr: {stderr}");
-    assert!(
-        stdout.contains("Bang.far!Food!Prep.iff (explicit)"),
-        "{stdout}"
-    );
+    assert_contains_all(&stdout, &["Bang.far!Food!Prep.iff (explicit)"]);
 
     // Arity flags with an archive-only listing are rejected rather than ignored.
     let (ok, _, stderr) = run_lift(&[
@@ -411,10 +404,7 @@ fn lift_index_matching_uses_file_identity() {
     std::os::unix::fs::symlink(&loose, &via).expect("symlink via.iff");
     let (ok, stdout, stderr) = run_lift(&[via.as_os_str(), OsStr::new("--list")]);
     assert!(ok, "stderr: {stderr}");
-    assert!(
-        stdout.contains("private 4096..=8191: 3 from this file"),
-        "{stdout}"
-    );
+    assert_contains_all(&stdout, &["private 4096..=8191: 3 from this file"]);
 
     // Once the same file is also indexed as Global/Shadow.iff, it is not one entry.
     std::os::unix::fs::symlink(&loose, install.global_dir().join("Shadow.iff"))
@@ -489,8 +479,5 @@ fn lift_install_discovery_skips_fifos_in_mounts() {
         .read_to_string(&mut stdout)
         .expect("read stdout");
     assert!(st.success(), "{stdout}");
-    assert!(
-        stdout.contains("GameData/Global/Global.iff (install catalog)"),
-        "{stdout}"
-    );
+    assert_contains_all(&stdout, &["GameData/Global/Global.iff (install catalog)"]);
 }

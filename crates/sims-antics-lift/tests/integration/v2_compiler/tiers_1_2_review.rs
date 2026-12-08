@@ -1,6 +1,7 @@
 //! Tiers 1 and 2 review regressions.
 
 use super::*;
+use crate::common::{wrap_object, wrap_probe, wrap_tree, wrap_tree_with};
 
 #[test]
 fn tiers_1_2_sol_r1_regressions() {
@@ -10,25 +11,15 @@ fn tiers_1_2_sol_r1_regressions() {
     // while finite explicit nesting `f(f(1))` succeeds!
     let rec_def_err = compile_v2_source(
         "rec_default.antics",
-        r#"fn f(x: i16 = f()) -> i16 {
+        wrap_tree_with(
+            r#"fn f(x: i16 = f()) -> i16 {
     return x;
 }
 
-#[derive(Default)]
-struct RecDef {}
-
-impl Object for RecDef {
-    const NAME: &str = "Rec Def";
-    const GUID: u32 = 0x7F42_0001;
-}
-
-impl RecDef {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let v = f();
-    }
-}
 "#,
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            "let v = f();",
+        ),
         &cfg,
     )
     .expect_err("recursive default expression must hit cycle detector");
@@ -80,25 +71,15 @@ impl FiniteNest {
     // P1-5: Default expression must NOT capture caller's `run(actor)` Sim binding!
     let sim_leak_err = compile_v2_source(
         "sim_leak_default.antics",
-        r#"fn f(x: i16 = actor.priority) -> i16 {
+        wrap_tree_with(
+            r#"fn f(x: i16 = actor.priority) -> i16 {
     return x;
 }
 
-#[derive(Default)]
-struct SimLeak {}
-
-impl Object for SimLeak {
-    const NAME: &str = "Sim Leak";
-    const GUID: u32 = 0x7F42_0003;
-}
-
-impl SimLeak {
-    #[interaction("Go")]
-    fn go(&mut self, actor: &mut Sim) {
-        let v = f();
-    }
-}
 "#,
+            r#"#[interaction("Go")] fn go(&mut self, actor: &mut Sim)"#,
+            "let v = f();",
+        ),
         &cfg,
     )
     .expect_err("default parameter must not capture caller's run(actor) binding");
@@ -114,71 +95,41 @@ impl SimLeak {
     for (name, src, expected) in [
         (
             "bool_add",
-            r#"fn bad() -> i16 {
+            wrap_tree_with(
+                r#"fn bad() -> i16 {
     return true + 1;
 }
 
-#[derive(Default)]
-struct BoolAdd {}
-
-impl Object for BoolAdd {
-    const NAME: &str = "Bool Add";
-    const GUID: u32 = 0x7F42_0004;
-}
-
-impl BoolAdd {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = bad();
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = bad();",
+            ),
             "cannot be applied to 'bool' operand",
         ),
         (
             "bool_neg",
-            r#"fn bad() -> i16 {
+            wrap_tree_with(
+                r#"fn bad() -> i16 {
     return -true;
 }
 
-#[derive(Default)]
-struct BoolNeg {}
-
-impl Object for BoolNeg {
-    const NAME: &str = "Bool Neg";
-    const GUID: u32 = 0x7F42_0005;
-}
-
-impl BoolNeg {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = bad();
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = bad();",
+            ),
             "cannot apply unary '-' to 'bool'",
         ),
         (
             "bool_arith_default",
-            r#"fn bad(x: i16 = true + 1) -> i16 {
+            wrap_tree_with(
+                r#"fn bad(x: i16 = true + 1) -> i16 {
     return x;
 }
 
-#[derive(Default)]
-struct BoolDefault {}
-
-impl Object for BoolDefault {
-    const NAME: &str = "Bool Default";
-    const GUID: u32 = 0x7F42_0006;
-}
-
-impl BoolDefault {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = bad();
-    }
-}
 "#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                "let x = bad();",
+            ),
             "cannot be applied to 'bool' operand",
         ),
     ] {
@@ -237,28 +188,18 @@ impl DeferHelper {
 
     let defer_escape_fn_err = compile_v2_source(
         "defer_escape_fn.antics",
-        r#"fn bad() -> i16 {
+        wrap_tree_with(
+            r#"fn bad() -> i16 {
     defer {
         return 1;
     }
     return 2;
 }
 
-#[derive(Default)]
-struct DeferEscapeFn {}
-
-impl Object for DeferEscapeFn {
-    const NAME: &str = "Defer Escape Fn";
-    const GUID: u32 = 0x7F42_0008;
-}
-
-impl DeferEscapeFn {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        let x = bad();
-    }
-}
 "#,
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            "let x = bad();",
+        ),
         &cfg,
     )
     .expect_err("return inside defer attempting to escape helper must still fail");
@@ -271,25 +212,16 @@ impl DeferEscapeFn {
 
     let defer_escape_loop_err = compile_v2_source(
         "defer_escape_loop.antics",
-        r#"#[derive(Default)]
-struct DeferEscapeLoop {}
-
-impl Object for DeferEscapeLoop {
-    const NAME: &str = "Defer Escape Loop";
-    const GUID: u32 = 0x7F42_0009;
-}
-
-impl DeferEscapeLoop {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+        wrap_tree(
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         for _ in 0..2 {
             defer {
                 break;
             }
         }
-    }
-}
 "#,
+        ),
         &cfg,
     )
     .expect_err("break inside defer targeting outer loop must fail");
@@ -303,30 +235,16 @@ impl DeferEscapeLoop {
     // P2-1: Declaring state conflicting with built-in object property (`room`, `id`, etc.) is rejected!
     let state_room_err = compile_v2_source(
         "state_room.antics",
-        r#"struct StateRoom {
-    room: bool,
-}
-
-impl Default for StateRoom {
-    fn default() -> Self {
-        Self {
-            room: false,
-        }
-    }
-}
-
-impl Object for StateRoom {
-    const NAME: &str = "State Room";
-    const GUID: u32 = 0x7F42_000A;
-}
-
-impl StateRoom {
+        wrap_probe(
+            &["room: bool = false"],
+            "",
+            r#"
     #[interaction("Go", lock = self.room)]
     fn go(&mut self, sim: &mut Sim) {
         sleep(1);
     }
-}
 "#,
+        ),
         &cfg,
     )
     .expect_err("state name conflicting with built-in self.room must be rejected");
@@ -340,23 +258,16 @@ impl StateRoom {
     // P2-2: Object `param` shadowing bare skill/motive name fails cleanly, while `Skill::...`/`Motive::...` works!
     let param_skill_err = compile_v2_source(
         "param_skill_shadow.antics",
-        r#"#[derive(Default)]
-struct ParamSkillShadow {}
-
-impl Object for ParamSkillShadow {
-    const NAME: &str = "Param Skill Shadow";
-    const GUID: u32 = 0x7F42_000B;
-}
-
-impl ParamSkillShadow {
+        wrap_object(
+            r#"
     const cooking: i16 = 5;
 
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         sim.skill[cooking] += 10;
     }
-}
 "#,
+        ),
         &cfg,
     )
     .expect_err("bare param cooking in sim.skill[cooking] must fail");
@@ -369,23 +280,16 @@ impl ParamSkillShadow {
 
     let param_motive_err = compile_v2_source(
         "param_motive_shadow.antics",
-        r#"#[derive(Default)]
-struct ParamMotiveShadow {}
-
-impl Object for ParamMotiveShadow {
-    const NAME: &str = "Param Motive Shadow";
-    const GUID: u32 = 0x7F42_000C;
-}
-
-impl ParamMotiveShadow {
+        wrap_object(
+            r#"
     const energy: i16 = 5;
 
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         sim.motive[energy] += 10;
     }
-}
 "#,
+        ),
         &cfg,
     )
     .expect_err("bare param energy in sim.motive[energy] must fail");

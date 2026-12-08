@@ -7,21 +7,38 @@
 //!
 //! Every object, identifier, string and GUID (`0x7E19_xxxx`) here is synthetic.
 
-use crate::v2_helpers::{compile_bytes, of_rule};
+use crate::common::assert_contains_all;
+use crate::common::{wrap_probe, wrap_probe_with};
+use crate::v2_helpers::lacks;
+use crate::v2_helpers::{air, compile_bytes, compile_object, of_rule};
+use sims_antics::prim_schema::op;
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
-use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects};
 use sims_antics_lift::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::{
     Applicability, LINT_RULES, LintInput, PREFER_STD_RNG, PREFER_STD_SIM, PREFER_STD_TIME,
     apply_fix_plan, fix_v2_input, lint_v2_behavioral_idioms, lint_v2_source,
 };
+use sims_formats::behavior::Instruction;
 use sims_formats::iff::Iff;
 
-fn air(src: &str) -> String {
-    expand_v2_source_to_objects("v2_19.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected expand ok, got: {e}\n--- source ---\n{src}"))
-        .remove(0)
-        .air_source()
+/// The nodes of tree `id` in `src`'s build.
+#[track_caller]
+fn nodes(src: &str, id: u16) -> Vec<Instruction> {
+    compile_object(src).behaviors[&id].instructions.clone()
+}
+
+/// How many of `nodes` run primitive `opcode`.
+fn count(nodes: &[Instruction], opcode: u16) -> usize {
+    nodes.iter().filter(|n| n.opcode == opcode).count()
+}
+
+/// How many operands of `nodes`' Expressions name `my.attr` (scope 0).
+fn attr_reads(nodes: &[Instruction]) -> usize {
+    nodes
+        .iter()
+        .filter(|n| n.opcode == op::EXPRESSION)
+        .map(|n| usize::from(n.operands[6] == 0) + usize::from(n.operands[7] == 0))
+        .sum()
 }
 
 /// An object with `uses` above it and `members` in it.
@@ -132,18 +149,14 @@ fn std_rel_and_rng_helpers_compile_to_their_primitives() {
         "use std::rel::*;\n\n",
         "    #[bhav(id = 4300)]\n    fn rel(&mut self, sim: &mut Sim) -> bool {\n        adjust_mutual(5);\n        adjust_mutual_lifetime(-2);\n        self.n = daily() + lifetime() + daily_to_me() + lifetime_to_me();\n        if is_friend(50) {\n            self.m = 1;\n        }\n        return true;\n    }",
     );
-    let _ = compile_bytes(&rel);
-    let text = air(&rel);
     // Each read and write is one Relationship node: 2 + 2 + 2 + 2 adjust, 4 reads, 2 tests.
-    assert_eq!(text.matches("relationship(").count(), 14, "{text}");
+    assert_eq!(count(&nodes(&rel, 4300), op::RELATIONSHIP), 14);
 
     let rng = object(
         "use std::rng::*;\n\n",
         "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        self.n = next(6);\n        self.m = range(2, 5) + jitter(10, 3);\n        if one_in(4) || coin_flip() {\n            self.n = 0;\n        }\n    }",
     );
-    let _ = compile_bytes(&rng);
-    let text = air(&rng);
-    assert_eq!(text.matches("random(").count(), 5, "{text}");
+    assert_eq!(count(&nodes(&rng, 4300), op::RANDOM_NUMBER), 5);
 
     // In a test, `one_in(n)` is the draw and the compare: the bytes of a draw into a fresh
     // local tested at once, as written by hand.
@@ -291,11 +304,8 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
     let out = &plan.source;
     assert!(out.contains("use std::math::chance_percent;"), "{out}");
     assert!(out.contains("use std::rng::{coin_flip, one_in};"), "{out}");
-    assert!(
-        !out.contains("random("),
-        "the draws and their `let`s go:\n{out}"
-    );
-    assert!(!out.contains("let a: i16;"), "{out}");
+    // the draws and their `let`s go
+    lacks(out, &["random(", "let a: i16;"]);
     let _ = compile_bytes(out);
     assert!(
         lint_v2_behavioral_idioms(out, "rng.antics")
@@ -317,25 +327,10 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
 
 #[test]
 fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
-    let src = r#"struct SynthStdLift {
-    level: i16,
-}
-
-impl Default for SynthStdLift {
-    fn default() -> Self {
-        Self {
-            level: 0,
-        }
-    }
-}
-
-impl Object for SynthStdLift {
-    const NAME: &str = "Synth Std Lift";
-    const GUID: u32 = 0x7E19_0002;
-    const PRICE: u16 = 25;
-}
-
-impl SynthStdLift {
+    let src = wrap_probe(
+        &["level: i16 = 0"],
+        "const PRICE: u16 = 25;",
+        r#"
     #[bhav(id = 4300, label = "Pick")]
     fn pick(&mut self, sim: &mut Sim, world: &World) -> bool {
         if sim.age < 18 {
@@ -360,8 +355,8 @@ impl SynthStdLift {
     fn can_interaction_use(&self, sim: &Sim) -> bool {
         stack_obj.object_type == 2
     }
-}
-"#;
+"#,
+    );
     let iff = Iff::parse(compile_bytes(src)).expect("parse iff");
     for behavioral in [false, true] {
         let report = decompile_iff_to_v2_report(
@@ -388,10 +383,7 @@ impl SynthStdLift {
                 "behavioral={behavioral}: `{spelled}`\n{out}"
             );
         }
-        assert!(
-            out.contains("use std::sim::{is_child, is_person};"),
-            "{out}"
-        );
+        assert_contains_all(out, &["use std::sim::{is_child, is_person};"]);
         assert_eq!(
             out.contains("one_in(3)"),
             behavioral,
@@ -408,44 +400,17 @@ impl SynthStdLift {
     }
 }
 
-/// The `.air` text of tree `id` in `air`.
-fn tree_air(air: &str, id: u16) -> &str {
-    let start = air
-        .find(&format!("tree {id} "))
-        .unwrap_or_else(|| panic!("tree {id}:\n{air}"));
-    let rest = &air[start..];
-    &rest[..rest.find("\n}\n").map_or(rest.len(), |e| e + 3)]
-}
-
 #[test]
 fn std_sim_predicates_read_engine_words_whatever_the_object_names_its_state() {
     // `self` with states named like the person and definition words: the predicates read the
     // engine's words, never `my.attr`.
-    let src = r#"use std::sim::{is_child, is_person, is_pet};
+    let src = wrap_probe_with(
+        r#"use std::sim::{is_child, is_person, is_pet};
 
-struct SynthStateClash {
-    object_type: i16,
-    age: i16,
-    kind: i16,
-}
-
-impl Default for SynthStateClash {
-    fn default() -> Self {
-        Self {
-            object_type: 2,
-            age: 3,
-            kind: 4,
-        }
-    }
-}
-
-impl Object for SynthStateClash {
-    const NAME: &str = "Synth State Clash";
-    const GUID: u32 = 0x7E19_0003;
-    const PRICE: u16 = 10;
-}
-
-impl SynthStateClash {
+"#,
+        &["object_type: i16 = 2", "age: i16 = 3", "kind: i16 = 4"],
+        "const PRICE: u16 = 10;",
+        r#"
     #[bhav(id = 4300)]
     fn probe(&self) -> bool {
         return is_person(self) || is_child(self) || is_pet(self) || self.age == 3;
@@ -455,21 +420,16 @@ impl SynthStateClash {
     fn uses(&mut self) {
         self.object_type = self.kind;
     }
-}
-"#;
-    let text = air(src);
-    let probe = tree_air(&text, 4300);
+"#,
+    );
     // Only `self.age == 3` reads a state.
-    assert_eq!(probe.matches("attr[").count(), 1, "{probe}");
-    let _ = compile_bytes(src);
+    assert_eq!(attr_reads(&nodes(src, 4300)), 1);
     // Without a clashing state, too.
     let plain = object(
         "use std::sim::{is_child, is_hidden, is_person};\n\n",
         "    #[bhav(id = 4300)]\n    fn probe(&self) -> bool {\n        return is_child(self) || is_person(self) || is_hidden(self);\n    }",
     );
-    let text = air(&plain);
-    assert!(!tree_air(&text, 4300).contains("attr["), "{text}");
-    let _ = compile_bytes(&plain);
+    assert_eq!(attr_reads(&nodes(&plain, 4300)), 0);
 
     // On a Sim handle, the words a Sim does not name (`kind`, `object_type`) read through a
     // copy of the handle, as before, and a user helper of the same shape still builds.
@@ -486,12 +446,13 @@ fn std_rel_is_friend_reads_without_making_rows() {
         "use std::rel::is_friend;\n\n",
         "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        return is_friend(50);\n    }",
     );
-    let text = air(&src);
-    let probe = tree_air(&text, 4300);
-    // Two fail-if-missing reads (flag 1), `me`'s direction first.
-    assert_eq!(probe.matches("relationship(").count(), 2, "{probe}");
-    assert_eq!(probe.matches("flags: 1").count(), 2, "{probe}");
-    let _ = compile_bytes(&src);
+    // Two fail-if-missing reads (flags byte 1), `me`'s direction (byte 1) first.
+    let reads: Vec<_> = nodes(&src, 4300)
+        .into_iter()
+        .filter(|n| n.opcode == op::RELATIONSHIP)
+        .map(|n| (n.operands[1], n.operands[2]))
+        .collect();
+    assert_eq!(reads, [(0, 1), (1, 1)]);
 }
 
 #[test]
@@ -576,25 +537,10 @@ fn std_imports_keep_their_order() {
 fn user_object_helpers_resolve_their_names_as_before() {
     // A user helper's parameter named like a BCON table reads the table, whatever handle it
     // takes, and a field borrowed through it builds: only `std` helpers read a handle in place.
-    let src = r#"struct SynthUserHelpers {
-    n: i16,
-}
-
-impl Default for SynthUserHelpers {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for SynthUserHelpers {
-    const NAME: &str = "Synth User Helpers";
-    const GUID: u32 = 0x7E19_0004;
-    const PRICE: u16 = 10;
-}
-
-impl SynthUserHelpers {
+    let src = wrap_probe(
+        &["n: i16 = 0"],
+        "const PRICE: u16 = 10;",
+        r#"
     #[bcon(id = 4096, label = "Tune")]
     mod Tune {
         const age: i16 = 42;
@@ -618,9 +564,15 @@ impl SynthUserHelpers {
         touch(stack_obj);
         return true;
     }
-}
-"#;
-    let text = air(src);
-    assert!(!tree_air(&text, 4300).contains("person[58]"), "{text}");
-    let _ = compile_bytes(src);
+"#,
+    );
+    // `Tune.age` is the table's entry, as under a parameter of another name.
+    let renamed = src.replace(
+        "fn read_age(Tune: Object) -> i16",
+        "fn read_age(who: Object) -> i16",
+    );
+    assert_eq!(
+        format!("{:?}", nodes(src, 4300)),
+        format!("{:?}", nodes(&renamed, 4300))
+    );
 }

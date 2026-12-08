@@ -3,6 +3,7 @@
 //! the same bytes as its older spelling (`if f() {}`), and `raw { }` keeps `.air`'s own syntax
 //! (`return error;` there). Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::{wrap_object, wrap_tree};
 use crate::v2_helpers::{compile_bytes, has, lacks};
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::lint_v2_source;
@@ -58,24 +59,15 @@ fn same_bytes_as_older_spelling(lifted: &str) {
 
 #[test]
 fn the_error_exit_is_panic() {
-    let source = r#"#[derive(Default)]
-struct FableDiscardExit {}
-
-impl Object for FableDiscardExit {
-    const NAME: &str = "Fable Discard Exit";
-    const GUID: u32 = 0x7E00_0175;
-}
-
-impl FableDiscardExit {
-    #[bhav(id = 4300)]
-    fn check(&mut self) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300)] fn check(&mut self)",
+        r#"
         if temp[0] == 1 {
             panic!();
         }
         temp[1] = 2;
-    }
-}
-"#;
+"#,
+    );
     for lifted in lift_both(source) {
         // Indentation aside: a behavioral lift keeps the temps in `unsafe { }`.
         let flat: String = lifted.lines().map(str::trim).collect::<Vec<_>>().join("\n");
@@ -87,15 +79,8 @@ impl FableDiscardExit {
 
 #[test]
 fn an_unused_call_result_is_let_underscore() {
-    let source = r#"#[derive(Default)]
-struct FableDiscardCalls {}
-
-impl Object for FableDiscardCalls {
-    const NAME: &str = "Fable Discard Calls";
-    const GUID: u32 = 0x7E00_0176;
-}
-
-impl FableDiscardCalls {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Serve")]
     fn serve(&mut self) {
         if self.make_food() {}
@@ -108,8 +93,8 @@ impl FableDiscardCalls {
     fn make_food(&mut self) -> bool {
         return temp[2] == 3;
     }
-}
-"#;
+"#,
+    );
     for (behavioral, lifted) in [false, true].into_iter().zip(lift_both(source)) {
         has(&lifted, &["let _ = self.make_food();"]);
         lacks(
@@ -130,15 +115,8 @@ impl FableDiscardCalls {
 
 #[test]
 fn a_result_call_that_fails_out_is_still_the_question_mark() {
-    let source = r#"#[derive(Default)]
-struct FableDiscardTry {}
-
-impl Object for FableDiscardTry {
-    const NAME: &str = "Fable Discard Try";
-    const GUID: u32 = 0x7E00_0177;
-}
-
-impl FableDiscardTry {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Serve")]
     fn serve(&mut self) {
         if !self.make_food() {
@@ -157,8 +135,8 @@ impl FableDiscardTry {
         }
         return true;
     }
-}
-"#;
+"#,
+    );
     for lifted in lift_both(source) {
         has(&lifted, &["make_food()?;"]);
         lacks(&lifted, &["return error", "let _ = make_food();"]);
@@ -167,15 +145,8 @@ impl FableDiscardTry {
 
 #[test]
 fn raw_code_keeps_its_own_syntax() {
-    let source = r#"#[derive(Default)]
-struct FableDiscardRaw {}
-
-impl Object for FableDiscardRaw {
-    const NAME: &str = "Fable Discard Raw";
-    const GUID: u32 = 0x7E00_0178;
-}
-
-impl FableDiscardRaw {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Count", locals = 0)]
     fn count(&mut self) {
         raw {
@@ -191,8 +162,8 @@ impl FableDiscardRaw {
     fn tick(&mut self) -> bool {
         return temp[2] == 3;
     }
-}
-"#;
+"#,
+    );
     for lifted in lift_both(source) {
         // The raw block is `.air`, left as it is; the code around it takes the v2 forms.
         let raw = lifted.find("raw {").expect("a raw block");

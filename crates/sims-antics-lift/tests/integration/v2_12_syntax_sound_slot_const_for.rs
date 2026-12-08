@@ -5,8 +5,9 @@
 //! - `for _ in 0..N [cancel_on_abort]` & `for i in a..b [cancel_on_abort]` (removing `repeat`)
 //! - Crisp diagnostics for unsupported Rust iterator combinators / non-range iterables in `for`.
 
+use crate::common::{wrap_probe, wrap_probe_with};
 use sims_antics::compile_v2_source;
-use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects, format_v2_source};
+use sims_antics::v2::{PackResolverConfig, format_v2_source};
 use sims_antics_lift::{DecompileV2Options, decompile_iff_to_v2};
 use sims_antics_lint::{LintInput, lint_v2_source, lint_v2_sources};
 use sims_formats::iff::Iff;
@@ -223,31 +224,15 @@ impl TuningBase for ForeignTuned {
     );
 
     // Plain untyped compile-time const inside a standalone object does NOT emit BCON 4096.
-    let plain_const_src = r#"struct PlainConst {
-    n: i16,
-}
-
-impl Default for PlainConst {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for PlainConst {
-    const NAME: &str = "PlainConst";
-    const GUID: u32 = 0x7F90_0004;
-
+    let plain_const_src = wrap_probe(
+        &["n: i16 = 0"],
+        r#"
     fn init(&mut self) {
         self.n = MAGIC;
     }
-}
-
-impl PlainConst {
-    const MAGIC = 42;
-}
-"#;
+"#,
+        "const MAGIC = 42;",
+    );
     let plain_iff = Iff::parse(compile_ok("plain.antics", plain_const_src)).expect("parse plain");
     assert!(
         plain_iff.get(b"BCON", 4096).is_none(),
@@ -258,30 +243,10 @@ impl PlainConst {
 #[test]
 fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     // 1. Counted loop (`for _ in 0..N`) and general range loops with `cancel_on_abort`.
-    let src = r#"struct ForLoops {
-    a: i16,
-    b: i16,
-    c: i16,
-    d: i16,
-}
-
-impl Default for ForLoops {
-    fn default() -> Self {
-        Self {
-            a: 0,
-            b: 0,
-            c: 0,
-            d: 0,
-        }
-    }
-}
-
-impl Object for ForLoops {
-    const NAME: &str = "ForLoops";
-    const GUID: u32 = 0x7F90_0010;
-}
-
-impl ForLoops {
+    let src = wrap_probe(
+        &["a: i16 = 0", "b: i16 = 0", "c: i16 = 0", "d: i16 = 0"],
+        "",
+        r#"
     const CYCLES: i16 = 4;
 
     #[interaction("Run All", autonomy = 10)]
@@ -309,8 +274,8 @@ impl ForLoops {
             self.a += 1;
         }
     }
-}
-"#;
+"#,
+    );
     let _iff = compile_ok("for_loops.antics", src);
     let formatted = format_v2_source(src).expect("format for_loops");
     assert_eq!(formatted, src, "for_loops fixture must be fmt-canonical");
@@ -321,22 +286,9 @@ impl ForLoops {
     );
 
     // 2. Verify mutated upper bound in `for _ in 0..n` snapshots `n` before the loop!
-    let mutated_local = r#"struct MutBound {
-    hits: i16,
-}
-
-impl Default for MutBound {
-    fn default() -> Self {
-        Self {
-            hits: 0,
-        }
-    }
-}
-
-impl Object for MutBound {
-    const NAME: &str = "MutBound";
-    const GUID: u32 = 0x7F90_0011;
-
+    let mutated_local = wrap_probe(
+        &["hits: i16 = 0"],
+        r#"
     fn init(&mut self) {
         let mut n: i16 = 3;
         for _ in 0..n {
@@ -344,67 +296,34 @@ impl Object for MutBound {
             n += 1;
         }
     }
-}
-"#;
-    let expanded = expand_v2_source_to_objects("mut_bound.antics", mutated_local, &cfg())
-        .expect("expand mut_bound");
-    assert!(
-        expanded[0].air_source().contains("let __range_"),
-        "mutated local upper bound must be snapshotted before counted loop:\n{}",
-        expanded[0].air_source()
+"#,
+        "",
     );
 
-    let mutated_state = r#"struct MutStateBound {
-    limit: i16,
-    hits: i16,
-}
-
-impl Default for MutStateBound {
-    fn default() -> Self {
-        Self {
-            limit: 3,
-            hits: 0,
-        }
-    }
-}
-
-impl Object for MutStateBound {
-    const NAME: &str = "MutStateBound";
-    const GUID: u32 = 0x7F90_0012;
-
+    let mutated_state = wrap_probe(
+        &["limit: i16 = 3", "hits: i16 = 0"],
+        r#"
     fn init(&mut self) {
         for _ in 0..self.limit {
             self.hits += 1;
             self.limit += 1;
         }
     }
-}
-"#;
-    let expanded_state =
-        expand_v2_source_to_objects("mut_state_bound.antics", mutated_state, &cfg())
-            .expect("expand mut_state_bound");
-    assert!(
-        expanded_state[0].air_source().contains("let __range_"),
-        "field upper bound must be snapshotted before counted loop:\n{}",
-        expanded_state[0].air_source()
+"#,
+        "",
     );
+    // A field bound is snapshotted too: the loop counter and the bound's copy.
+    let init_locals = |src: &str| {
+        compile_v2_source("bound.antics", src, &cfg())
+            .unwrap_or_else(|e| panic!("{e}\n{src}"))
+            .behaviors[&4096]
+            .locals
+    };
+    assert_eq!(init_locals(mutated_state), 2);
 
-    let mutated_cast = r#"struct MutCastBound {
-    hits: i16,
-}
-
-impl Default for MutCastBound {
-    fn default() -> Self {
-        Self {
-            hits: 0,
-        }
-    }
-}
-
-impl Object for MutCastBound {
-    const NAME: &str = "MutCastBound";
-    const GUID: u32 = 0x7F90_0015;
-
+    let mutated_cast = wrap_probe(
+        &["hits: i16 = 0"],
+        r#"
     fn init(&mut self) {
         let mut n: i16 = 3;
         for _ in 0..(n as i16) {
@@ -412,48 +331,30 @@ impl Object for MutCastBound {
             n += 1;
         }
     }
-}
-"#;
-    let expanded_cast = expand_v2_source_to_objects("mut_cast_bound.antics", mutated_cast, &cfg())
-        .expect("expand mut_cast_bound");
-    assert!(
-        expanded_cast[0].air_source().contains("let __range_"),
-        "cast upper bound must be snapshotted before counted loop:\n{}",
-        expanded_cast[0].air_source()
+"#,
+        "",
+    );
+    // A cast bound is snapshotted as the bare local is.
+    assert_eq!(
+        compile_ok("mut_cast_bound.antics", mutated_cast),
+        compile_ok("mut_bound.antics", mutated_local)
     );
 
     // Unmutated local upper bound avoids an unnecessary snapshot (stays compact like `repeat`).
-    let unmutated = r#"struct StableBound {
-    hits: i16,
-}
-
-impl Default for StableBound {
-    fn default() -> Self {
-        Self {
-            hits: 0,
-        }
-    }
-}
-
-impl Object for StableBound {
-    const NAME: &str = "StableBound";
-    const GUID: u32 = 0x7F90_0013;
-
+    let unmutated = wrap_probe(
+        &["hits: i16 = 0"],
+        r#"
     fn init(&mut self) {
         let n: i16 = 3;
         for _ in 0..n {
             self.hits += 1;
         }
     }
-}
-"#;
-    let expanded_stable = expand_v2_source_to_objects("stable_bound.antics", unmutated, &cfg())
-        .expect("expand stable_bound");
-    assert!(
-        !expanded_stable[0].air_source().contains("let __range_"),
-        "immutable local upper bound should not allocate an extra snapshot:\n{}",
-        expanded_stable[0].air_source()
+"#,
+        "",
     );
+    // A mutated local bound is snapshotted before the counted loop.
+    assert_eq!(init_locals(mutated_local), init_locals(unmutated) + 1);
 }
 
 #[test]
@@ -461,28 +362,10 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     use std::path::Path;
     use std::process::Command;
 
-    let src = r#"struct LoopProbe {
-    hits: i16,
-    sum: i16,
-    limit: i16,
-}
-
-impl Default for LoopProbe {
-    fn default() -> Self {
-        Self {
-            hits: 0,
-            sum: 0,
-            limit: 3,
-        }
-    }
-}
-
-impl Object for LoopProbe {
-    const NAME: &str = "LoopProbe";
-    const GUID: u32 = 0x7F90_0014;
-}
-
-impl LoopProbe {
+    let src = wrap_probe(
+        &["hits: i16 = 0", "sum: i16 = 0", "limit: i16 = 3"],
+        "",
+        r#"
     #[bhav(id = 4098, label = "MutLocal")]
     fn mut_local(&mut self) -> bool {
         let mut n: i16 = 3;
@@ -536,8 +419,8 @@ impl LoopProbe {
             self.sum += i;
         }
     }
-}
-"#;
+"#,
+    );
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("v2-12-loop-probe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -992,24 +875,10 @@ fn unsupported_for_iterators_and_combinators_produce_crisp_diagnostics() {
 fn review_round1_regressions() {
     // Medium 1: `cancel_on_abort` remains a valid identifier as a range upper bound, including
     // when followed by a second `cancel_on_abort` modifier.
-    let bound_named_cancel = r#"struct CancelIdent {
-    total: i16,
-}
-
-impl Default for CancelIdent {
-    fn default() -> Self {
-        Self {
-            total: 0,
-        }
-    }
-}
-
-impl Object for CancelIdent {
-    const NAME: &str = "CancelIdent";
-    const GUID: u32 = 0x7F90_0040;
-}
-
-impl CancelIdent {
+    let bound_named_cancel = wrap_probe(
+        &["total: i16 = 0"],
+        "",
+        r#"
     #[interaction("Go", autonomy = 10)]
     fn go(&mut self, sim: &mut Sim) {
         let cancel_on_abort: i16 = 3;
@@ -1021,8 +890,8 @@ impl CancelIdent {
             self.total += i;
         }
     }
-}
-"#;
+"#,
+    );
     compile_ok("cancel_ident.antics", bound_named_cancel);
 
     // Medium 2: cross-kind `const` collisions (same object and inherited template) are rejected.
@@ -1125,31 +994,17 @@ impl Base for Clash {
 
     // Low 1: `repeat` is usable as a local variable or function name in statements, while
     // `repeat (expr) { ... }` still produces the removed-keyword migration error.
-    let repeat_as_ident = r#"struct RepeatIdent {
-    total: i16,
-}
-
-impl Default for RepeatIdent {
-    fn default() -> Self {
-        Self {
-            total: 0,
-        }
-    }
-}
-
-impl Object for RepeatIdent {
-    const NAME: &str = "RepeatIdent";
-    const GUID: u32 = 0x7F90_0046;
-
+    let repeat_as_ident = wrap_probe(
+        &["total: i16 = 0"],
+        r#"
     fn init(&mut self) {
         let mut repeat: i16 = 3;
         repeat += 1;
         repeat = repeat + 2;
         self.total = repeat;
     }
-}
-
-impl RepeatIdent {
+"#,
+        r#"
     fn repeat(&mut self, x: i16) {
         self.total += x;
     }
@@ -1158,8 +1013,8 @@ impl RepeatIdent {
     fn call_repeat(&mut self) {
         self.repeat(4);
     }
-}
-"#;
+"#,
+    );
     compile_ok("repeat_ident.antics", repeat_as_ident);
     expect_err(
         "removed_repeat_paren.antics",
@@ -1223,7 +1078,8 @@ impl Base for Child {}
 fn review_round2_regressions() {
     // Medium 1: `repeat` works as a normal identifier at the start of tail/binary expressions
     // (`repeat + 1`, `repeat - 1`, `repeat as i16`, etc.), while `repeat 3 { ... }` still errors.
-    let repeat_in_expr = r#"fn next(repeat: i16) -> i16 {
+    let repeat_in_expr = wrap_probe_with(
+        r#"fn next(repeat: i16) -> i16 {
     repeat + 1
 }
 
@@ -1231,29 +1087,17 @@ fn prev(repeat: i16) -> i16 {
     repeat - 1
 }
 
-struct RepeatExpr {
-    total: i16,
-}
-
-impl Default for RepeatExpr {
-    fn default() -> Self {
-        Self {
-            total: 0,
-        }
-    }
-}
-
-impl Object for RepeatExpr {
-    const NAME: &str = "RepeatExpr";
-    const GUID: u32 = 0x7F90_0050;
-
+"#,
+        &["total: i16 = 0"],
+        r#"
     fn init(&mut self) {
         let a: i16 = next(2);
         let b: i16 = prev(5);
         self.total = a + b;
     }
-}
-"#;
+"#,
+        "",
+    );
     compile_ok("repeat_in_expr.antics", repeat_in_expr);
     expect_err(
         "removed_repeat_expr_count.antics",

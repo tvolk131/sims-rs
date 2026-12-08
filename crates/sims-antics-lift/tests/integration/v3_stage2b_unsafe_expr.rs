@@ -1,5 +1,6 @@
 //! Expression-level raw register quarantine and its byte-preserving lift rewrite.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, lift_source, of};
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
 use sims_antics_lint::{
@@ -47,17 +48,13 @@ fn unsafe_expression_formats_and_round_trips() {
     let src =
         source("let x = unsafe{temp[0]}; unsafe { temp[1] = x; } return unsafe{temp[1] == 0};");
     let formatted = format_v2_source(&src).expect("format");
-    assert!(
-        formatted.contains("let x = unsafe { temp[0] };"),
-        "{formatted}"
-    );
-    assert!(
-        formatted.contains("unsafe {\n            temp[1] = x;\n        }"),
-        "{formatted}"
-    );
-    assert!(
-        formatted.contains("return unsafe { temp[1] == 0 };"),
-        "{formatted}"
+    assert_contains_all(
+        &formatted,
+        &[
+            "let x = unsafe { temp[0] };",
+            "unsafe {\n            temp[1] = x;\n        }",
+            "return unsafe { temp[1] == 0 };",
+        ],
     );
     assert!(is_v2_formatted(&formatted).expect("format again"));
     assert_eq!(compile_bytes(&formatted), compile_bytes(&src));
@@ -178,9 +175,9 @@ fn behavioral_lift_checks_quarantined_tail_bytes() {
     let src = source("temp[0] = 1; temp[0] == 1");
     let lifted = lift_source(&src, true);
     assert_purity_quiet(&lifted);
-    assert!(
-        lifted.contains("#[temp(0)]\n        let value = 1;\n        value == 1"),
-        "{lifted}"
+    assert_contains_all(
+        &lifted,
+        &["#[temp(0)]\n        let value = 1;\n        value == 1"],
     );
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
@@ -193,10 +190,7 @@ fn a_bare_unsafe_tail_is_the_value() {
     let plain = source("local[0] == 1");
     assert_eq!(compile_bytes(&tail), compile_bytes(&plain));
     let formatted = format_v2_source(&tail).expect("formats");
-    assert!(
-        formatted.contains("unsafe { local[0] == 1 }"),
-        "{formatted}"
-    );
+    assert_contains_all(&formatted, &["unsafe { local[0] == 1 }"]);
     assert_purity_quiet(&tail);
     let block = source("unsafe {\n    temp[1] = 2;\n}\ntrue");
     let plain = source("temp[1] = 2;\ntrue");

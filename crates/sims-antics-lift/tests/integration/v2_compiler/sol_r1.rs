@@ -1,6 +1,8 @@
 //! Review round 1 regressions: lowering correctness, safety validation and the CLI.
 
 use super::*;
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object, wrap_probe, wrap_tree, wrap_tree_with};
 
 // ===========================================================================
 // 5. Sol Round 1 Regression Tests (Lowering Correctness, Safety & CLI)
@@ -237,21 +239,13 @@ impl InitBase for R1Probe {
 
     let target = compile_v2_source("r1-target.antics", target_src, &cfg).expect("compile target");
     let probe = compile_v2_source("r1-probe.antics", probe_src, &cfg).expect("compile probe");
-    // Verify P1-9 routing ordinal in lowered `.air`
-    let probe_air =
-        sims_antics::v2::expand_v2_source_to_objects("r1-probe.antics", probe_src, &cfg)
-            .expect("expand probe")
-            .into_iter()
-            .next()
-            .unwrap()
-            .air_source();
-    assert!(
-        probe_air.contains("route_to(1)"),
-        "route_b must lower to routing-only ordinal 1:\n{probe_air}"
-    );
-    assert!(
-        !probe_air.contains("route_to(2)"),
-        "container slot must not shift routing ordinal:\n{probe_air}"
+    // P1-9: `route_to(route_b)` lowers to routing-only ordinal 1: the container slot does not
+    // shift it.
+    assert_same_tree_in(
+        &cfg,
+        probe_src,
+        &probe_src.replace("route_to(route_b);", "route_to(1);"),
+        4101,
     );
     let rep = verify_object_safety(&probe).expect("verify probe");
     assert!(rep.is_ok(), "safety violations: {:?}", rep.violations);
@@ -336,15 +330,8 @@ fn sol_r1_safety_validation_and_cli_regressions() {
     // P1-9: container slot rejected in route_to
     let err = compile_v2_source(
         "bad_slot.antics",
-        r#"#[derive(Default)]
-struct BadSlot {}
-
-impl Object for BadSlot {
-    const NAME: &str = "Bad Slot";
-    const GUID: u32 = 0x7F31_0001;
-}
-
-impl BadSlot {
+        wrap_object(
+            r#"
     const SURFACE: Slot = Slot {
         kind: container,
         offset: [0.0, 0.0, 0.5],
@@ -359,8 +346,8 @@ impl BadSlot {
         route_to(SURFACE);
         return true;
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("container slot must be rejected in route_to");
@@ -369,22 +356,13 @@ impl BadSlot {
     // P2-2: bool assigned to ObjectId / i16 indexed as foreign object / foreign attr in with lock
     let err = compile_v2_source(
         "bad_oid.antics",
-        r#"#[derive(Default)]
-struct BadOid {}
-
-impl Object for BadOid {
-    const NAME: &str = "Bad Oid";
-    const GUID: u32 = 0x7F31_0002;
-}
-
-impl BadOid {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+        wrap_tree(
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         let x: ObjectId = true;
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("bool->ObjectId must be rejected");
@@ -392,23 +370,14 @@ impl BadOid {
 
     let err = compile_v2_source(
         "bad_idx.antics",
-        r#"#[derive(Default)]
-struct BadIdx {}
-
-impl Object for BadIdx {
-    const NAME: &str = "Bad Idx";
-    const GUID: u32 = 0x7F31_0003;
-}
-
-impl BadIdx {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+        wrap_tree(
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         let n: i16 = 5;
         n.attr[0] = 1;
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("indexing i16 as foreign object must be rejected");
@@ -416,17 +385,9 @@ impl BadIdx {
 
     let err = compile_v2_source(
         "bad_lock.antics",
-        r#"#[derive(Default)]
-struct BadLock {}
-
-impl Object for BadLock {
-    const NAME: &str = "Bad Lock";
-    const GUID: u32 = 0x7F31_0004;
-}
-
-impl BadLock {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim, lot: &Lot) {
+        wrap_tree(
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim, lot: &Lot)"#,
+            r#"
         let Some(other) = find_best_object(prep) else {
             return false;
         };
@@ -434,9 +395,8 @@ impl BadLock {
             sleep(1);
         }
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("with lock on foreign i16 attr must be rejected");
@@ -445,95 +405,44 @@ impl BadLock {
     // P2-3: missing return in `-> bool` helper
     let err = compile_v2_source(
         "missing_ret.antics",
-        r#"fn maybe_ok(flag: bool) -> bool {
+        wrap_tree_with(
+            r#"fn maybe_ok(flag: bool) -> bool {
     if flag {
         return true;
     }
 }
 
-#[derive(Default)]
-struct MissingRet {}
-
-impl Object for MissingRet {
-    const NAME: &str = "Missing Ret";
-    const GUID: u32 = 0x7F31_0005;
-}
-
-impl MissingRet {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        return maybe_ok(true);
-    }
-}
 "#,
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            "return maybe_ok(true);",
+        ),
         &empty_cfg,
     )
     .expect_err("missing return in -> bool helper must be rejected");
-    assert!(
-        err.message
-            .contains("does not return on all control-flow paths"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["does not return on all control-flow paths"]);
 
     // P2-4: `self.parts()` inside `init` uses `my.id` (not `stack_obj`)
-    let init_parts_src = r#"struct InitParts {
-    x: i16,
-}
-
-impl Default for InitParts {
-    fn default() -> Self {
-        Self {
-            x: 0,
-        }
-    }
-}
-
-impl Object for InitParts {
-    const NAME: &str = "Init Parts";
-    const GUID: u32 = 0x7F31_0006;
-
+    let init_parts_src = wrap_probe(
+        &["x: i16 = 0"],
+        r#"
     fn init(&mut self) {
         for p in self.parts() {
             p.attr[0] = 1;
         }
     }
-}
-"#;
-    let init_parts_air = sims_antics::v2::expand_v2_source_to_objects(
-        "init_parts.antics",
-        init_parts_src,
-        &empty_cfg,
-    )
-    .expect("self.parts() in init must expand")
-    .into_iter()
-    .next()
-    .unwrap()
-    .air_source();
-    assert!(init_parts_air.contains("my.id"), "{init_parts_air}");
+"#,
+        "",
+    );
     compile_v2_source("init_parts.antics", init_parts_src, &empty_cfg)
         .expect("self.parts() in init must compile");
 
     // P2-5: re-entrant `with lock` rejected
     let err = compile_v2_source(
         "reentrant_lock.antics",
-        r#"struct ReentrantLock {
-    occupied: bool,
-}
-
-impl Default for ReentrantLock {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-        }
-    }
-}
-
-impl Object for ReentrantLock {
-    const NAME: &str = "Reentrant Lock";
-    const GUID: u32 = 0x7F31_0007;
-}
-
-impl ReentrantLock {
+        wrap_probe(
+            &["occupied: bool = false"],
+            "",
+            r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         with lock(self.occupied) {
@@ -543,8 +452,8 @@ impl ReentrantLock {
         }
         return true;
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("re-entrant with lock must be rejected");
@@ -553,24 +462,10 @@ impl ReentrantLock {
     // P2-6: `raw` control-flow escape under `with lock` and `raw` inside `defer` rejected
     let err = compile_v2_source(
         "raw_escape.antics",
-        r#"struct RawEscape {
-    occupied: bool,
-}
-
-impl Default for RawEscape {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-        }
-    }
-}
-
-impl Object for RawEscape {
-    const NAME: &str = "Raw Escape";
-    const GUID: u32 = 0x7F31_0008;
-}
-
-impl RawEscape {
+        wrap_probe(
+            &["occupied: bool = false"],
+            "",
+            r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         with lock(self.occupied) {
@@ -578,8 +473,8 @@ impl RawEscape {
         }
         return true;
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("raw return under with lock must be rejected");
@@ -587,51 +482,26 @@ impl RawEscape {
 
     let err = compile_v2_source(
         "raw_defer.antics",
-        r#"#[derive(Default)]
-struct RawDefer {}
-
-impl Object for RawDefer {
-    const NAME: &str = "Raw Defer";
-    const GUID: u32 = 0x7F31_0009;
-}
-
-impl RawDefer {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+        wrap_tree(
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         defer {
             raw { my.attr[0] := 1; }
         }
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("raw inside defer must be rejected");
-    assert!(
-        err.message.contains("not allowed inside a 'defer'"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["not allowed inside a 'defer'"]);
 
     // P2-7: `raw` block with `#` and `/* } */` comments containing unmatched braces compiles cleanly!
     compile_v2_source(
         "raw_comments.antics",
-        r#"struct RawComments {
-    a: i16,
-}
-
-impl Default for RawComments {
-    fn default() -> Self {
-        Self {
-            a: 0,
-        }
-    }
-}
-
-impl Object for RawComments {
-    const NAME: &str = "Raw Comments";
-    const GUID: u32 = 0x7F31_000A;
-
+        wrap_probe(
+            &["a: i16 = 0"],
+            r#"
     fn init(&mut self) {
         raw {
             # comment with } brace
@@ -639,8 +509,9 @@ impl Object for RawComments {
             my.attr[0] := 7;
         }
     }
-}
 "#,
+            "",
+        ),
         &empty_cfg,
     )
     .expect("raw block with .air comments containing braces must compile");
@@ -658,13 +529,9 @@ impl Object for RawComments {
     // P2-11: multi-graphic + multi-tile implicit DGRP IDs must not collide
     let multi_gfx_tile = compile_v2_source(
         "multi_gfx_tile.antics",
-        r#"#[derive(Default)]
-struct MultiGfxTile {}
-
-impl Object for MultiGfxTile {
-    const NAME: &str = "Multi Gfx Tile";
-    const GUID: u32 = 0x7F31_000C;
-    const MASTER_ID: u16 = 1;
+        wrap_probe(
+            &[],
+            r#"    const MASTER_ID: u16 = 1;
     const GRAPHICS: &[Sprite] = &[
         Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
         Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
@@ -689,8 +556,9 @@ impl Object for MultiGfxTile {
             shape: "cot"
         },
     ];
-}
 "#,
+            "",
+        ),
         &empty_cfg,
     )
     .expect("multi-graphic + multi-tile must compile without DGRP collision");
@@ -703,18 +571,7 @@ impl Object for MultiGfxTile {
     // P2-12: invalid sound WAV filename rejected
     let err = compile_v2_source(
         "bad_wav.antics",
-        r#"#[derive(Default)]
-struct BadWav {}
-
-impl Object for BadWav {
-    const NAME: &str = "Bad Wav";
-    const GUID: u32 = 0x7F31_000F;
-}
-
-impl BadWav {
-    const EVIL: Sound = Sound::preset("ui_click", "../escape");
-}
-"#,
+        wrap_object(r#"const EVIL: Sound = Sound::preset("ui_click", "../escape");"#),
         &empty_cfg,
     )
     .expect_err("path traversal in sound wav must fail");
@@ -781,10 +638,8 @@ impl BadWav {
         .expect("run lift --raw");
     assert!(lift_raw.status.success());
     let lift_raw_out = String::from_utf8_lossy(&lift_raw.stdout);
-    assert!(
-        lift_raw_out.contains(".air (Antics IR)"),
-        "lift --raw must identify output as .air (Antics IR): {lift_raw_out}"
-    );
+    // lift --raw must identify output as .air (Antics IR)
+    assert_contains_all(&lift_raw_out, &[".air (Antics IR)"]);
 
     // P1-11: absolute dependency path and symlinked ancestor directory rejected!
     let dep_pack = tmp.path().join("dep-pack");

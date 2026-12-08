@@ -2,7 +2,9 @@
 //! behavioral `prefer_void_fn` through a call's dead `?` (the checker knows which private
 //! trees never return `false`).
 
+use crate::common::assert_contains_all;
 use crate::equiv_helpers::{behavioral, check, verdict_of};
+use crate::v2_helpers::lacks;
 use crate::v2_helpers::{compile_bytes, of};
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::{
@@ -63,9 +65,9 @@ fn a_negated_comparison_guard_loses_both_negations() {
         "    #[bhav(id = 4300)]\n    fn work(&mut self) -> bool {\n        if !(self.n == 2) {\n            return false;\n        }\n        self.m = 1;\n        false\n    }\n",
     );
     let out = rewritten(&src);
-    assert!(
-        out.contains("        if self.n == 2 {\n            self.m = 1;\n        }\n"),
-        "{out}"
+    assert_contains_all(
+        &out,
+        &["        if self.n == 2 {\n            self.m = 1;\n        }\n"],
     );
 }
 
@@ -92,10 +94,7 @@ fn a_guard_right_before_the_tail_keeps_only_its_effects() {
         "    #[bhav(id = 4300)]\n    fn work(&mut self) -> bool {\n        if !self.ready() {\n            return true;\n        }\n        true\n    }\n",
     );
     let out = rewritten(&call);
-    assert!(
-        out.contains("        let _ = self.ready();\n        true\n"),
-        "{out}"
-    );
+    assert_contains_all(&out, &["        let _ = self.ready();\n        true\n"]);
 }
 
 #[test]
@@ -199,11 +198,7 @@ fn the_behavioral_lift_drops_a_dead_try_and_writes_the_void_fn() {
         "{:?}\n{lifted}",
         report.trees
     );
-    assert!(!lifted.contains(")?;"), "{lifted}");
-    assert!(
-        !lifted.contains("-> bool {\n        self.n = 1;"),
-        "{lifted}"
-    );
+    lacks(lifted, &[")?;", "-> bool {\n        self.n = 1;"]);
     compile_bytes(lifted);
     // A strict lift keeps the caller's bytes: the `?` stays.
     let strict = lift(false);
@@ -262,10 +257,7 @@ fn the_lift_lists_the_sounds_no_code_names_and_keeps_the_bytes() {
             "{lifted}"
         );
         // The played sound keeps its name; the listed ones have none.
-        assert!(
-            lifted.contains("Sound = Sound::fwav(1, \"probe_tick\");"),
-            "{lifted}"
-        );
+        assert_contains_all(lifted, &["Sound = Sound::fwav(1, \"probe_tick\");"]);
         assert!(!lifted.contains("Sound = Sound::fwav(2,"), "{lifted}");
         assert!(
             report.resources_not_reproduced.is_empty(),

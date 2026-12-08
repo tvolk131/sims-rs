@@ -1,6 +1,7 @@
 //! Compiling `open-pack/` from disk, `check`, spec coverage, and filename collisions.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 #[test]
 fn open_pack_compiles_from_disk_and_all_chunks_and_sprites_validate_without_clipping() {
@@ -153,8 +154,7 @@ fn cli_check_validates_on_disk_open_pack() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Open Starter Pack"));
-    assert!(stdout.contains("27 objects"));
+    assert_contains_all(&stdout, &["Open Starter Pack", "27 objects"]);
 }
 
 #[test]

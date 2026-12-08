@@ -1,6 +1,7 @@
 //! Allow directives, diagnostics output, the open pack, and the `lint` CLI.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 // --- suppression --------------------------------------------------------------------------
 
@@ -134,7 +135,7 @@ fn a_file_that_does_not_parse_is_an_error() {
 
 #[test]
 fn open_pack_lints_without_errors() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../open-pack");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../open-pack");
     let (found, sources) = sims_antics_lint::lint_v2_paths(&[root]).expect("open-pack lints");
     assert!(sources.len() >= 20, "{} files", sources.len());
     assert!(
@@ -191,8 +192,7 @@ fn cli_exit_codes_and_json() {
     let out = cli(&[warn.as_os_str()]);
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("warning[while_true]"), "{text}");
-    assert!(text.contains("warn.antics:"), "{text}");
+    assert_contains_all(&text, &["warning[while_true]", "warn.antics:"]);
 
     let out = cli(&["--deny-warnings".as_ref(), warn.as_os_str()]);
     assert_eq!(out.status.code(), Some(1));
@@ -238,8 +238,7 @@ fn cli_lints_files_that_start_with_const() {
 
     let out = cli(&["--json".as_ref(), good.as_os_str()]);
     let json = String::from_utf8(out.stdout).unwrap();
-    assert!(json.contains("\"while_true\""), "{json}");
-    assert!(json.contains("SPARE"), "{json}");
+    assert_contains_all(&json, &["\"while_true\"", "SPARE"]);
 
     let out = cli(&["--json".as_ref(), bad.as_os_str()]);
     assert_ne!(out.status.code(), Some(0));
