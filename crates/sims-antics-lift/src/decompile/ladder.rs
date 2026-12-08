@@ -78,7 +78,7 @@ fn lift(
         let text = clear_unused_guid_consts(&model.generate(&plan).text, &model.guid_consts, &[]);
         // Unbuilt, so unproven: the names lower as the words do.
         let text = apply_groups(&text, &params::param_word_groups(&text));
-        let source = format_v2_source(&text)?;
+        let source = format_settled(&text)?;
         let trees = model
             .trees
             .iter()
@@ -347,6 +347,25 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: a `match` arm whose body is its `_` arm's goes (Wave 6C-2).
+    let (text, recompiled, checks) = model.wildcard_arms(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Behavioral: an `else` opening with a `!(C)` guard is its own `else if C` before the
+    // flips below write the guard `!=` / `<=`, which the merge does not read (Wave 6C-2).
+    let text = if model.behavioral {
+        let text = model.final_else_ifs(text, &recompiled);
+        if sims_antics::v2::trial_exhausted() {
+            return Err(Error::new("trial build budget exhausted"));
+        }
+        model.else_guard_chains(text, &recompiled)
+    } else {
+        text
+    };
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let unflipped = text.clone();
     let (text, recompiled, checks) = model.flip_negations(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
@@ -426,12 +445,23 @@ pub(super) fn finish_finalize_lift(
         return Err(Error::new("trial build budget exhausted"));
     }
     // After the pins go: a pinned `let` keeps its place.
-    let text = model.sink_lets(text, &recompiled);
+    let text = model.sink_lets(text, &recompiled, false);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
     // Behavioral: the pins left that the checker proves each tree does not need.
     let (text, recompiled, checks) = model.unpin_slots(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Behavioral: the declarations the pins held in place, sunk onto their first assignment
+    // where the bytes stay and no read is lost, then into the block holding their uses
+    // (Wave 6C-2).
+    let text = model.sink_lets(text, &recompiled, true);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, checks) = model.scope_lets(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -514,6 +544,12 @@ pub(super) fn finish_finalize_lift(
     }
     // Each move of the cursor right before a primitive acting on its object, as `.on(o)`.
     let text = model.cursor_targets(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Each body's remaining cursor moves through a `mut` handle (`obj = E;`, `step(&mut obj)`),
+    // after the targets (whose `.on(o)` takes a move) and before the quarantine (both modes).
+    let text = model.mut_cursors(text, &recompiled);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -617,7 +653,7 @@ pub(super) fn finish_finalize_lift(
         )),
     })?;
     let (mut checks, _) = model.check_all(&recompiled, cache);
-    let source = format_v2_source(&text)?;
+    let source = format_settled(&text)?;
     let mut trees: Vec<DecompiledTree> = model
         .trees
         .iter()
@@ -644,6 +680,21 @@ pub(super) fn finish_finalize_lift(
         compiled: true,
         resources_not_reproduced: model.resources_not_reproduced(&recompiled),
     })
+}
+
+/// `text` formatted until formatting it again changes nothing: one pass may leave an `if`
+/// used as a call's argument on one line that the next pass splits (Wave 6C-2 found one), and
+/// `check-corpus` holds the lifted file to the formatter's fixed point.
+fn format_settled(text: &str) -> Result<String> {
+    let mut source = format_v2_source(text)?;
+    for _ in 0..3 {
+        let again = format_v2_source(&source)?;
+        if again == source {
+            break;
+        }
+        source = again;
+    }
+    Ok(source)
 }
 
 /// Runs the post-convergence finalization stages (`pads_for_identity`,
@@ -924,4 +975,22 @@ pub(super) fn report_cost(trees: &[DecompiledTree]) -> (usize, usize, usize, usi
         raw_stmts,
         not_identical,
     )
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn a_lift_is_formatted_to_its_fixed_point() {
+        // An `if` chain written on one line as a call's argument: one formatting pass leaves
+        // it there, the next splits it.
+        let text = "#[derive(Default)]\nstruct A {}\n\nimpl Object for A {\n    const NAME: &str = \"A\";\n    const GUID: u32 = 0x7E62_0201;\n}\n\nimpl A {\n    #[bhav(id = 4116)]\n    fn init(&self) {\n        semi_globals::init_wall(temps(if self.id.is_type(0x7E62_0202) { 1 } else if self.id.is_type(0x7E62_0203) { 2 } else if self.id.is_type(0x7E62_0204) { 3 } else { 4 }, 40))?;\n    }\n}\n";
+        let once = format_v2_source(text).expect("format");
+        let settled = format_settled(text).expect("format");
+        assert_eq!(format_v2_source(&settled).expect("format"), settled);
+        assert!(settled.contains("                } else if "), "{settled}");
+        // The formatter's own fixed point is reached in more than one pass here.
+        assert_ne!(once, settled, "{once}");
+    }
 }

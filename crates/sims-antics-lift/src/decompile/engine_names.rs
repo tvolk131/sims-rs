@@ -2,9 +2,9 @@
 //! (`sim.person[46]` as `sim.interest_travel`) and the `Expansions` bits by name
 //! (`world.expansions.has_bit(2)` as `world.expansions.contains(Expansions::Parties)`).
 //!
-//! The lint does not propose these names yet (`sims-antics-lint` `fields.rs`
-//! `UNPROPOSED_*`), so the lift writes them itself. Each one names the cell or bit the number
-//! does, and is kept only where the object builds the same bytes.
+//! The lift writes these names itself, before the lint's own proposals run (which, since
+//! Wave 6C-2, cover them too: `sims-antics-lint` `fields.rs` withholds none). Each one names
+//! the cell or bit the number does, and is kept only where the object builds the same bytes.
 
 use super::*;
 use sims_antics::v2::lower::{EngineWordTy, SIM_PERSON_WORDS};

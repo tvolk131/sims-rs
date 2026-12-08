@@ -120,38 +120,15 @@ pub(super) fn is_enum_word(name: &str) -> bool {
     ENGINE_ENUM_WORDS.iter().any(|(n, _)| *n == name)
 }
 
-/// Person words v3.2 Wave 6B-2 named that the lint does not propose yet. The corpus spells
-/// them by number (`sim.person[50]`) until the lift writes the names, a follow-up; until then
-/// `untyped_engine_field` leaves those numbers be, so a lint run's findings do not grow with
-/// the names. Taking a name out of this list turns its proposal on.
-pub(super) const UNPROPOSED_PERSON_WORDS: &[&str] = &[
-    "interest_exercise",
-    "interest_food",
-    "interest_parties",
-    "interest_style",
-    "interest_film",
-    "interest_travel",
-    "interest_money",
-    "interest_politics",
-    "interest_sixties",
-    "interest_weather",
-    "interest_sports",
-    "interest_music",
-    "interest_outdoors",
-    "interest_technology",
-    "interest_romance",
-    "zodiac",
-    "next_footprint_extension",
-];
+/// Person words the lint does not propose yet: a name lowering gains is held here until the
+/// lift writes it and the corpus is relifted, so that a lint run's findings do not grow with
+/// the name. `untyped_engine_field` leaves these numbers be. Empty since v3.2 Wave 6C-2: the
+/// lift writes every Wave 6B-2 name (Wave 6B-Lift), so the lint proposes them all.
+pub(super) const UNPROPOSED_PERSON_WORDS: &[&str] = &[];
 
-/// `std::flags` bits v3.2 Wave 6B-2 named that `untyped_engine_constant` does not propose yet,
-/// as [`UNPROPOSED_PERSON_WORDS`]: `world.expansions.has_bit(2)` stays as written until the
-/// lift writes `Expansions::Parties`.
-pub(super) const UNPROPOSED_FLAGS: &[(&str, &str)] = &[
-    ("Expansions", "Extras"),
-    ("Expansions", "Parties"),
-    ("Expansions", "BonusObjects"),
-];
+/// `std::flags` bits `untyped_engine_constant` does not propose yet, held as
+/// [`UNPROPOSED_PERSON_WORDS`] holds person words. Empty since v3.2 Wave 6C-2.
+pub(super) const UNPROPOSED_FLAGS: &[(&str, &str)] = &[];
 
 /// The `std::<module>::<ty>` name the lint proposes for `value`: [`std_engine_name`], less
 /// [`UNPROPOSED_FLAGS`].

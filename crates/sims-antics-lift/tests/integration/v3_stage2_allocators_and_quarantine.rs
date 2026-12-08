@@ -557,16 +557,24 @@ fn quarantine_wraps_an_else_if_chain_whole() {
     assert_contains_all(&out, &["unsafe {\n            if self.heat > 1 {"]);
     assert!(of(&out, DIRECT_TEMP_ACCESS).is_empty(), "{out}");
     assert_eq!(compile_bytes(&out), compile_bytes(&src));
-    // Both lifts turn the chain's last test into a guard inside a plain `else`, which
+    // A strict lift turns the chain's last test into a guard inside a plain `else`, which
     // quarantines only that guard.
-    for behavioral in [false, true] {
-        let lifted = lift_source(&src, behavioral);
-        assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
-        assert!(
-            lifted.contains("} else {\n            unsafe {"),
-            "{lifted}"
-        );
-    }
+    let lifted = lift_source(&src, false);
+    assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
+    assert!(
+        lifted.contains("} else {\n            unsafe {"),
+        "{lifted}"
+    );
+    // A behavioral lift merges the guard into `else if` before the flips (Wave 6C-2), so the
+    // chain is quarantined whole.
+    let lifted = lift_source(&src, true);
+    assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
+    assert!(
+        lifted.contains(
+            "        unsafe {\n            if self.attr_0 > 1 {\n                self.attr_0 = 2;\n            } else if temp[0] == 3 {\n"
+        ),
+        "{lifted}"
+    );
 }
 
 #[test]

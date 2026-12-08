@@ -496,7 +496,11 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
 "#,
     );
     let lifted = lift_with(source, true);
-    let body = fn_body(&lifted, "fn scan(&self, lot: &Lot)");
+    // The walks step the object the tree is entered with: a `mut` parameter (Wave 6C-2).
+    let body = fn_body(
+        &lifted,
+        "fn scan(&self, lot: &Lot, #[stack_obj] mut obj: Object)",
+    );
     assert_arms_are_no_consts(body);
 }
 

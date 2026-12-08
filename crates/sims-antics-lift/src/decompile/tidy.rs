@@ -503,12 +503,32 @@ fn apply_tail_groups(text: &str, groups: &[Vec<(usize, String)>]) -> String {
         .join("\n")
 }
 
+/// How many declarations the lint reports as never read in `text`
+/// ([`sims_antics_lint::UNUSED_DECL`]); `None` where it does not lint.
+fn unused_decls(text: &str) -> Option<usize> {
+    let diags = sims_antics_lint::lint_v2_no_byte_trials(text, "decompiled.antics").ok()?;
+    Some(
+        diags
+            .iter()
+            .filter(|d| d.rule == sims_antics_lint::UNUSED_DECL)
+            .count(),
+    )
+}
+
 impl Model {
     /// In behavioral mode, the final `text` with each `let x: i16;` moved onto the plain
     /// assignment every use of `x` follows ([`let_sinks`]): `let x = v;`, or `let x: i16 = v;`
     /// where the bare form builds otherwise; kept where the object builds `recompiled`'s
-    /// bytes.
-    pub(super) fn sink_lets(&self, text: String, recompiled: &RecompiledFile) -> String {
+    /// bytes. Where `lint_gated`, a batch is kept only if it leaves no more declarations the
+    /// lint reports as never read ([`sims_antics_lint::UNUSED_DECL`]) than before: past
+    /// [`Model::unpin_slots`], `let x: i16; ... x = v;` can fuse into a `let x = v;` whose
+    /// only use the unpinning dropped.
+    pub(super) fn sink_lets(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        lint_gated: bool,
+    ) -> String {
         if !self.behavioral {
             return text;
         }
@@ -516,8 +536,18 @@ impl Model {
         if found.is_empty() {
             return text;
         }
+        let before = if lint_gated {
+            unused_decls(&text)
+        } else {
+            Some(0)
+        };
+        let Some(before) = before else {
+            return text;
+        };
         let same = |batch: &[LetSink]| {
-            self.same_bytes(&apply_let_sinks(&text, batch), &recompiled.iff_bytes)
+            let out = apply_let_sinks(&text, batch);
+            (!lint_gated || unused_decls(&out).is_some_and(|n| n <= before))
+                && self.same_bytes(&out, &recompiled.iff_bytes)
         };
         let mut budget = LET_SINK_BUILDS;
         let kept = keep_joint_onto(Vec::new(), &found, &same, &mut budget);
@@ -580,5 +610,27 @@ impl Model {
         };
         let kept = keep_joint(&groups, &ok, TAIL_BUILDS);
         apply_tail_groups(&text, &kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unused_decls;
+
+    #[test]
+    fn a_let_fused_onto_a_write_never_read_is_counted() {
+        // PizzaDude's `run` past the unpinning: its declaration, read where it stood, fused
+        // into a `let slot_0 = obj;` in a block that never reads it. The count rises, so the
+        // gated sinking keeps the declaration where it was (Wave 6C-2).
+        let file = |body: &str| {
+            format!(
+                "#[derive(Default)]\nstruct A {{\n    a: i16,\n}}\n\nimpl Object for A {{\n    const NAME: &str = \"A\";\n    const GUID: u32 = 0x0000_0001;\n}}\n\nimpl A {{\n    #[bhav(id = 4096)]\n    fn f(&mut self) {{\n{body}    }}\n}}\n"
+            )
+        };
+        let split =
+            file("        let slot_0: i16;\n        slot_0 = self.a;\n        self.a = slot_0;\n");
+        let fused = file("        let slot_0 = self.a;\n        self.a = 2;\n");
+        assert_eq!(unused_decls(&fused), Some(1));
+        assert_eq!(unused_decls(&split), Some(0));
     }
 }

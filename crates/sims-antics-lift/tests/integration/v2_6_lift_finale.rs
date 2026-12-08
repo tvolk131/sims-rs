@@ -213,10 +213,11 @@ fn a_handle_local_is_an_is_type_receiver() {
     let t = body(&report.source, "t");
     for statement in [
         "let mut slot_0: i16 = 5;",
-        "let slot_1: ObjectId = unsafe { stack_obj };",
+        // The entry object is a `mut` handle parameter (Wave 6C-2).
+        "let slot_1: ObjectId = obj;",
         "slot_0 += 2;",
         "temp[0] = slot_0;",
-        "stack_obj = slot_1;",
+        "obj = slot_1;",
         "return slot_1.is_type(",
     ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
