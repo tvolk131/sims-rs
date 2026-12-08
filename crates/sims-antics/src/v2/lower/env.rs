@@ -123,6 +123,7 @@ pub(super) fn resolve_enum_decl(canonical_key: String, decl: &EnumDecl) -> Resol
         canonical_key,
         display_name: decl.name.clone(),
         variants,
+        rel_row: decl.rel_row,
     }
 }
 

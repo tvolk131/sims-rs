@@ -120,10 +120,61 @@ pub(super) fn is_enum_word(name: &str) -> bool {
     ENGINE_ENUM_WORDS.iter().any(|(n, _)| *n == name)
 }
 
-/// A Sim's person words past [`SIM_FIELDS`], built from lowering's `SIM_PERSON_WORDS`.
-pub(super) static SIM_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
+/// Person words v3.2 Wave 6B-2 named that the lint does not propose yet. The corpus spells
+/// them by number (`sim.person[50]`) until the lift writes the names, a follow-up; until then
+/// `untyped_engine_field` leaves those numbers be, so a lint run's findings do not grow with
+/// the names. Taking a name out of this list turns its proposal on.
+pub(super) const UNPROPOSED_PERSON_WORDS: &[&str] = &[
+    "interest_exercise",
+    "interest_food",
+    "interest_parties",
+    "interest_style",
+    "interest_film",
+    "interest_travel",
+    "interest_money",
+    "interest_politics",
+    "interest_sixties",
+    "interest_weather",
+    "interest_sports",
+    "interest_music",
+    "interest_outdoors",
+    "interest_technology",
+    "interest_romance",
+    "zodiac",
+    "next_footprint_extension",
+];
+
+/// `std::flags` bits v3.2 Wave 6B-2 named that `untyped_engine_constant` does not propose yet,
+/// as [`UNPROPOSED_PERSON_WORDS`]: `world.expansions.has_bit(2)` stays as written until the
+/// lift writes `Expansions::Parties`.
+pub(super) const UNPROPOSED_FLAGS: &[(&str, &str)] = &[
+    ("Expansions", "Extras"),
+    ("Expansions", "Parties"),
+    ("Expansions", "BonusObjects"),
+];
+
+/// The `std::<module>::<ty>` name the lint proposes for `value`: [`std_engine_name`], less
+/// [`UNPROPOSED_FLAGS`].
+pub(super) fn proposed_engine_name(
+    module: &'static str,
+    ty: &str,
+    value: i64,
+) -> Option<&'static str> {
+    let name = std_engine_name(module, ty, value)?;
+    let unproposed = module == "flags" && UNPROPOSED_FLAGS.contains(&(ty, name));
+    (!unproposed).then_some(name)
+}
+
+/// Lowering's `SIM_PERSON_WORDS` the lint proposes: less [`UNPROPOSED_PERSON_WORDS`].
+fn proposed_person_words() -> impl Iterator<Item = &'static (&'static str, EngineWord)> {
     SIM_PERSON_WORDS
         .iter()
+        .filter(|(name, _)| !UNPROPOSED_PERSON_WORDS.contains(name))
+}
+
+/// A Sim's person words past [`SIM_FIELDS`], built from lowering's `SIM_PERSON_WORDS`.
+pub(super) static SIM_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
+    proposed_person_words()
         .map(|&(name, w)| engine_typed("person", name, w))
         .filter(|f| {
             !SIM_FIELDS
@@ -172,11 +223,7 @@ pub(super) static HANDLE_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
         typed("person", 58, "age", true, false),
     ]
     .into_iter()
-    .chain(
-        SIM_PERSON_WORDS
-            .iter()
-            .map(|&(name, w)| engine_typed("person", name, w)),
-    )
+    .chain(proposed_person_words().map(|&(name, w)| engine_typed("person", name, w)))
     .collect()
 });
 

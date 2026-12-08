@@ -37,7 +37,10 @@ impl Parser {
             ));
         }
         match kw.as_str() {
-            "enum" => attrs.only(&["bitflags"], "an 'enum'")?,
+            "enum" => {
+                attrs.only(&["bitflags", "rel_row"], "an 'enum'")?;
+                super::items::refuse_bitflags_rel_row(attrs)?;
+            }
             "init" | "main" | "load" | "reset" | "cleanup" => {
                 let target_fn = if kw == "main" { "run" } else { kw.as_str() };
                 return Err(Error::at(
@@ -129,7 +132,11 @@ impl Parser {
                 members.push(ObjectMember::Bitflags(self.parse_bitflags(kw_span, false)?));
             }
             "enum" => {
-                members.push(ObjectMember::Enum(self.parse_enum(kw_span, false)?));
+                members.push(ObjectMember::Enum(self.parse_enum(
+                    kw_span,
+                    false,
+                    attrs.rel_row.is_some(),
+                )?));
             }
             "mod" => {
                 let battr = attrs.bcon_table.as_ref().expect("checked above");

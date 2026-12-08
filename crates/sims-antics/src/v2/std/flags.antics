@@ -125,10 +125,18 @@ pub enum BuyFlags {
 // Global word 20 (`world.expansions`): the installed expansion content.
 #[bitflags]
 pub enum Expansions {
+    // The first expansion's content (v3.2 Wave 6B-2: bit 0x01 of `sims-ui` `neighborhood.rs`
+    // `ExpansionFlags`, as are bits 1..=4 and 6..=8).
+    Extras = 1,
+    // The party content (bit 0x02).
+    Parties = 2,
     // The dating district.
     Dating = 3,
     // The vacation district.
     Vacations = 4,
+    // Bit 0x10, which the engine leaves unnamed: only the objects of the bonus collection
+    // test it.
+    BonusObjects = 5,
     // The pets district (pets allowed).
     Pets = 6,
     // The fame district.

@@ -44,7 +44,8 @@ impl Parser {
             } else if self.is_ident("struct") {
                 attrs.only(&["derive"], "a 'struct'")?;
             } else if self.is_ident("enum") {
-                attrs.only(&["bitflags"], "an 'enum'")?;
+                attrs.only(&["bitflags", "rel_row"], "an 'enum'")?;
+                refuse_bitflags_rel_row(&attrs)?;
             } else if self.is_ident("impl") {
                 attrs.only(&["interaction"], "an 'impl' block")?;
             } else {
@@ -90,7 +91,11 @@ impl Parser {
                 "enum" if attrs.bitflags.is_some() => {
                     items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?));
                 }
-                "enum" => items.push(V2Item::Enum(self.parse_enum(kw_span, is_pub)?)),
+                "enum" => items.push(V2Item::Enum(self.parse_enum(
+                    kw_span,
+                    is_pub,
+                    attrs.rel_row.is_some(),
+                )?)),
                 "struct" => {
                     if is_pub {
                         return Err(Error::at(
@@ -269,7 +274,14 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_enum(&mut self, span: Span, is_pub: bool) -> Result<EnumDecl> {
+    /// Parses an `enum` after its keyword. With `rel_row` (`#[rel_row]`), its variants name
+    /// columns of a relationship row: each discriminant is a column, `0..=255`.
+    pub(super) fn parse_enum(
+        &mut self,
+        span: Span,
+        is_pub: bool,
+        rel_row: bool,
+    ) -> Result<EnumDecl> {
         let (name, nspan) = self.expect_ident("enum name")?;
         if crate::v2::ast::is_reserved_type_name(&name)
             && !(self.std_module && crate::v2::ast::is_std_prelude_type_name(&name))
@@ -306,6 +318,14 @@ impl Parser {
                 next_val += 1;
                 v
             };
+            if rel_row && !(0..=255).contains(&value) {
+                return Err(Error::at(
+                    vspan,
+                    format!(
+                        "'#[rel_row]' enum '{name}' variant '{vname}' is column {value}, but a relationship column is 0..=255"
+                    ),
+                ));
+            }
             if !seen_vals.insert(value) {
                 return Err(Error::at(
                     vspan,
@@ -334,6 +354,7 @@ impl Parser {
             is_pub,
             name,
             variants,
+            rel_row,
         })
     }
 
@@ -705,5 +726,16 @@ impl Parser {
             }
         }
         Ok((receiver, params))
+    }
+}
+
+/// Refuses `#[rel_row]` beside `#[bitflags]`: a column enum names column numbers, not bits.
+pub(super) fn refuse_bitflags_rel_row(attrs: &ItemAttrs) -> Result<()> {
+    match (attrs.bitflags, attrs.rel_row) {
+        (Some(_), Some(span)) => Err(Error::at(
+            span,
+            "'#[rel_row]' names relationship columns, so it does not go with '#[bitflags]'",
+        )),
+        _ => Ok(()),
     }
 }

@@ -250,6 +250,8 @@ struct ResolvedEnum {
     canonical_key: String,
     display_name: String,
     variants: BTreeMap<String, i16>,
+    /// `#[rel_row]`: the variants are relationship columns, which `Rel::..column(..)` takes.
+    rel_row: bool,
 }
 
 #[derive(Debug, Clone)]

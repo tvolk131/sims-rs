@@ -1762,6 +1762,31 @@ pub const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     // The fame score (sims-vm `tick/panels.rs`, `travel/trip.rs`; sims-ui `household.rs`
     // `FAME_SCORE`); `fame` is the half-stars.
     ("fame_score", word(80, EngineWordTy::I16)),
+    // v3.2 Wave 6B-2: the interest scores, 0..=1000 (sims-ui `household.rs` `INTEREST_WORDS`,
+    // the interests panel's order). A child's toys, aliens, pets and school interests are kept
+    // in the words of travel, money, politics and sixties (46..=49).
+    ("interest_exercise", word(13, EngineWordTy::I16)),
+    ("interest_food", word(14, EngineWordTy::I16)),
+    ("interest_parties", word(16, EngineWordTy::I16)),
+    ("interest_style", word(20, EngineWordTy::I16)),
+    ("interest_film", word(26, EngineWordTy::I16)),
+    ("interest_travel", word(46, EngineWordTy::I16)),
+    ("interest_money", word(47, EngineWordTy::I16)),
+    ("interest_politics", word(48, EngineWordTy::I16)),
+    ("interest_sixties", word(49, EngineWordTy::I16)),
+    ("interest_weather", word(50, EngineWordTy::I16)),
+    ("interest_sports", word(51, EngineWordTy::I16)),
+    ("interest_music", word(52, EngineWordTy::I16)),
+    ("interest_outdoors", word(53, EngineWordTy::I16)),
+    ("interest_technology", word(54, EngineWordTy::I16)),
+    ("interest_romance", word(55, EngineWordTy::I16)),
+    // The sign of the zodiac, 1..=12, or 0 until the personality panel works it out
+    // (sims-ui `household.rs` `ZODIAC`).
+    ("zodiac", word(70, EngineWordTy::I16)),
+    // The footprint extension the end of the next route gives `footprint_extension` (word 73);
+    // Generic Sims Call 15 writes it from temp 0 (sims-vm `primitives/generic.rs` `COPIED`,
+    // `primitives/go_to_slot.rs` `WORD_72`).
+    ("next_footprint_extension", word(72, EngineWordTy::I16)),
 ];
 
 /// Read-only words of an object's definition, read through the stack object (`sims-vm`

@@ -1519,15 +1519,18 @@ pub(super) fn lower_object_with(
     for sname in &env.state_order {
         let st = &env.states[sname];
         if st.skip_zero_init {
-            // `match` lowers the last enum arm as a plain `else`, so an uninitialized explicit
-            // slot (0, or whatever a previous owner left) would silently dispatch to it.
+            // An explicit slot with no initial value (a `#[derive(Default)]` field) gets no
+            // init code, so it holds what a new object's attributes start at: zero. An enum
+            // field may start there only when 0 is one of its variants: `match` lowers the last
+            // enum arm as a plain `else`, so an undeclared value would silently dispatch to it.
             if let ValueType::Enum(ref key) = st.ty
                 && let Some(e) = env.all_enums.get(key)
+                && !e.variants.values().any(|&v| v == 0)
             {
                 return Err(Error::at(
                     st.span,
                     format!(
-                        "state '{sname}' @ {} of enum type '{}' requires an explicit initializer (init leaves an explicit slot without one untouched, so it may hold an undeclared value)",
+                        "state '{sname}' @ {} of enum type '{}' requires an explicit initializer: it starts at zero, which is not one of its variants (give it one in 'impl Default')",
                         st.attr_index, e.display_name
                     ),
                 ));

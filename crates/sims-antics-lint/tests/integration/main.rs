@@ -30,4 +30,5 @@ mod v2_pr_h_context;
 mod v2_rust_syntax;
 mod v3_2_wave6a1_lint;
 mod v3_2_wave6b1_lint;
+mod v3_2_wave6b2_lint;
 mod v3_stage1_contexts_and_range_match;

@@ -163,7 +163,9 @@ pub enum RelFacing {
     FaceTarget = 255,
 }
 
-// Relationship (opcode 26, `sims-vm` `primitives/relationship.rs`) column index (byte 0).
+// Relationship (opcode 26, `sims-vm` `primitives/relationship.rs`) column index (byte 0). The
+// engine reads columns 0..=2; a script names its own further columns with a `#[rel_row]` enum.
+#[rel_row]
 pub enum RelColumn {
     Daily = 0,
     Lifetime = 1,
