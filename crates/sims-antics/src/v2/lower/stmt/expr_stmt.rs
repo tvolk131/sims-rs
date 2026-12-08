@@ -13,25 +13,16 @@ impl<'a> TreeLowerer<'a> {
                 // Checked up front: the generic desugaring below may constant-fold its error
                 // branch away before `return error;` would report it.
                 if self.in_defer() {
-                    let what = if *assert { "assert!" } else { "?" };
+                    let what = if *assert {
+                        ErrorExit::Assert
+                    } else {
+                        ErrorExit::Try
+                    }
+                    .spelling();
                     return Err(Error::at(
                         *span,
                         format!("'{what}' cannot exit out of a 'defer' block"),
                     ));
-                }
-                if *assert {
-                    // `assert!(cond);` is `if cond {} else { panic!() }`: a call or comparison
-                    // is one node whose false edge is the error exit (the bytes of `cond?;`
-                    // on a call), and `&&` / `||` keep their short-circuit branches.
-                    return self.lower_stmt(&V2Stmt::If {
-                        span: *span,
-                        cond: inner.as_ref().clone(),
-                        then_body: Vec::new(),
-                        else_body: vec![V2Stmt::ReturnError {
-                            span: *span,
-                            panic: false,
-                        }],
-                    });
                 }
                 if let V2Expr::Call {
                     span: cspan,
@@ -72,7 +63,11 @@ impl<'a> TreeLowerer<'a> {
                     },
                     then_body: vec![V2Stmt::ReturnError {
                         span: *span,
-                        panic: false,
+                        via: if *assert {
+                            ErrorExit::Assert
+                        } else {
+                            ErrorExit::Try
+                        },
                     }],
                     else_body: Vec::new(),
                 };

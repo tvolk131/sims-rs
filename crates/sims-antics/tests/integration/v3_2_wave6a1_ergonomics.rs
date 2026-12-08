@@ -17,6 +17,16 @@ fn obj(items: &str, body: &str) -> String {
 
 /// [`obj`] whose tree `t` declares the return type `ret` (`" -> bool"`).
 fn obj_ret(items: &str, ret: &str, body: &str) -> String {
+    obj_full(items, "", ret, body)
+}
+
+/// [`obj`] whose tree `t` also reads the lot (`lot: &Lot`).
+fn obj_lot(items: &str, body: &str) -> String {
+    obj_full(items, ", lot: &Lot", "", body)
+}
+
+/// [`obj`] whose tree `t` also declares the contexts `ctx` and the return type `ret`.
+fn obj_full(items: &str, ctx: &str, ret: &str, body: &str) -> String {
     format!(
         r#"#[derive(Default)]
 struct Polish {{
@@ -32,7 +42,7 @@ impl Object for Polish {{
 impl Polish {{
 {items}
     #[bhav(id = 4200)]
-    fn t(&mut self, sim: &mut Sim){ret} {{ {body} }}
+    fn t(&mut self, sim: &mut Sim{ctx}){ret} {{ {body} }}
 }}
 "#
     )
@@ -108,6 +118,85 @@ fn assert_of_a_call_is_the_try_operator() {
     );
 }
 
+/// `assert!` is spelled out by the parser as the statement it means, so every pass that
+/// reads that statement (cursor choice, argument specialization, wrapped calls) reads it the
+/// same: `cond?;` on a call, `if cond {} else { panic!() }` otherwise.
+#[test]
+fn assert_builds_exactly_the_statement_it_stands_for() {
+    // A comparison on an object walk's cursor keeps `stack_obj` as the cursor.
+    for (case, walk) in [
+        ("objects", "for o in lot.objects() { COND }"),
+        ("sims", "for p in lot.sims() { COND }"),
+    ] {
+        let cond = if case == "objects" {
+            "o.light_mode == 1"
+        } else {
+            "p.kind < 2"
+        };
+        same(
+            case,
+            &obj_lot("", &walk.replace("COND", &format!("assert!({cond});"))),
+            &obj_lot(
+                "",
+                &walk.replace("COND", &format!("if {cond} {{}} else {{ panic!() }}")),
+            ),
+        );
+    }
+    // A call, builtin or tree, is `call?`: its arguments specialize as `?`'s do, and a
+    // wrapped call branches on the call itself.
+    let items = "    #[bhav(id = 4201)] fn ok(&self, sim: &Sim) -> bool { self.n > 0 }";
+    for (case, assert, tried) in [
+        (
+            "builtin with an if argument",
+            "assert!(can_afford(if self.n == 0 { 2 } else { 3 })); self.m = 1;",
+            "can_afford(if self.n == 0 { 2 } else { 3 })?; self.m = 1;",
+        ),
+        (
+            "wrapped tree call",
+            "if find_best_object(prep) {} defer { self.m = 4; } assert!(self.ok(sim)); self.m = 1;",
+            "if find_best_object(prep) {} defer { self.m = 4; } self.ok(sim)?; self.m = 1;",
+        ),
+        (
+            "object type test",
+            "for o in lot.objects() { assert!(o.is_type(0x7F40_0901)); }",
+            "for o in lot.objects() { o.is_type(0x7F40_0901)?; }",
+        ),
+    ] {
+        same(case, &obj_lot(items, assert), &obj_lot(items, tried));
+    }
+}
+
+#[test]
+fn a_constant_false_assert_diverges_as_its_if_does() {
+    let a = obj_ret("", " -> bool", "assert!(!true);");
+    let b = obj_ret("", " -> bool", "if !true {} else { panic!() }");
+    same("-> bool", &a, &b);
+    same(
+        "definite init",
+        &obj(
+            "",
+            "let v: i16; if self.n > 0 { v = 1; } else { assert!(!true); } self.m = v;",
+        ),
+        &obj(
+            "",
+            "let v: i16; if self.n > 0 { v = 1; } else { if !true {} else { panic!() } } self.m = v;",
+        ),
+    );
+}
+
+#[test]
+fn a_plain_assert_or_panic_name_can_end_an_unsafe_tail() {
+    for name in ["assert", "panic"] {
+        let src = obj_ret(
+            "",
+            " -> bool",
+            &format!("let {name} = self.n > 0; unsafe {{ {name} }}"),
+        );
+        try_compile(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        format_v2_source(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    }
+}
+
 #[test]
 fn assert_false_diverges() {
     // A `-> bool` tree that ends in `assert!(false)` returns on every path.
@@ -136,6 +225,20 @@ fn assert_rejects_no_condition_a_message_and_value_use() {
         &obj("", "assert!(self.n < 3, \"too big\");"),
         "'assert!' takes no message",
     );
+    for (body, what) in [
+        ("defer { assert!(false); }", "'assert!'"),
+        ("defer { assert!(self.n < 3); }", "'assert!'"),
+        ("defer { assert!(self.ok(sim)); }", "'assert!'"),
+        ("defer { panic!(); }", "'panic!()'"),
+    ] {
+        expect_err(
+            &obj(
+                "    #[bhav(id = 4201)] fn ok(&self, sim: &Sim) -> bool { self.n > 0 }",
+                body,
+            ),
+            &format!("{what} cannot exit out of a 'defer' block"),
+        );
+    }
     expect_err(
         &obj("", "let ok: bool = assert!(self.n < 3);"),
         "'assert!(cond)' is not a value",

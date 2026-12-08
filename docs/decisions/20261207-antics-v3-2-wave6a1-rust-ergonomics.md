@@ -34,25 +34,29 @@ Some common patterns still took more ceremony than the Rust they imitate:
 `&&`, `||`, or any bool expression. Its false edge is the error exit (253), and its true
 edge falls through to the next statement.
 
-- **Lowering.** It lowers as `if cond {} else { panic!() }`.
-  - A single primitive or comparison is one node whose false edge is the error exit.
-  - A compound condition keeps its short-circuit branches. No temporary `bool` is stored.
-  - `assert!(call)` builds the same bytes as `call?`.
-- **`assert!(false);`** parses as the error exit itself (`V2Stmt::ReturnError`). Every
-  analysis already treats that as leaving the tree:
-  - `-> bool` trees need no return after it;
-  - a local read after it need not be set;
-  - lint reports the statements after it as `unreachable_code`, as it does after
-    `panic!()`.
-- **Other conditions.** `assert!(cond);` is the `Try` statement (`V2Expr::Try { assert:
-  true }`). Every pass reads it as it reads `cond?`. Its fall-through path is the path on
-  which `cond` held.
+- **It is the statement it stands for.** The parser writes `assert!(cond);` as an existing
+  statement, so every later pass reads it exactly as that statement. That covers lowering,
+  cursor choice, argument specialization, wrapped calls, divergence, definite-init and lint.
+  - On a call or method call, it is `cond?;`. A tree call is one node whose false edge is
+    the error exit.
+  - On any other condition, it is `if cond {} else { panic!() }`. A comparison is one
+    node, and `&&` / `||` keep their short-circuit branches without a stored `bool`. A
+    constant-false condition (`assert!(!true)`) diverges as its `if` does.
+  - `assert!(false);` is the error exit itself (`V2Stmt::ReturnError`). So `-> bool` trees
+    need no return after it, a local read after it need not be set, and lint reports the
+    statements after it as `unreachable_code`.
+- **Diagnostics name what was written.** `ReturnError` records how it was written
+  (`ErrorExit::{Try, Panic, Assert}`), and `Try` keeps an `assert` flag for diagnostics
+  only. Two places use it:
+  - `defer { assert!(..) }` fails with "'assert!' cannot exit out of a 'defer' block";
+  - lint's `unreachable_code` note names `` `assert!(false)` ``.
 - **Refused:**
   - `assert!()`;
   - a message (`assert!(c, "..")`): the error exit carries none;
   - value use (`let x = assert!(c);`);
-  - `defer { assert!(..) }`, as `?` already is.
-- **Plain name.** `assert` without `!` stays an ordinary name.
+  - inside `defer`, as `?` and `panic!()` already are.
+- **Plain name.** `assert` without `!` stays an ordinary name, also as an `unsafe { .. }`
+  tail (as does `panic`).
 - **Formatting.** The formatter writes `assert!(cond);` tight.
 
 ### 2.2 Tree and sound IDs are optional
@@ -141,13 +145,16 @@ end. The open-pack objects rely on it.
 
 ## 3. Tests
 
-- **`sims-antics`:** `tests/integration/v3_2_wave6a1_ergonomics.rs` (18 tests).
+- **`sims-antics`:** `tests/integration/v3_2_wave6a1_ergonomics.rs` (21 tests).
   - `assert!`:
     - one node with false→253;
     - `&&` / `||` / `!` the same bytes as `if/else panic!()`, and `&&` with two error edges;
     - `assert!(call)` the same as `call?`;
     - `assert!(false)` diverging in `-> bool` trees and definite-init;
-    - the refusals;
+    - the statement it stands for (§7): walks over objects and Sims, a builtin call with an
+      `if` argument, a wrapped tree call, a type test, and `assert!(!true)`;
+    - the refusals, including the `defer` message for each spelling;
+    - `assert` / `panic` as an `unsafe` tail;
     - formatting;
     - `assert` as a plain name.
   - Tree IDs: the exact allocation order with pinned IDs, determinism, no ID for helpers,
@@ -164,7 +171,9 @@ end. The open-pack objects rely on it.
   - `-> bool` interactions: equivalence with and without `lock`, and the three refusals.
 - **`sims-antics-lint`:** `tests/integration/v3_2_wave6a1_lint.rs`.
   - A source using all the new syntax formats canonically and lints clean.
-  - `assert!(false)` makes the statements after it `unreachable_code`, as `panic!()` does.
+  - `assert!(false)` makes the statements after it `unreachable_code`, as `panic!()` does,
+    and the note names the spelling.
+  - `assert` / `panic` as an `unsafe` tail format and lint clean.
 - **`sims-antics-lift`:** the `repeat` migration-error cases are removed from
   `v2_12_syntax_sound_slot_const_for.rs`.
 
@@ -193,22 +202,24 @@ With +1.99.0 and `-j4`:
   (`--all-targets -D warnings`) passes.
 - `rustdoc -D warnings` passes for `sims-antics` and `sims-antics-lint`, with and without
   `--document-private-items`.
-- The tests of the four crates pass: 2,505 passed, 0 failed.
+- The tests of the four crates pass: 2,509 passed, 0 failed.
 - `check-corpus --jobs 4`: 1,191 files each, 0 failures. Warnings are unchanged at 8,395
   (strict4) and 7,264 (beh4).
 - `check_repository.py --history HEAD`: 0 violations.
 
 ## 5. Consequences
 
-- A precondition is `assert!(cond);`. `cond?` stays for calls that may fail, and
-  `if c {} else { panic!() }` is no longer the idiom.
+- A precondition is `assert!(cond);`. `call?` remains for a call that may fail when it is
+  read as error propagation rather than a check, and `if c {} else { panic!() }` is no longer
+  the idiom.
 - New code can omit tree and FWAV IDs. A pinned ID is needed only where another file or the
   game names the tree.
 - `repeat` is free for use as a name. The lifter still treats it as a reserved word when it
   picks names; that list belongs to the lift track.
 
-What would reopen this: a compiled byte that differs between `assert!(c)` and its
-`if/else panic!()` spelling, or between `#[cancel_on_abort]` and the suffix form.
+What would reopen this: a compiled byte that differs between `assert!(c)` and the statement
+it stands for (`c?;` on a call, `if c {} else { panic!() }` otherwise), or between
+`#[cancel_on_abort]` and the suffix form.
 
 ## 6. Follow-ups (Wave 6A-2)
 
@@ -221,3 +232,25 @@ What would reopen this: a compiled byte that differs between `assert!(c)` and it
   whether a void interaction method may still `return false;`.
 - **String constants.** A top-level `&str` constant needs substitution wherever a string
   literal is expected, such as labels and WAV names.
+
+## 7. Review
+
+One review round (GPT-6.2 Sol, high effort) reproduced six findings on the first version.
+In that version `assert!(cond)` was a `Try` statement that lowered as
+`if cond {} else { panic!() }`, so passes that special-case `Try` read it differently from
+either spelling. All six are fixed, each with a regression test:
+
+1. **Object walks:** an assert on a walk's cursor fell outside `stack_obj` cursor
+   eligibility, which added a local cursor and save/restore. Fixed: it is now the `if`.
+2. **Builtin arguments:** `assert!(can_afford(if ..))` specialized its argument per arm,
+   unlike the `if`. Fixed: a call is now `call?`, by construction.
+3. **Wrapped calls:** an assert of a tree call after the cursor moved materialized the
+   call's result, unlike `call?`. Fixed: it is now `call?`.
+4. **Constant false:** `assert!(!true)` failed the return and definite-init checks that
+   its `if` passes. Fixed: it is now the `if`.
+5. **Plain names:** an `unsafe { assert }` tail failed to format and lint. The lookahead
+   now opens a statement only for `assert!` / `panic!`, which also fixes `panic` as a name.
+6. **Diagnostics:** the `defer` refusal and the `unreachable_code` note said `panic!()`
+   for `assert!(false)`. Fixed: `ErrorExit` records the spelling.
+
+Parity was rerun after the fixes and is unchanged (§4.1).

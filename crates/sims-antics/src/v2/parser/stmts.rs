@@ -86,6 +86,10 @@ impl Parser {
     /// refused (`expected ';'`), so no statement block parses differently.
     fn at_unsafe_tail(&self) -> bool {
         let opens_stmt = match &self.peek_at(2).kind {
+            // `panic!` / `assert!` open a statement; `panic` / `assert` alone are names.
+            TokenKind::Ident(kw) if matches!(kw.as_str(), "panic" | "assert") => {
+                self.peek_at(3).kind == TokenKind::Bang
+            }
             TokenKind::Ident(kw) => matches!(
                 kw.as_str(),
                 "let"
@@ -102,8 +106,6 @@ impl Parser {
                     | "return"
                     | "break"
                     | "continue"
-                    | "panic"
-                    | "assert"
             ),
             TokenKind::RBrace
             | TokenKind::LBrace

@@ -26,7 +26,7 @@
 
 use sims_antics::error::{Error, Result, Span};
 use sims_antics::v2::ast::{
-    ExternFnDecl, FnDecl, ForEachIter, GuardBody, GuardDecl, MatchPattern, ObjectDecl,
+    ErrorExit, ExternFnDecl, FnDecl, ForEachIter, GuardBody, GuardDecl, MatchPattern, ObjectDecl,
     ObjectMember, ReturnAbi, StateType, TreeFrame, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item,
     V2Stmt, V2Type, V2UnaryOp,
 };

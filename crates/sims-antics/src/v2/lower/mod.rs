@@ -13,13 +13,13 @@ use crate::manifest::{
 use crate::parser::{motive_by_name, person_field_by_name, skill_by_name};
 use crate::v2::ast::{
     AbiParam, AbiParamSlot, BconTableDecl, BitflagsDecl, CallArg, CapSet, Capability, ConstIntExpr,
-    ContextParam, ContextSig, EnumDecl, ExternBconDecl, ExternModDecl, FLAG_LIST_METHODS, FnDecl,
-    ForEachIter, FunctionalDecl, GuardBody, GuardDecl, GuidValue, InteractionDecl, LifecycleKind,
-    MatchArm, MatchExprArm, MatchPattern, MetaField, MetaFieldKind, ObjectDecl, ObjectMember,
-    ParamType, ParamValue, RangeEnd, ReturnAbi, SelfReceiver, SimAccess, SlotDecl, SoundDecl,
-    SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl, TemplateDecl, TileDecl,
-    TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2Item, V2Stmt, V2Type, V2UnaryOp,
-    VariantDecl, object_type_ident,
+    ContextParam, ContextSig, EnumDecl, ErrorExit, ExternBconDecl, ExternModDecl,
+    FLAG_LIST_METHODS, FnDecl, ForEachIter, FunctionalDecl, GuardBody, GuardDecl, GuidValue,
+    InteractionDecl, LifecycleKind, MatchArm, MatchExprArm, MatchPattern, MetaField, MetaFieldKind,
+    ObjectDecl, ObjectMember, ParamType, ParamValue, RangeEnd, ReturnAbi, SelfReceiver, SimAccess,
+    SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl,
+    TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2Item, V2Stmt,
+    V2Type, V2UnaryOp, VariantDecl, object_type_ident,
 };
 use crate::v2::loader::{ModuleScope, ResolvedModule};
 use crate::v2::mir::{Call, Event, Inst, Opnd, Pad};

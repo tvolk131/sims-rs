@@ -3,7 +3,8 @@
 //! `-> bool` interaction method format canonically and lint clean, and `assert!(false)`
 //! diverges as `panic!()` does. All sources are synthetic.
 
-use crate::v2_helpers::{check_fmt_and_lint, compile_bytes, of};
+use crate::v2_helpers::{check_fmt_and_lint, compile_bytes, lint, of};
+use sims_antics::v2::format_v2_source;
 
 /// A synthetic object whose interaction `go` runs `head` before its own body.
 fn obj(head: &str) -> String {
@@ -56,6 +57,30 @@ fn assert_false_diverges_for_the_linter() {
         let src = obj(&format!(
             "        if self.m > 7 {{\n            {exit};\n            self.m = 2;\n        }}\n"
         ));
-        assert_eq!(of(&src, "unreachable_code").len(), 1, "{exit}\n{src}");
+        let diags = of(&src, "unreachable_code");
+        assert_eq!(diags.len(), 1, "{exit}\n{src}");
+        // The note names the exit the source wrote.
+        let note = diags[0].note.as_deref().unwrap_or_default();
+        assert!(note.contains(&format!("`{exit}`")), "{exit}: {note}");
+    }
+}
+
+/// `assert` and `panic` without `!` are plain names, also as an `unsafe { .. }` tail.
+#[test]
+fn a_plain_assert_or_panic_name_formats_and_lints_as_an_unsafe_tail() {
+    for name in ["assert", "panic"] {
+        let src = obj("").replace(
+            "        true\n    }",
+            &format!("        let {name} = self.m > 1;\n        unsafe {{ {name} }}\n    }}"),
+        );
+        assert!(src.contains(&format!("unsafe {{ {name} }}")), "{src}");
+        compile_bytes(&src);
+        let formatted = format_v2_source(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(formatted, src, "{name}");
+        let unsafe_tail: Vec<_> = lint(&src)
+            .into_iter()
+            .filter(|d| d.rule != "unused_unsafe")
+            .collect();
+        assert!(unsafe_tail.is_empty(), "{name}: {unsafe_tail:#?}");
     }
 }

@@ -399,14 +399,18 @@ impl Parser {
             ));
         }
         self.bump(); // ')'
-        Ok(Some(V2Stmt::ReturnError { span, panic: true }))
+        Ok(Some(V2Stmt::ReturnError {
+            span,
+            via: ErrorExit::Panic,
+        }))
     }
 
     /// `assert!(cond)`: the SimAntics error exit (253) when the `bool` condition `cond` is
-    /// false. It is `cond?` on a condition, and lowers as `if cond {} else { panic!() }`
-    /// (one node for a comparison or call, whose false edge is the error exit).
-    /// `assert!(false)` is `panic!()`, so analyses see it diverge. A message (`assert!(c,
-    /// "..")`) is refused: the error exit carries none.
+    /// false. It is spelled out here as the statement it means, so every later pass reads
+    /// that statement: on a call, `cond?;` (one node whose false edge is the error exit);
+    /// on any other condition, `if cond {} else { panic!() }` (one node for a comparison,
+    /// the short-circuit branches of `&&` / `||`); `assert!(false)` is the error exit itself.
+    /// A message (`assert!(c, "..")`) is refused: the error exit carries none.
     pub(super) fn parse_assert_macro(&mut self) -> Result<Option<V2Stmt>> {
         if !(self.is_ident("assert") && self.peek_at(1).kind == TokenKind::Bang) {
             return Ok(None);
@@ -429,15 +433,27 @@ impl Parser {
             ));
         }
         self.expect(&TokenKind::RParen, "')'")?;
-        if let V2Expr::Bool(_, false) = cond {
-            return Ok(Some(V2Stmt::ReturnError { span, panic: true }));
-        }
-        Ok(Some(V2Stmt::Expr {
-            span,
-            expr: V2Expr::Try {
+        Ok(Some(match cond {
+            V2Expr::Bool(_, false) => V2Stmt::ReturnError {
                 span,
-                inner: Box::new(cond),
-                assert: true,
+                via: ErrorExit::Assert,
+            },
+            V2Expr::Call { .. } | V2Expr::MethodCall { .. } => V2Stmt::Expr {
+                span,
+                expr: V2Expr::Try {
+                    span,
+                    inner: Box::new(cond),
+                    assert: true,
+                },
+            },
+            cond => V2Stmt::If {
+                span,
+                cond,
+                then_body: Vec::new(),
+                else_body: vec![V2Stmt::ReturnError {
+                    span,
+                    via: ErrorExit::Assert,
+                }],
             },
         }))
     }

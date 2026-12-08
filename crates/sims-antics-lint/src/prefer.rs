@@ -40,7 +40,15 @@ impl FileLinter<'_> {
         else {
             return;
         };
-        let error = |b: &[V2Stmt]| matches!(b, [V2Stmt::ReturnError { panic: true, .. }]);
+        let error = |b: &[V2Stmt]| {
+            matches!(
+                b,
+                [V2Stmt::ReturnError {
+                    via: ErrorExit::Panic,
+                    ..
+                }]
+            )
+        };
         let (call, else_form) = match cond {
             V2Expr::Unary {
                 op: V2UnaryOp::Not,

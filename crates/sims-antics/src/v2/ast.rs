@@ -953,6 +953,30 @@ pub struct InteractionDecl {
     pub method: Option<(String, Span)>,
 }
 
+/// How a [`V2Stmt::ReturnError`] was written. Every spelling is the same error exit (253);
+/// diagnostics name the one the source wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorExit {
+    /// The false edge of `cond?;` on a `bool` expression.
+    Try,
+    /// `panic!()`.
+    Panic,
+    /// `assert!(false)`, or the false edge of `assert!(cond);`.
+    Assert,
+}
+
+impl ErrorExit {
+    /// The spelling the source wrote, for diagnostics (`'?'`, `'panic!()'`, `'assert!'`).
+    #[must_use]
+    pub fn spelling(self) -> &'static str {
+        match self {
+            Self::Try => "?",
+            Self::Panic => "panic!()",
+            Self::Assert => "assert!",
+        }
+    }
+}
+
 /// One `#[interaction(..)]` attribute on a `#[bhav] fn` (v3.0 Stage 3A): an interaction-table
 /// entry whose action is that tree and whose guard is another tree of the object, a tree
 /// outside it by number, or none.
@@ -1191,8 +1215,8 @@ pub enum V2Stmt {
     /// is an ordinary `return` of a value named `error`.)
     ReturnError {
         span: Span,
-        /// Written `panic!()` (or `assert!(false)`), rather than synthesized by `cond?;`.
-        panic: bool,
+        /// What the source wrote: the exit is the same, the diagnostics name it.
+        via: ErrorExit,
     },
     Expr {
         span: Span,
@@ -1444,10 +1468,9 @@ pub enum V2Expr {
     Try {
         span: Span,
         inner: Box<V2Expr>,
-        /// Written as the statement `assert!(inner);` (a `bool` condition), not `inner?`:
-        /// it means the same, and lowers as `if inner {} else { panic!() }`, which keeps a
-        /// compound condition's short-circuit branches instead of a stored `bool`.
-        /// (`assert!(false);` parses as [`V2Stmt::ReturnError`].)
+        /// Written as the statement `assert!(inner);` on a call, which is `inner?;`: only
+        /// diagnostics read it. (`assert!` on any other condition parses as `if cond {} else
+        /// { panic!() }`, and `assert!(false);` as [`V2Stmt::ReturnError`].)
         assert: bool,
     },
     /// Expression `match`: every arm yields a value, and the arms are exhaustive.
