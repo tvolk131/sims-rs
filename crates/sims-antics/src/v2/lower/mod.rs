@@ -5,7 +5,6 @@
 //! helper inlining with `&mut` references, `with lock(...)`, LIFO `defer { ... }`,
 //! `for _ in 0..N cancel_on_abort`, and short-circuit boolean/return lowering.
 
-use crate::art::FurnitureShape;
 use crate::error::{Error, Result, Span};
 use crate::manifest::{
     CallbackSpec, InteractionSpec, MotiveAdSpec, ObjectManifest, SlotSpec, SoundSpec, SpriteSpec,
@@ -864,12 +863,12 @@ enum LValue {
         ty: ValueType,
     },
     /// Any other `stack.` cell of a foreign object or Sim (`stack.data[i]`, `stack.person[i]`,
-    /// `stack.slot[i]`, `scope(27, 0)`, ...). `setup` runs before `stack_obj` is switched (the
-    /// dynamic-sprite index into `temp[0]`); `obj_air == "stack_obj"` means no switch at all.
+    /// `stack.slot[i]`, `scope(27, 0)`, ...). `setup` is the dynamic-sprite index stored into
+    /// `temp[0]` before `stack_obj` is switched; `obj_air == "stack_obj"` means no switch at all.
     ForeignCell {
         obj_air: String,
         cell: String,
-        setup: Option<String>,
+        setup: Option<mir::Opnd>,
         ty: ValueType,
     },
 }
@@ -1390,6 +1389,9 @@ const RAW_WITH_PIN: &str = "push_interaction(object: <handle>) cannot share a tr
 /// Placeholder for the per-tree pinned local slot of `push_interaction(object: <handle>)`,
 /// replaced in `TreeLowerer::finish` (not an identifier character, so no name contains it).
 const PIN_SLOT: &str = "@pin@";
+
+/// The pinned slot's word, `local[PIN_SLOT]`.
+const PIN_WORD: &str = "local[@pin@]";
 
 /// Look through inline helpers as well as the tree body. The cursor may be displaced at a
 /// control-flow join or on a loop back edge, so use the same storage rules throughout the tree.

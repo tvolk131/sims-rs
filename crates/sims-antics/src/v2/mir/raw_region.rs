@@ -96,13 +96,7 @@ impl RawRegion {
     pub(crate) fn shared_stmts(&self) -> Option<&[ast::Stmt]> {
         self.0
             .shared
-            .get_or_init(|| {
-                let tokens = self.tokens()?;
-                crate::parser::LineParser::new(Default::default())
-                    .stmts(tokens)
-                    .ok()
-                    .map(Arc::new)
-            })
+            .get_or_init(|| super::stmts_alone(&self.0.text).map(Arc::new))
             .as_deref()
             .map(Vec::as_slice)
     }

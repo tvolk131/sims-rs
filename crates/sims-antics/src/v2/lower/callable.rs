@@ -807,7 +807,7 @@ impl<'a> TreeLowerer<'a> {
         }
         if !in_place || moves.iter().all(|(_, src)| bare_temp(src).is_none()) {
             for (dst, src) in moves {
-                self.inst(format!("temp[{dst}] := {src};"));
+                self.emit_store(mir::Opnd::temp(dst), ":=", &src);
             }
             return;
         }
@@ -823,14 +823,14 @@ impl<'a> TreeLowerer<'a> {
                 .any(|(_, later)| bare_temp(later) == Some(dst))
             {
                 let saved = self.fresh("arg");
-                self.emit_let(&saved, &format!("temp[{dst}]"));
+                self.emit_let(&saved, mir::Opnd::temp(dst));
                 for (_, later) in &mut moves[k + 1..] {
                     if bare_temp(later) == Some(dst) {
                         later.clone_from(&saved);
                     }
                 }
             }
-            self.inst(format!("temp[{dst}] := {src};"));
+            self.emit_store(mir::Opnd::temp(dst), ":=", &src);
         }
     }
 
@@ -880,7 +880,7 @@ impl<'a> TreeLowerer<'a> {
         if self.in_defer() {
             return Err(Error::at(span, "'?' cannot exit out of a 'defer' block"));
         }
-        self.open_if(format!("!{call}"));
+        self.open_if(mir::Cond::negate(call));
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
@@ -1018,7 +1018,7 @@ impl<'a> TreeLowerer<'a> {
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
                 let tmp = self.fresh("call");
-                self.inst(format!("let {tmp} = 0;"));
+                self.emit_let(&tmp, mir::Opnd::Int(0));
                 self.open_if(&call);
                 self.emit_store(&tmp, ":=", "1");
                 self.close();
@@ -1055,7 +1055,7 @@ impl<'a> TreeLowerer<'a> {
             return format!("temp[{temp}]");
         }
         let tmp = self.fresh("xret");
-        self.inst(format!("let {tmp} = temp[{temp}];"));
+        self.emit_let(&tmp, mir::Opnd::temp(temp));
         self.record_option_alias(&tmp);
         tmp
     }

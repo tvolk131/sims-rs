@@ -174,7 +174,7 @@ fn finish_body_uncached(out: Finished, facts: &FrameFacts<'_>) -> Finished {
         .raw_consts
         .iter()
         .filter(|(name, _)| !facts.raw_declared.contains(*name))
-        .map(|(name, value)| Stmt::Inst(Inst::new(format!("const {name} = {value};"))))
+        .map(|(name, value)| Stmt::Inst(Inst::constant(name, value)))
         .collect();
     let body = if consts.is_empty() {
         body

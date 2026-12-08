@@ -375,7 +375,7 @@ impl<'a> TreeLowerer<'a> {
                         ));
                     }
                 }
-                self.inst(format!("local[{PIN_SLOT}] := {obj};"));
+                self.emit_store(PIN_WORD, ":=", &obj);
                 true
             }
             _ => false,

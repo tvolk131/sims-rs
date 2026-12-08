@@ -7,20 +7,28 @@ impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn try_lower_simple_air_cond(
         &mut self,
         expr: &V2Expr,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<mir::Cond>> {
         let expr = expr.without_unsafe();
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {
-            return Ok(Some(prim));
+            return Ok(Some(mir::Cond::from(prim)));
         }
         match expr {
-            V2Expr::Bool(_, true) => Ok(Some("1 == 1".to_owned())),
-            V2Expr::Bool(_, false) => Ok(Some("1 == 0".to_owned())),
+            V2Expr::Bool(_, true) => Ok(Some(mir::Cond::cmp(
+                mir::Opnd::Int(1),
+                "==",
+                mir::Opnd::Int(1),
+            ))),
+            V2Expr::Bool(_, false) => Ok(Some(mir::Cond::cmp(
+                mir::Opnd::Int(1),
+                "==",
+                mir::Opnd::Int(0),
+            ))),
             V2Expr::Ident(_, name)
                 if matches!(self.lookup_var(name), Some(Binding::AutonomousFlag)) =>
             {
-                Ok(Some("param[0] == 1".to_owned()))
+                Ok(Some(mir::Cond::cmp("param[0]", "==", mir::Opnd::Int(1))))
             }
             V2Expr::Unary {
                 op: V2UnaryOp::Not,
@@ -44,7 +52,11 @@ impl<'a> TreeLowerer<'a> {
                 } = inner.as_ref()
                 {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *ispan)?;
-                    return Ok(Some(format!("!{l} {} {r}", cmp_op_str(*op))));
+                    return Ok(Some(mir::Cond::negate(mir::Cond::cmp(
+                        &l,
+                        cmp_op_str(*op),
+                        &r,
+                    ))));
                 }
                 // So does a written `!expr(a > b, pad4: ..)`.
                 if let V2Expr::Call {
@@ -58,7 +70,7 @@ impl<'a> TreeLowerer<'a> {
                     && !self.user_callable_named(callee, *cspan)?
                 {
                     let cmp = self.format_padded_compare(args, *cspan)?;
-                    return Ok(Some(format!("!{cmp}")));
+                    return Ok(Some(mir::Cond::negate(&cmp)));
                 }
                 if let Some(neg) = self.try_lower_negated_simple_air_cond(inner)? {
                     return Ok(Some(neg));
@@ -76,7 +88,7 @@ impl<'a> TreeLowerer<'a> {
                 | V2BinOp::FlagTest => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
                     let sym = cmp_op_str(*op);
-                    Ok(Some(format!("{l} {sym} {r}")))
+                    Ok(Some(mir::Cond::cmp(&l, sym, &r)))
                 }
                 _ => Err(Error::at(
                     expr.span(),
@@ -104,9 +116,9 @@ impl<'a> TreeLowerer<'a> {
                         // An `Option<T>` call tests `Some` (its true exit), like `-> bool`.
                         ResolvedReturnAbi::Bool
                         | ResolvedReturnAbi::Result
-                        | ResolvedReturnAbi::OptionValue { .. } => {
-                            Ok(Some(self.prepare_callable_call(&sig, args, *span)?))
-                        }
+                        | ResolvedReturnAbi::OptionValue { .. } => Ok(Some(mir::Cond::from(
+                            self.prepare_callable_call(&sig, args, *span)?,
+                        ))),
                         _ => Err(Error::at(
                             *span,
                             format!(
@@ -119,13 +131,19 @@ impl<'a> TreeLowerer<'a> {
                 if let V2Expr::Ident(_, fname) = callee.as_ref() {
                     match fname.as_str() {
                         "can_afford" => {
-                            return Ok(Some(self.format_alter_budget(args, *span, true, false)?));
+                            return Ok(Some(mir::Cond::from(
+                                self.format_alter_budget(args, *span, true, false)?,
+                            )));
                         }
                         "debit_funds" => {
-                            return Ok(Some(self.format_alter_budget(args, *span, false, false)?));
+                            return Ok(Some(mir::Cond::from(
+                                self.format_alter_budget(args, *span, false, false)?,
+                            )));
                         }
                         "credit_funds" => {
-                            return Ok(Some(self.format_alter_budget(args, *span, false, true)?));
+                            return Ok(Some(mir::Cond::from(
+                                self.format_alter_budget(args, *span, false, true)?,
+                            )));
                         }
                         "expr"
                             if self
@@ -133,7 +151,9 @@ impl<'a> TreeLowerer<'a> {
                                 .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                                 .is_none() =>
                         {
-                            return Ok(Some(self.format_padded_compare(args, *span)?));
+                            return Ok(Some(mir::Cond::from(
+                                self.format_padded_compare(args, *span)?,
+                            )));
                         }
                         // Find Best Object's own node: true leaves the found object in
                         // `stack_obj`, false leaves `stack_obj` as it was (`sims-vm`
@@ -148,7 +168,7 @@ impl<'a> TreeLowerer<'a> {
                             let prim = self.parse_find_best_object(&[], args, *span)?.prim_air;
                             self.cursor_moved_here = true;
                             self.stack_obj_may_be_self = true;
-                            return Ok(Some(prim));
+                            return Ok(Some(mir::Cond::from(prim)));
                         }
                         _ => {}
                     }
@@ -169,7 +189,7 @@ impl<'a> TreeLowerer<'a> {
                                 false,
                             )?
                             .expect("tail bool helpers return a condition");
-                        return Ok(Some(text));
+                        return Ok(Some(mir::Cond::from(text)));
                     }
                     if self
                         .env
@@ -182,7 +202,9 @@ impl<'a> TreeLowerer<'a> {
                                 crate::v2::lower::stmt::RANDOM_NEVER_FAILS,
                             ));
                         }
-                        return self.format_prim_builtin(fname, args, *span);
+                        return Ok(self
+                            .format_prim_builtin(fname, args, *span)?
+                            .map(mir::Cond::from));
                     }
                     return Ok(None);
                 }
@@ -202,27 +224,29 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if method == "is_type" && type_args.is_empty() => {
-                Ok(Some(self.format_is_type(receiver, args, *span)?))
-            }
+            } if method == "is_type" && type_args.is_empty() => Ok(Some(mir::Cond::from(
+                self.format_is_type(receiver, args, *span)?,
+            ))),
             V2Expr::MethodCall {
                 span,
                 receiver,
                 method,
                 type_args,
                 args,
-            } if method == "remove" => Ok(Some(
+            } if method == "remove" => Ok(Some(mir::Cond::from(
                 self.format_remove_method(receiver, type_args, args, *span)?,
-            )),
+            ))),
             V2Expr::MethodCall {
                 span,
                 receiver,
                 method,
                 type_args,
                 args,
-            } if matches!(method.as_str(), "debit_funds" | "credit_funds") => Ok(Some(
-                self.format_budget_method(receiver, method, type_args, args, *span)?,
-            )),
+            } if matches!(method.as_str(), "debit_funds" | "credit_funds") => {
+                Ok(Some(mir::Cond::from(self.format_budget_method(
+                    receiver, method, type_args, args, *span,
+                )?)))
+            }
             V2Expr::MethodCall {
                 span,
                 receiver,
@@ -266,14 +290,14 @@ impl<'a> TreeLowerer<'a> {
                             let call = self.prepare_callable_call(&sig, args, *span)?;
                             if let Some(saved) = self.begin_self_cursor_call(&sig, wrap, *span)? {
                                 let tmp = self.fresh("call");
-                                self.inst(format!("let {tmp} = 0;"));
+                                self.emit_let(&tmp, mir::Opnd::Int(0));
                                 self.open_if(&call);
                                 self.emit_store(&tmp, ":=", "1");
                                 self.close();
                                 self.stack_op(mir::StackObjOp::Set(&saved));
-                                Ok(Some(format!("{tmp} != 0")))
+                                Ok(Some(mir::Cond::cmp(&tmp, "!=", mir::Opnd::Int(0))))
                             } else {
-                                Ok(Some(call))
+                                Ok(Some(mir::Cond::from(call)))
                             }
                         }
                         _ => Err(Error::at(
@@ -304,7 +328,7 @@ impl<'a> TreeLowerer<'a> {
                                 true,
                             )?
                             .expect("tail bool helpers return a condition");
-                        return Ok(Some(text));
+                        return Ok(Some(mir::Cond::from(text)));
                     }
                     return Ok(None);
                 }
@@ -315,7 +339,7 @@ impl<'a> TreeLowerer<'a> {
                         "expected boolean condition (use an explicit comparison like 'x != 0')",
                     ));
                 }
-                Ok(Some(format!("{val} != 0")))
+                Ok(Some(mir::Cond::cmp(&val, "!=", mir::Opnd::Int(0))))
             }
             _ => {
                 let (val, ty) = self.lower_value_expr(expr)?;
@@ -325,7 +349,7 @@ impl<'a> TreeLowerer<'a> {
                         "expected boolean condition (use an explicit comparison like 'x != 0')",
                     ));
                 }
-                Ok(Some(format!("{val} != 0")))
+                Ok(Some(mir::Cond::cmp(&val, "!=", mir::Opnd::Int(0))))
             }
         }
     }
@@ -333,20 +357,28 @@ impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn try_lower_negated_simple_air_cond(
         &mut self,
         expr: &V2Expr,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<mir::Cond>> {
         let expr = expr.without_unsafe();
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {
-            return Ok(Some(format!("!{prim}")));
+            return Ok(Some(mir::Cond::negate(&prim)));
         }
         match expr {
-            V2Expr::Bool(_, true) => Ok(Some("1 == 0".to_owned())),
-            V2Expr::Bool(_, false) => Ok(Some("1 == 1".to_owned())),
+            V2Expr::Bool(_, true) => Ok(Some(mir::Cond::cmp(
+                mir::Opnd::Int(1),
+                "==",
+                mir::Opnd::Int(0),
+            ))),
+            V2Expr::Bool(_, false) => Ok(Some(mir::Cond::cmp(
+                mir::Opnd::Int(1),
+                "==",
+                mir::Opnd::Int(1),
+            ))),
             V2Expr::Ident(_, name)
                 if matches!(self.lookup_var(name), Some(Binding::AutonomousFlag)) =>
             {
-                Ok(Some("param[0] != 1".to_owned()))
+                Ok(Some(mir::Cond::cmp("param[0]", "!=", mir::Opnd::Int(1))))
             }
             V2Expr::Unary {
                 op: V2UnaryOp::Not,
@@ -357,31 +389,31 @@ impl<'a> TreeLowerer<'a> {
                 V2BinOp::And | V2BinOp::Or => Ok(None),
                 V2BinOp::Eq => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
-                    Ok(Some(format!("{l} != {r}")))
+                    Ok(Some(mir::Cond::cmp(&l, "!=", &r)))
                 }
                 V2BinOp::Ne => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
-                    Ok(Some(format!("{l} == {r}")))
+                    Ok(Some(mir::Cond::cmp(&l, "==", &r)))
                 }
                 V2BinOp::Lt => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
-                    Ok(Some(format!("{l} >= {r}")))
+                    Ok(Some(mir::Cond::cmp(&l, ">=", &r)))
                 }
                 V2BinOp::Le => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
-                    Ok(Some(format!("{l} > {r}")))
+                    Ok(Some(mir::Cond::cmp(&l, ">", &r)))
                 }
                 V2BinOp::Gt => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
-                    Ok(Some(format!("{l} <= {r}")))
+                    Ok(Some(mir::Cond::cmp(&l, "<=", &r)))
                 }
                 V2BinOp::Ge => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
-                    Ok(Some(format!("{l} < {r}")))
+                    Ok(Some(mir::Cond::cmp(&l, "<", &r)))
                 }
                 V2BinOp::FlagTest => {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *span)?;
-                    Ok(Some(format!("!{l} flag_test {r}")))
+                    Ok(Some(mir::Cond::negate(mir::Cond::cmp(&l, "flag_test", &r))))
                 }
                 _ => Err(Error::at(
                     expr.span(),
@@ -397,11 +429,13 @@ impl<'a> TreeLowerer<'a> {
                 && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "expr")
                 && !self.user_callable_named(callee, *span)? =>
             {
-                Ok(Some(self.format_padded_compare_as(args, *span, true)?))
+                Ok(Some(mir::Cond::from(
+                    self.format_padded_compare_as(args, *span, true)?,
+                )))
             }
             V2Expr::Call { .. } => {
                 if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
-                    return Ok(Some(format!("!{pos}")));
+                    return Ok(Some(mir::Cond::negate(&pos)));
                 }
                 Ok(None)
             }
@@ -419,9 +453,8 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if method == "is_type" && type_args.is_empty() => Ok(Some(format!(
-                "!{}",
-                self.format_is_type(receiver, args, *span)?
+            } if method == "is_type" && type_args.is_empty() => Ok(Some(mir::Cond::negate(
+                &self.format_is_type(receiver, args, *span)?,
             ))),
             V2Expr::MethodCall {
                 span,
@@ -429,9 +462,8 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if method == "remove" => Ok(Some(format!(
-                "!{}",
-                self.format_remove_method(receiver, type_args, args, *span)?
+            } if method == "remove" => Ok(Some(mir::Cond::negate(
+                &self.format_remove_method(receiver, type_args, args, *span)?,
             ))),
             V2Expr::MethodCall {
                 span,
@@ -439,10 +471,11 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if matches!(method.as_str(), "debit_funds" | "credit_funds") => Ok(Some(format!(
-                "!{}",
-                self.format_budget_method(receiver, method, type_args, args, *span)?
-            ))),
+            } if matches!(method.as_str(), "debit_funds" | "credit_funds") => {
+                Ok(Some(mir::Cond::negate(&self.format_budget_method(
+                    receiver, method, type_args, args, *span,
+                )?)))
+            }
             V2Expr::MethodCall {
                 span,
                 receiver,
@@ -471,10 +504,10 @@ impl<'a> TreeLowerer<'a> {
                     || self.is_stack_obj_receiver_expr(receiver)) =>
             {
                 if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
-                    if let Some(lhs) = pos.strip_suffix(" != 0") {
-                        return Ok(Some(format!("{lhs} == 0")));
+                    if let Some(flipped) = pos.ne_zero_flipped() {
+                        return Ok(Some(flipped));
                     }
-                    return Ok(Some(format!("!{pos}")));
+                    return Ok(Some(mir::Cond::negate(&pos)));
                 }
                 Ok(None)
             }
@@ -486,7 +519,7 @@ impl<'a> TreeLowerer<'a> {
                         "cannot apply '!' to non-bool expression",
                     ));
                 }
-                Ok(Some(format!("{val} == 0")))
+                Ok(Some(mir::Cond::cmp(&val, "==", mir::Opnd::Int(0))))
             }
         }
     }

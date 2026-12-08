@@ -691,21 +691,21 @@ fn coalesce_locals(
 /// The locals among `locals` that some primitive in `nodes` (a statement or a branch condition)
 /// writes through an out-operand.
 fn collect_out_written(nodes: &[Stmt], locals: &BTreeSet<String>, out: &mut BTreeSet<String>) {
-    fn note(text: &str, locals: &BTreeSet<String>, out: &mut BTreeSet<String>) {
-        let text = text.trim_start();
-        let text = text.strip_prefix('!').unwrap_or(text);
-        for name in idents(text) {
-            if locals.contains(name) && out_operand_write(text, name).is_some() {
-                out.insert(name.to_owned());
+    fn note(call: Option<&Call>, locals: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+        let Some(call) = call else { return };
+        for (_, operand) in call.operands() {
+            let name = operand.to_string();
+            if locals.contains(&name) && out_operand_write(call, &name).is_some() {
+                out.insert(name);
             }
         }
     }
     for n in nodes {
         match n {
-            Stmt::Inst(l) => note(l, locals, out),
+            Stmt::Inst(l) => note(l.as_call(), locals, out),
             Stmt::If { arms, else_body } => {
                 for (cond, body) in arms {
-                    note(cond, locals, out);
+                    note(cond.as_call().map(|(_, c)| c), locals, out);
                     collect_out_written(body, locals, out);
                 }
                 if let Some(body) = else_body {
@@ -714,14 +714,16 @@ fn collect_out_written(nodes: &[Stmt], locals: &BTreeSet<String>, out: &mut BTre
             }
             Stmt::While { cond, body, .. } => {
                 if let Some(c) = cond {
-                    note(c, locals, out);
+                    note(c.as_call().map(|(_, c)| c), locals, out);
                 }
                 collect_out_written(body, locals, out);
             }
             Stmt::Block { body, .. } => collect_out_written(body, locals, out),
             Stmt::Raw(region) => {
                 for line in region.lines() {
-                    note(line, locals, out);
+                    let line = line.trim_start();
+                    let line = line.strip_prefix('!').unwrap_or(line);
+                    note(Inst::new(line).as_call(), locals, out);
                 }
             }
         }

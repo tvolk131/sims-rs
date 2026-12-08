@@ -40,14 +40,14 @@ pub(super) fn range_test(
     hi: i16,
     end: Option<RangeEnd>,
     prior: &[MatchCase<'_>],
-) -> Option<String> {
+) -> Option<mir::Cond> {
     if let Some(end) = end
         && (lo == i16::MIN || covers_below(prior, lo))
     {
         return Some(match end {
             // `..32768` cannot be written `< 32768` (out of `i16`): it is `<= 32767`.
-            RangeEnd::Exclusive if hi < i16::MAX => format!("{scrut} < {}", i32::from(hi) + 1),
-            RangeEnd::Exclusive | RangeEnd::Inclusive => format!("{scrut} <= {hi}"),
+            RangeEnd::Exclusive if hi < i16::MAX => mir::Cond::cmp(scrut, "<", hi + 1),
+            RangeEnd::Exclusive | RangeEnd::Inclusive => mir::Cond::cmp(scrut, "<=", hi),
         });
     }
     single_range_test(scrut, lo, hi)
@@ -73,13 +73,13 @@ fn covers_below(prior: &[MatchCase<'_>], lo: i16) -> bool {
 }
 
 /// `scrut` in `lo..=hi` as one compare, when one suffices.
-pub(super) fn single_range_test(scrut: &str, lo: i16, hi: i16) -> Option<String> {
+pub(super) fn single_range_test(scrut: &str, lo: i16, hi: i16) -> Option<mir::Cond> {
     if lo == hi {
-        Some(format!("{scrut} == {lo}"))
+        Some(mir::Cond::cmp(scrut, "==", lo))
     } else if lo == i16::MIN {
-        Some(format!("{scrut} <= {hi}"))
+        Some(mir::Cond::cmp(scrut, "<=", hi))
     } else if hi == i16::MAX {
-        Some(format!("{scrut} >= {lo}"))
+        Some(mir::Cond::cmp(scrut, ">=", lo))
     } else {
         None
     }

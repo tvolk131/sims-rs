@@ -331,7 +331,7 @@ impl<'a> TreeLowerer<'a> {
         args: &[CallArg],
         span: Span,
         negated: bool,
-    ) -> Result<String> {
+    ) -> Result<mir::Cond> {
         let contains = matches!(method, "contains" | "contains_all");
         let folded;
         let args = if FLAG_LIST_METHODS.contains(&method) {
@@ -356,9 +356,9 @@ impl<'a> TreeLowerer<'a> {
                 return Err(Error::at(span, "'.is_empty()' takes no arguments"));
             }
             return Ok(if negated {
-                format!("{lhs_air} != 0")
+                mir::Cond::cmp(&lhs_air, "!=", mir::Opnd::Int(0))
             } else {
-                format!("{lhs_air} == 0")
+                mir::Cond::cmp(&lhs_air, "==", mir::Opnd::Int(0))
             });
         }
         if args.len() != 1 {
@@ -370,29 +370,33 @@ impl<'a> TreeLowerer<'a> {
         if let Some((mask, single_bit)) = self.try_eval_const_bitflag(&args[0].value, &key)? {
             if let Some(bit) = single_bit {
                 return Ok(if negated {
-                    format!("!{lhs_air} flag_test {bit}")
+                    mir::Cond::negate(mir::Cond::cmp(&lhs_air, "flag_test", bit))
                 } else {
-                    format!("{lhs_air} flag_test {bit}")
+                    mir::Cond::cmp(&lhs_air, "flag_test", bit)
                 });
             }
             if mask == 0 {
                 let res = contains;
                 let effective = if negated { !res } else { res };
-                return Ok(if effective { "1 == 1" } else { "1 == 0" }.to_owned());
+                return Ok(mir::Cond::cmp(
+                    mir::Opnd::Int(1),
+                    "==",
+                    mir::Opnd::Int(i16::from(effective)),
+                ));
             }
             let tmp = self.fresh("bf_tst");
             self.emit_let(&tmp, &lhs_air);
-            self.inst(format!("{tmp} &= {mask};"));
+            self.emit_store(&tmp, "&=", mask);
             return Ok(if contains {
                 if negated {
-                    format!("{tmp} != {mask}")
+                    mir::Cond::cmp(&tmp, "!=", mask)
                 } else {
-                    format!("{tmp} == {mask}")
+                    mir::Cond::cmp(&tmp, "==", mask)
                 }
             } else if negated {
-                format!("{tmp} == 0")
+                mir::Cond::cmp(&tmp, "==", mir::Opnd::Int(0))
             } else {
-                format!("{tmp} != 0")
+                mir::Cond::cmp(&tmp, "!=", mir::Opnd::Int(0))
             });
         }
         let lhs_snap = if self.is_pure_single_operand(&args[0].value) {
@@ -417,17 +421,17 @@ impl<'a> TreeLowerer<'a> {
         }
         let tmp = self.fresh("bf_tst");
         self.emit_let(&tmp, &lhs_snap);
-        self.inst(format!("{tmp} &= {rhs_air};"));
+        self.emit_store(&tmp, "&=", &rhs_air);
         Ok(if contains {
             if negated {
-                format!("{tmp} != {rhs_air}")
+                mir::Cond::cmp(&tmp, "!=", &rhs_air)
             } else {
-                format!("{tmp} == {rhs_air}")
+                mir::Cond::cmp(&tmp, "==", &rhs_air)
             }
         } else if negated {
-            format!("{tmp} == 0")
+            mir::Cond::cmp(&tmp, "==", mir::Opnd::Int(0))
         } else {
-            format!("{tmp} != 0")
+            mir::Cond::cmp(&tmp, "!=", mir::Opnd::Int(0))
         })
     }
 

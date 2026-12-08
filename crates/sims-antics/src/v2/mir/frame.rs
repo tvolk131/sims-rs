@@ -486,11 +486,14 @@ pub(crate) fn flow_defined(
                     }
                     *defined = true;
                 }
-                _ => match out_operand_write_with(l, name, ranges) {
+                _ => match l
+                    .as_call()
+                    .and_then(|c| out_operand_write_with(c, name, ranges))
+                {
                     // Both exits of a bare statement reach the next line, so it defines the
                     // cell only when every exit writes it.
                     Some((rest, exit)) => {
-                        if !*defined && reads(&rest) {
+                        if !*defined && reads(&rest.text()) {
                             return false;
                         }
                         *defined |= exit == WriteExit::Both;
@@ -586,20 +589,19 @@ pub(crate) fn if_chain_defined(
 /// What a branch condition leaves defined on its true and false exits, or `None` when it reads
 /// `name` before anything writes it.
 pub(crate) fn cond_defines(
-    cond: &str,
+    cond: &Cond,
     name: &str,
     defined: bool,
     ranges: DrawRanges,
 ) -> Option<(bool, bool)> {
     let reads = |text: &str| idents(text).contains(&name);
-    let (negated, inner) = match cond.trim_start().strip_prefix('!') {
-        Some(rest) => (true, rest),
-        None => (false, cond),
-    };
-    let Some((rest, exit)) = out_operand_write_with(inner, name, ranges) else {
+    let Some((negated, (rest, exit))) = cond
+        .as_call()
+        .and_then(|(not, c)| Some((not, out_operand_write_with(c, name, ranges)?)))
+    else {
         return (defined || !reads(cond)).then_some((defined, defined));
     };
-    if !defined && reads(&rest) {
+    if !defined && reads(&rest.text()) {
         return None;
     }
     let (prim_true, prim_false) = (
@@ -631,8 +633,8 @@ pub(crate) enum WriteExit {
 /// - `relationship(.., value: x)` without flag 4 reads the number into the cell and takes the
 ///   true exit; with flag 1 a missing number takes the false exit unwritten, and without it
 ///   the row is added, so the false exit never runs.
-pub(crate) fn out_operand_write(text: &str, name: &str) -> Option<(String, WriteExit)> {
-    out_operand_write_with(text, name, DrawRanges::NotGlobal)
+pub(crate) fn out_operand_write(call: &Call, name: &str) -> Option<(Call, WriteExit)> {
+    out_operand_write_with(call, name, DrawRanges::NotGlobal)
 }
 
 /// Which Random Number ranges a pass counts as leaving the draw in the destination.
@@ -659,44 +661,32 @@ impl DrawRanges {
 
 /// [`out_operand_write`] with the Random Number range rule `ranges`.
 pub(crate) fn out_operand_write_with(
-    text: &str,
+    call: &Call,
     name: &str,
     ranges: DrawRanges,
-) -> Option<(String, WriteExit)> {
-    let t = text.trim();
-    let t = t.strip_suffix(';').unwrap_or(t).trim_end();
-    let open = t.find('(')?;
-    let prim = &t[..open];
-    if !t.ends_with(')') || !is_ident(prim) {
-        return None;
-    }
-    let inner = &t[open + 1..t.len() - 1];
-    let args = split_top_level(inner);
-    let named = |key: &str| {
-        args.iter().position(|a| {
-            a.split_once(':')
-                .is_some_and(|(k, _)| k.trim() == key && !k.contains('('))
-        })
-    };
-    let value_of = |i: usize| args[i].split_once(':').map_or("", |(_, v)| v.trim());
-    let (at, exit) = match prim {
+) -> Option<(Call, WriteExit)> {
+    let is_name = |o: &Opnd| o.to_string() == name;
+    let keyed = |key: &str| call.keyed.iter().position(|(k, _)| &**k == key);
+    // The written operand: positional `Ok(i)` or keyed `Err(i)`.
+    let (at, exit) = match &*call.name {
         "random" => {
-            let first = args.first()?;
-            let range = args.get(1)?.trim();
+            let [first, range, ..] = call.args.as_slice() else {
+                return None;
+            };
             let defines = match ranges {
                 DrawRanges::NotGlobal => !range_may_take_draw(range),
-                DrawRanges::Literal => parse_int(range).is_some(),
+                DrawRanges::Literal => range.literal().is_some(),
             };
-            (first.trim() == name && defines).then_some((0, WriteExit::Both))?
+            (is_name(first) && defines).then_some((Ok(0), WriteExit::Both))?
         }
         "animate" => {
-            let i = named("local")?;
-            (value_of(i) == name).then_some((i, WriteExit::False))?
+            let i = keyed("local")?;
+            is_name(&call.keyed[i].1).then_some((Err(i), WriteExit::False))?
         }
         "relationship" => {
-            let i = named("value")?;
-            let flags = match named("flags") {
-                Some(f) => parse_int(value_of(f))?,
+            let i = keyed("value")?;
+            let flags = match call.key("flags") {
+                Some(f) => f.literal()?,
                 None => 0,
             };
             // Without flag 1 a missing row is added, so the read always writes the cell and
@@ -706,20 +696,15 @@ pub(crate) fn out_operand_write_with(
             } else {
                 WriteExit::True
             };
-            (value_of(i) == name && flags & 4 == 0).then_some((i, exit))?
+            (is_name(&call.keyed[i].1) && flags & 4 == 0).then_some((Err(i), exit))?
         }
         _ => return None,
     };
-    let mut rest = format!("{prim}(");
-    for (i, a) in args.iter().enumerate() {
-        if i > 0 {
-            rest.push_str(", ");
-        }
-        if i != at {
-            rest.push_str(a.trim());
-        }
+    let mut rest = call.clone();
+    match at {
+        Ok(i) => rest.args[i] = Opnd::Raw("".into()),
+        Err(i) => drop(rest.keyed.remove(i)),
     }
-    rest.push(')');
     Some((rest, exit))
 }
 
@@ -925,10 +910,8 @@ fn raw_op_may_read_global_34(tokens: &[crate::lexer::Token]) -> bool {
 /// `memory.rs`). `.air` names a global only as `global[N]` or `scope(6, N)`, so any range not
 /// spelled with `global` or `scope` (a literal, a `const`/`bcon` constant or named constant, a
 /// local, a temp, a parameter, an attribute) leaves the draw in the destination.
-pub(crate) fn range_may_take_draw(range: &str) -> bool {
-    idents(range)
-        .iter()
-        .any(|id| matches!(*id, "global" | "scope"))
+pub(crate) fn range_may_take_draw(range: &Opnd) -> bool {
+    range.names_any(&["global", "scope"])
 }
 
 pub(crate) fn drop_pins(nodes: &mut Vec<Stmt>) {

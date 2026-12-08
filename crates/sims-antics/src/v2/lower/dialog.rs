@@ -177,7 +177,7 @@ impl<'a> TreeLowerer<'a> {
 
         let saved_temp_local = if save_implicit_temp {
             let s = self.fresh("dlg_t0");
-            self.inst(format!("let {s} = temp[{temp_slot}];"));
+            self.emit_let(&s, mir::Opnd::temp(temp_slot));
             Some(s)
         } else {
             None
@@ -214,9 +214,9 @@ impl<'a> TreeLowerer<'a> {
             // Restore implicit temp[0] BEFORE executing Button2/Button3 user code or defers!
             self.open_else();
             let choice = self.fresh("dlg_choice");
-            self.inst(format!("let {choice} = temp[{temp_slot}];"));
-            self.inst(format!("temp[{temp_slot}] := {saved_t};"));
-            self.open_if(format!("{choice} == 0"));
+            self.emit_let(&choice, mir::Opnd::temp(temp_slot));
+            self.emit_store(mir::Opnd::temp(temp_slot), ":=", &saved_t);
+            self.open_if(mir::Cond::cmp(&choice, "==", mir::Opnd::Int(0)));
             self.push_scope(ScopeFrame::block());
             let r1 = self.lower_stmts(body1);
             let p1 =
@@ -242,7 +242,11 @@ impl<'a> TreeLowerer<'a> {
             self.close();
             r2.and(p2)
         } else {
-            self.else_if(format!("temp[{temp_slot}] == 0"));
+            self.else_if(mir::Cond::cmp(
+                mir::Opnd::temp(temp_slot),
+                "==",
+                mir::Opnd::Int(0),
+            ));
             self.push_scope(ScopeFrame::block());
             let r1 = self.lower_stmts(body1);
             let p1 =

@@ -1489,7 +1489,7 @@ pub(super) fn lower_object_with(
     // 8c. The Init tree's leading lines: functional score data words first (e.g.,
     // `my.prep_score := ...`), then every declared state's auto-initialization in declaration
     // order.
-    let mut init_prefix: Vec<String> = Vec::new();
+    let mut init_prefix: Vec<mir::Inst> = Vec::new();
     for func in &functionals {
         if let Some(score_expr) = &func.decl.score {
             let (_, score_word) = functional_kind_info(&func.decl.kind, func.decl.kind_span)?;
@@ -1503,17 +1503,17 @@ pub(super) fn lower_object_with(
                 ));
             };
             let rhs = match score_expr {
-                ConstIntExpr::Literal(v) => v.to_string(),
+                ConstIntExpr::Literal(v) => mir::Opnd::int(*v),
                 ConstIntExpr::Param { name, negate } => {
                     let resolved_v = env.resolve_const_int(score_expr, func.decl.span)?;
                     if *negate {
-                        resolved_v.to_string()
+                        mir::Opnd::int(resolved_v)
                     } else {
-                        format!("bcon.{name}")
+                        mir::Opnd::bcon(name)
                     }
                 }
             };
-            init_prefix.push(format!("my.data[{word_idx}] := {rhs};"));
+            init_prefix.push(mir::Inst::set(mir::Opnd::my_member("data", word_idx), rhs));
         }
     }
     for sname in &env.state_order {
@@ -1557,7 +1557,10 @@ pub(super) fn lower_object_with(
                 resolve_state_init_air(&env, owner_mod, sname, &st.ty, init_val, st.span)?
             }
         };
-        init_prefix.push(format!("my.attr[{}] := {rhs};", st.attr_index));
+        init_prefix.push(mir::Inst::set(
+            mir::Opnd::my_member("attr", st.attr_index),
+            mir::Opnd::of(&rhs),
+        ));
     }
 
     // 8d. The lifecycle hook trees: `Init`, `Main` (`impl Object { fn run(...) }`, or an idle

@@ -38,7 +38,7 @@ impl<'a> TreeLowerer<'a> {
         } = init
         {
             // The arms write the binding directly (`let x;` emits no node).
-            self.inst(format!("let {air_name};"));
+            self.emit_decl(&air_name);
             self.lower_match_expr(*mspan, scrutinee, arms, Some(&air_name), true)?
                 .1
         } else if let V2Expr::If {
@@ -49,7 +49,7 @@ impl<'a> TreeLowerer<'a> {
         } = init
         {
             // The branches write the binding directly.
-            self.inst(format!("let {air_name};"));
+            self.emit_decl(&air_name);
             self.lower_if_expr(*ispan, cond, then_value, else_value, Some(&air_name), true)?
                 .1
         } else if let Some(ty) = self.try_lower_inline_into(init, &air_name)? {
@@ -325,8 +325,8 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        let body = mir::events_text(self.em.since(body_mark));
-        if air_writes_cell(&body, counter) {
+        let body = self.em.since(body_mark);
+        if air_writes_cell(body, counter) {
             return Err(Error::at(
                 span,
                 format!(
@@ -334,7 +334,7 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        if !counter_only_read(&body, counter) {
+        if !counter_only_read(body, counter) {
             return Err(Error::at(
                 span,
                 format!(

@@ -1,5 +1,4 @@
-//! Small `.air` text helpers: canonical cells, operator spelling, exit swaps, condition negation,
-//! and string escaping.
+//! Small `.air` text helpers: canonical cells, operator spelling and string escaping.
 
 use super::*;
 
@@ -96,15 +95,6 @@ pub(super) fn single_bit_of_mask(mask: i16) -> Option<u8> {
     }
 }
 
-/// An `.air` simple condition with its exits swapped: the same test node (and so the same
-/// last result), taking the other branch. `.air` `!c` swaps a node's exits.
-pub(super) fn swap_exits(cond: &str) -> String {
-    match cond.strip_prefix('!') {
-        Some(inner) => inner.to_owned(),
-        None => format!("!{cond}"),
-    }
-}
-
 pub(super) fn cmp_op_str(op: V2BinOp) -> &'static str {
     match op {
         V2BinOp::Eq => "==",
@@ -181,14 +171,6 @@ pub(super) fn flatten_logic_chain<'e>(expr: &'e V2Expr, op: V2BinOp, out: &mut V
             flatten_logic_chain(rhs, op, out);
         }
         other => out.push(other),
-    }
-}
-
-/// The `.air` condition with its exits swapped: `!c`, or `c` for `!c`.
-pub(super) fn negate_air_cond(text: &str) -> String {
-    match text.strip_prefix('!') {
-        Some(rest) => rest.to_owned(),
-        None => format!("!{text}"),
     }
 }
 
@@ -277,9 +259,6 @@ pub(super) fn escape_str(s: &str) -> String {
     }
     out
 }
-
-#[allow(dead_code)]
-pub(super) fn _keep_furniture_shape_import(_: FurnitureShape) {}
 
 #[cfg(test)]
 mod tests {

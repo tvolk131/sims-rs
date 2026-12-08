@@ -156,7 +156,7 @@ pub(crate) fn may_write_stack_obj(line: &(impl Line + ?Sized)) -> bool {
 /// `scope (10, 0) += 1`, `stack_obj sqrt 9`, the writing condition `stack_obj inc_lt 9`). Text
 /// that does not lex may.
 pub(crate) fn names_stack_obj_as_target(text: &str) -> bool {
-    crate::lexer::tokenize_shared(text).map_or(true, |tokens| names_stack_obj_as_target_in(&tokens))
+    crate::lexer::tokenize(text).map_or(true, |tokens| names_stack_obj_as_target_in(&tokens))
 }
 
 /// [`names_stack_obj_as_target`] over a line's tokens (an end marker or none).
@@ -222,7 +222,7 @@ pub(crate) fn names_stack_obj_as_target_in(tokens: &[crate::lexer::Token]) -> bo
 /// after the loop.
 pub(crate) fn body_may_leave_stack_obj_moved(
     body: &[Event],
-    restore: &str,
+    restore: &Inst,
     own_label: Option<&str>,
 ) -> (bool, bool) {
     /// A path's state: `None` when no path reaches the point, else whether `stack_obj` may be
@@ -246,10 +246,10 @@ pub(crate) fn body_may_leave_stack_obj_moved(
         }
     }
     /// The state after falling off the end of `nodes`, entered in state `st`.
-    fn flow(nodes: &[Stmt], mut st: State, restore: &str, exits: &mut Exits) -> State {
+    fn flow(nodes: &[Stmt], mut st: State, restore: &Inst, exits: &mut Exits) -> State {
         for n in nodes {
             match n {
-                Stmt::Inst(l) if l.trim() == restore => st = st.map(|_| false),
+                Stmt::Inst(l) if l == restore => st = st.map(|_| false),
                 Stmt::Inst(l) => match classify(l) {
                     InstKind::Continue(label) => {
                         // A jump past the body's own loop leaves it.

@@ -101,7 +101,9 @@ impl Liveness<'_> {
                 // dead def). One that stores on only one exit defines nothing on the other, so
                 // as a bare statement it stays a read.
                 let out_def = match def {
-                    None => self.out_write(l).filter(|w| w.2 == WriteExit::Both),
+                    None => self
+                        .out_write(l.as_call())
+                        .filter(|w| w.2 == WriteExit::Both),
                     Some(_) => None,
                 };
                 let (def, uses_text): (Option<&str>, &str) = match &out_def {
@@ -181,7 +183,7 @@ impl Liveness<'_> {
                 live_in
             }
             Stmt::While { label, cond, body } => {
-                let (m, kill) = match cond.as_deref() {
+                let (m, kill) = match cond {
                     Some(c) => self.cond_effect(c),
                     None => (Set::new(), None),
                 };
@@ -229,31 +231,27 @@ impl Liveness<'_> {
 }
 
 impl Liveness<'_> {
-    /// When `text` stores into one of the locals through a primitive out-operand
-    /// ([`out_operand_write`]): that local, the text with the operand blanked, and the exits
-    /// that store.
-    fn out_write(&self, text: &str) -> Option<(String, String, WriteExit)> {
-        if !self.out_defs {
-            return None;
-        }
-        idents(text)
-            .into_iter()
-            .filter(|t| self.locals.contains(*t))
-            .find_map(|name| {
-                out_operand_write(text, name).map(|(rest, exit)| (name.to_owned(), rest, exit))
-            })
+    /// When `call` stores into one of the locals through a primitive out-operand
+    /// ([`out_operand_write`]): that local, the call's spelling without the operand, and the
+    /// exits that store.
+    fn out_write(&self, call: Option<&Call>) -> Option<(String, String, WriteExit)> {
+        let call = call.filter(|_| self.out_defs)?;
+        call.operands().find_map(|(_, operand)| {
+            let name = operand.to_string();
+            if !self.locals.contains(&name) {
+                return None;
+            }
+            out_operand_write(call, &name).map(|(rest, exit)| (name, rest.text(), exit))
+        })
     }
 
     /// A branch condition's reads, and the local its primitive stores into, if any, with
     /// whether the store happens on the condition's true and false exits (a leading `!` swaps
     /// the primitive's exits). On an exit that does not store, the local keeps its old value,
     /// so it stays live there exactly when the successor reads it.
-    fn cond_effect(&self, cond: &str) -> (Set, Option<(String, bool, bool)>) {
-        let (negated, inner) = match cond.trim_start().strip_prefix('!') {
-            Some(rest) => (true, rest),
-            None => (false, cond),
-        };
-        let Some((name, rest, exit)) = self.out_write(inner) else {
+    fn cond_effect(&self, cond: &Cond) -> (Set, Option<(String, bool, bool)>) {
+        let negated = cond.as_call().is_some_and(|(not, _)| not);
+        let Some((name, rest, exit)) = self.out_write(cond.as_call().map(|(_, c)| c)) else {
             return (self.mentions(cond), None);
         };
         let (prim_true, prim_false) = (exit != WriteExit::False, exit != WriteExit::True);

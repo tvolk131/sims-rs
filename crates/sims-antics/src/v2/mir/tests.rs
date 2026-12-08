@@ -3,11 +3,20 @@
 
 use super::*;
 
+/// The lines `events` print as, joined by `\n`.
+fn events_text(events: &[Event]) -> String {
+    events
+        .iter()
+        .map(Event::line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn emitter_writes_events_and_rewinds_to_marks() {
     let mut em = Emitter::new();
     em.inst("let __a_1 = 0;");
-    em.open_if("__a_1 == 0");
+    em.open_if("__a_1 == 0".into());
     let mark = em.mark();
     em.inst("return true;");
     assert_eq!(events_text(em.since(mark)), "return true;");
@@ -32,7 +41,7 @@ fn emitter_writes_events_and_rewinds_to_marks() {
     // A `while true` header is the condition-free loop; blank instructions write nothing and
     // several lines write one instruction each.
     let mut em = Emitter::new();
-    em.open_while(Some("l"), "true");
+    em.open_while(Some("l"), Some("true".into()));
     em.inst("  \n");
     em.inst("x := 1;\ny := 2;");
     em.close();
@@ -379,5 +388,179 @@ fn typed_frame_reads_are_the_region_reads() {
             placed_region,
             "{body}"
         );
+    }
+}
+
+/// Each typed atom prints its spelling back and reads (tokens, statements, condition, modelled)
+/// as `.air` reads that spelling.
+#[test]
+fn typed_atoms_read_as_their_spelling() {
+    let insts = [
+        "let x;",
+        "let x = 3;",
+        "let x = -7;",
+        "let x = stack_obj;",
+        "let x = my.attr[2];",
+        "let x = stack.motive.fun;",
+        "x := temp[0];",
+        "local[3] += 1;",
+        "stack_obj := my.id;",
+        "temp[1] flag_set 4;",
+        "global[4] -= bcon.Seats;",
+        "return true;",
+        "return error;",
+        "break;",
+        "continue 'outer;",
+        "random(temp[0], 5);",
+        "idle(30);",
+        "animate(clip: 2, table: 0, flags: 0x20, events: 0, local: x);",
+    ];
+    for text in insts {
+        let inst = Inst::new(text);
+        assert_eq!(inst.text(), text);
+        assert!(!matches!(inst.form(), InstForm::Text(_)), "{text} is typed");
+        inst.check();
+    }
+    let built = [
+        Inst::let_("y", Opnd::temp(2)),
+        Inst::store(Opnd::stack_obj(), ":=", Opnd::of("my.id")),
+        Inst::set(Opnd::scope(25, 4), Opnd::int(40_000)),
+        Inst::jump("break", Some("l")),
+        Inst::prim("idle", vec![Opnd::int(1)]),
+        Inst::prim_from("distance", vec![Opnd::temp(0)], Some("stack_obj")),
+    ];
+    for inst in built {
+        assert_eq!(Inst::new(inst.text()), inst);
+        inst.check();
+    }
+    for text in [
+        "x == 0",
+        "!temp[0] >= my.attr[3]",
+        "local[2] inc_lt 8",
+        "stack_obj flag_test bcon.Flags",
+        "random(temp[0], 5)",
+        "!animate(clip: 2, local: x)",
+    ] {
+        let cond = Cond::new(text);
+        assert_eq!(cond.text(), text);
+        assert!(!matches!(cond.form(), CondForm::Text(_)), "{text} is typed");
+        cond.check();
+        assert_eq!(cond.swap_exits().swap_exits(), cond);
+    }
+    // Spellings the typed forms do not print back stay text atoms, read as written.
+    for text in [
+        "x  := 1;",
+        "random(x,5);",
+        "f(a: 1, 2);",
+        "expr(x + 1) pad 0x02;",
+    ] {
+        assert!(
+            matches!(Inst::new(text).form(), InstForm::Text(_)),
+            "{text}"
+        );
+    }
+    assert!(Cond::new("f(x) == g(y)").as_call().is_none());
+}
+
+/// A primitive's out-operand is found from its typed operands: the written cell, the call
+/// without it, and the exits that store.
+#[test]
+fn out_operands_read_typed_calls() {
+    let call = |text: &str| Inst::new(text).as_call().cloned().expect("a call");
+    let (rest, exit) = out_operand_write(&call("random(x, 5);"), "x").expect("writes x");
+    assert_eq!(
+        (rest.text().as_str(), exit),
+        ("random(, 5)", WriteExit::Both)
+    );
+    // A range that may name a word pointer redirects the draw.
+    assert!(out_operand_write(&call("random(x, global[3]);"), "x").is_none());
+    assert!(
+        out_operand_write_with(&call("random(x, temp[1]);"), "x", DrawRanges::Literal).is_none()
+    );
+    let (rest, exit) =
+        out_operand_write(&call("animate(clip: 2, flags: 0x20, local: x);"), "x").expect("x");
+    assert_eq!(
+        (rest.text().as_str(), exit),
+        ("animate(clip: 2, flags: 0x20)", WriteExit::False)
+    );
+    let rel = "relationship(stack_obj, 1, value: value, flags: 0x1);";
+    let (rest, exit) = out_operand_write(&call(rel), "value").expect("writes value");
+    assert_eq!(rest.text(), "relationship(stack_obj, 1, flags: 0x1)");
+    assert_eq!(exit, WriteExit::True);
+    assert!(out_operand_write(&call("relationship(a, value: x, flags: 4);"), "x").is_none());
+    let cond = Cond::new("!random(x, 5)");
+    assert_eq!(
+        cond.as_call().map(|(not, c)| (not, c.name.to_string())),
+        Some((true, "random".to_owned()))
+    );
+}
+
+/// A line parsed alone keeps its own spans: line 1 at its first token, the condition's
+/// column past no `if `.
+#[test]
+fn lines_parse_alone_with_their_own_spans() {
+    let stmts = super::stmts_alone("x := 1;\n  temp[0] := 2;").expect("parses");
+    let spans: Vec<_> = stmts
+        .iter()
+        .map(|s| match s {
+            crate::ast::Stmt::Assign { span, .. } => *span,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [crate::error::Span::new(1, 1), crate::error::Span::new(2, 3)]
+    );
+    match super::cond_alone("temp[0] == 1") {
+        Some(crate::ast::Condition::Compare { span, .. }) => {
+            assert_eq!(span, crate::error::Span::new(1, 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(super::cond_alone("x == 1 { }").is_none());
+    assert!(super::stmts_alone("x := ;").is_none());
+}
+
+/// Review regressions: a spelling the typed forms do not read as `.air` does stays a `Text`
+/// atom, whose call the passes still read however it is spaced.
+#[test]
+fn atoms_read_as_air_reads_them() {
+    // `.air` refuses a statement that starts with a literal, though `1 := 2;` prints back.
+    let lit = Inst::new("1 := 2;");
+    assert!(matches!(lit.form(), InstForm::Text(_)));
+    assert_eq!(lit.stmts(), None);
+    // `flags:4` is a keyed argument, not a positional one: flag 4 reads `x`, so no write.
+    let rel = Inst::new("relationship(flags:4, value: x);");
+    assert!(matches!(rel.form(), InstForm::Text(_)));
+    let call = rel.as_call().expect("a call");
+    assert_eq!(call.key("flags").and_then(Opnd::literal), Some(4));
+    assert!(out_operand_write(call, "x").is_none());
+    let rel = Inst::new("relationship(stack_obj, 1, value:x, flags:0x1);");
+    let (_, exit) = out_operand_write(rel.as_call().expect("a call"), "x").expect("writes x");
+    assert_eq!(exit, WriteExit::True);
+    // Unspaced arguments are still a definite write.
+    let random = Inst::new("random(x,5);");
+    assert!(matches!(random.form(), InstForm::Text(_)));
+    let (_, exit) = out_operand_write(random.as_call().expect("a call"), "x").expect("writes x");
+    assert_eq!(exit, WriteExit::Both);
+    let cond = Cond::new("! random(x,5)");
+    assert_eq!(
+        cond.as_call().map(|(not, c)| (not, c.args.len())),
+        Some((true, 2))
+    );
+    assert!(
+        Inst::new("random(x, 5) -> true: 3, false: 3;")
+            .as_call()
+            .is_none()
+    );
+    // A field after `.` names no range word: only `global[N]` and `scope(..)` take the draw.
+    for (range, takes) in [
+        ("bcon.scope", false),
+        ("bcon.global", false),
+        ("global[3]", true),
+        ("scope(6, 2)", true),
+        ("temp[1]", false),
+    ] {
+        assert_eq!(range_may_take_draw(&Opnd::of(range)), takes, "{range}");
     }
 }

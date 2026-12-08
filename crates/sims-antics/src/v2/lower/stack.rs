@@ -6,26 +6,22 @@ use super::*;
 impl<'a> TreeLowerer<'a> {
     /// Emits one typed `stack_obj` operation.
     pub(super) fn stack_op(&mut self, op: mir::StackObjOp<'_>) {
-        self.inst(op.text());
+        self.emit(op.inst());
     }
 
-    /// `let NAME = VALUE;`, typed as a [`mir::StackObjOp::Save`] when `VALUE` is the stack
-    /// object.
-    pub(super) fn emit_let(&mut self, name: &str, value: &str) {
-        if value == "stack_obj" {
-            self.stack_op(mir::StackObjOp::Save(name));
-        } else {
-            self.inst(format!("let {name} = {value};"));
-        }
+    /// `let NAME = VALUE;`.
+    pub(super) fn emit_let(&mut self, name: &str, value: impl Into<mir::Opnd>) {
+        self.emit(mir::Inst::let_(name, value));
     }
 
-    /// `LHS OP RHS;`, typed as a [`mir::StackObjOp::Set`] when it sets the stack object.
-    pub(super) fn emit_store(&mut self, lhs: &str, op: &str, rhs: &str) {
-        if lhs == "stack_obj" && op == ":=" {
-            self.stack_op(mir::StackObjOp::Set(rhs));
-        } else {
-            self.inst(format!("{lhs} {op} {rhs};"));
-        }
+    /// `LHS OP RHS;`.
+    pub(super) fn emit_store(
+        &mut self,
+        lhs: impl Into<mir::Opnd>,
+        op: &str,
+        rhs: impl Into<mir::Opnd>,
+    ) {
+        self.emit(mir::Inst::store(lhs, op, rhs));
     }
 
     pub(super) fn track_stack_obj(&mut self, explicit_stack_obj: bool) {
@@ -145,7 +141,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             None
         };
-        self.inst(format!("{prim};"));
+        self.emit_call(&prim);
         if let Some(saved) = saved {
             self.emit_restore_stack_obj(Some(&saved));
         }

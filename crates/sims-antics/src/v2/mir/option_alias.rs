@@ -90,7 +90,7 @@ fn alias_in_block(block: &mut [Stmt], name: &str, total: usize) {
     }
     let map = BTreeMap::from([(name.to_owned(), format!("temp[{temp}]"))]);
     rename_all(&mut block[at + 1..], &map);
-    block[at] = Stmt::Inst(Inst::new(format!("let {name};")));
+    block[at] = Stmt::Inst(Inst::decl(name));
 }
 
 /// Lines and conditions naming `name`.
@@ -315,13 +315,13 @@ fn names_as_target(
     operand: &dyn Fn(&[&crate::lexer::TokenKind], usize) -> Option<usize>,
 ) -> bool {
     use crate::lexer::TokenKind as T;
-    let shared;
+    let lexed;
     let tokens = match line.typed_tokens() {
         Some(tokens) => tokens,
-        None => match crate::lexer::tokenize_shared(line.spelling()) {
+        None => match crate::lexer::tokenize(line.spelling()) {
             Ok(tokens) => {
-                shared = tokens;
-                &shared[..]
+                lexed = tokens;
+                &lexed[..]
             }
             Err(_) => return true,
         },
