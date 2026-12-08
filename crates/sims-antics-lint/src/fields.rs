@@ -2,7 +2,8 @@
 
 use super::*;
 use sims_antics::v2::lower::{
-    DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
+    DEFINITION_FIELDS, EngineWord, EngineWordTy, GLOBAL_ENUM_WORDS, OBJECT_DATA_WORDS,
+    SIM_PERSON_WORDS, STRICT_WORD_ENUM_KEYS,
 };
 use std::sync::LazyLock;
 
@@ -100,7 +101,7 @@ pub(super) static DEFINITION_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(||
 });
 
 /// The typed engine words whose type is a `std::engine` enum, with the enum (`facing` is a
-/// `Direction`), from lowering's tables.
+/// `Direction`, `posture` a `Posture`), from lowering's tables.
 pub(super) static ENGINE_ENUM_WORDS: LazyLock<Vec<(&'static str, &'static str)>> =
     LazyLock::new(|| {
         OBJECT_DATA_WORDS
@@ -115,9 +116,26 @@ pub(super) static ENGINE_ENUM_WORDS: LazyLock<Vec<(&'static str, &'static str)>>
             .collect()
     });
 
-/// Whether a typed word's type is a `std::engine` enum ([`ENGINE_ENUM_WORDS`]).
-pub(super) fn is_enum_word(name: &str) -> bool {
-    ENGINE_ENUM_WORDS.iter().any(|(n, _)| *n == name)
+/// Whether a typed word's type is a strict `std::engine` enum (`facing`, `gender_kind`): one
+/// of [`ENGINE_ENUM_WORDS`] whose enum lowering lists in `STRICT_WORD_ENUM_KEYS`, which an
+/// `i16` operand does not always type-check as. The other enum words keep every `i16` use of
+/// their cell.
+pub(super) fn is_strict_enum_word(name: &str) -> bool {
+    ENGINE_ENUM_WORDS.iter().any(|(n, ty)| {
+        *n == name
+            && STRICT_WORD_ENUM_KEYS
+                .iter()
+                .any(|k| k.strip_prefix("enum::std::engine::") == Some(ty))
+    })
+}
+
+/// The `std::engine` enum of the world word `global[index]` (`world.time_of_day` is a
+/// `TimeOfDay`), from lowering's `GLOBAL_ENUM_WORDS`.
+pub(super) fn global_enum(index: i64) -> Option<&'static str> {
+    GLOBAL_ENUM_WORDS
+        .iter()
+        .find(|&&(i, _)| i64::from(i) == index)
+        .map(|&(_, key)| key.strip_prefix("enum::std::engine::").unwrap_or(key))
 }
 
 /// Person words the lint does not propose yet: a name lowering gains is held here until the
@@ -585,7 +603,21 @@ mod tests {
         }
         assert_eq!(
             *ENGINE_ENUM_WORDS,
-            [("facing", "Direction"), ("gender_kind", "PersonKind")]
+            [
+                ("facing", "Direction"),
+                ("pace", "Pace"),
+                ("outdoor_rule", "OutdoorRule"),
+                ("snap_result", "SnapResult"),
+                ("posture", "Posture"),
+                ("skin_tone", "SkinTone"),
+                ("route_result", "RouteResult"),
+                ("gender_kind", "PersonKind"),
+            ]
         );
+        assert!(is_strict_enum_word("facing") && is_strict_enum_word("gender_kind"));
+        assert!(!is_strict_enum_word("posture") && !is_strict_enum_word("pace"));
+        assert_eq!(global_enum(4), Some("TimeOfDay"));
+        assert_eq!(global_enum(19), Some("InterfaceMode"));
+        assert_eq!(global_enum(20), None);
     }
 }

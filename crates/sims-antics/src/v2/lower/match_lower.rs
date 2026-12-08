@@ -286,11 +286,12 @@ impl<'a> TreeLowerer<'a> {
             Some((v, ty)) => (v.to_string(), ty.clone()),
             None => self.lower_value_expr(scrutinee)?,
         };
-        // A lenient engine `bitflags` word (`world.expansions`, `self.wall_placement`) matches
-        // as the `i16` it was before it was typed: its arms are integers.
-        let val_ty = match val_ty {
-            ValueType::Bitflags(ref k) if is_engine_flags_key(k) => ValueType::I16,
-            ty => ty,
+        // A lenient engine `bitflags` word (`world.expansions`, `sim.route_side`) matches as
+        // the `i16` it was before it was typed: its arms are integers, or its type's flags
+        // (`RouteSide::Back`), each the one-bit mask it names, as `==` compares it.
+        let (val_ty, flags_key) = match val_ty {
+            ValueType::Bitflags(k) if is_engine_flags_key(&k) => (ValueType::I16, Some(k)),
+            ty => (ty, None),
         };
         if !matches!(val_ty, ValueType::I16 | ValueType::Enum(_)) {
             return Err(Error::at(
@@ -331,8 +332,14 @@ impl<'a> TreeLowerer<'a> {
             operands_scratch.clear();
             ends_scratch.clear();
             for alt in pattern_alternatives(pattern) {
-                let (range, operand) =
-                    self.match_alt_range(alt, &val_ty, &mut seen_vals, &cases, &alts_scratch)?;
+                let (range, operand) = self.match_alt_range(
+                    alt,
+                    &val_ty,
+                    flags_key.as_deref(),
+                    &mut seen_vals,
+                    &cases,
+                    &alts_scratch,
+                )?;
                 alts_scratch.push(range);
                 operands_scratch.push(operand);
                 ends_scratch.push(match alt {
@@ -481,6 +488,7 @@ impl<'a> TreeLowerer<'a> {
         &self,
         pattern: &MatchPattern,
         val_ty: &ValueType,
+        flags_key: Option<&str>,
         seen_vals: &mut BTreeSet<i16>,
         prior: &[MatchCase<'_>],
         current: &[(i16, i16)],
@@ -516,15 +524,18 @@ impl<'a> TreeLowerer<'a> {
             }
             return Ok(((v, v), Some(air)));
         }
-        self.match_value_range(pattern, val_ty, seen_vals, prior, current)
+        self.match_value_range(pattern, val_ty, flags_key, seen_vals, prior, current)
             .map(|r| (r, None))
     }
 
     /// [`Self::match_alt_range`] for an alternative whose test compares against its value.
+    /// `flags_key` is the type of a lenient engine `bitflags` scrutinee (matched as `i16`),
+    /// whose flags are patterns too.
     fn match_value_range(
         &self,
         pattern: &MatchPattern,
         val_ty: &ValueType,
+        flags_key: Option<&str>,
         seen_vals: &mut BTreeSet<i16>,
         prior: &[MatchCase<'_>],
         current: &[(i16, i16)],
@@ -574,6 +585,32 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 Ok((*lo, *hi))
+            }
+            // A flag of the engine `bitflags` word's own type (`RouteSide::Back` on
+            // `sim.route_side`) matches its one-bit mask (`1 << (bit - 1)`, `16` for bit 5),
+            // the value `sim.route_side == RouteSide::Back` compares with.
+            MatchPattern::Path(pspan, segs)
+                if let Some(key) = flags_key
+                    && let [ty, flag] = segs.as_slice()
+                    && let Some(b) =
+                        self.env
+                            .lookup_bitflags(&self.owner_module, ty, self.in_object_scope)
+                    && (b.canonical_key == key || key == ANY_BITFLAGS) =>
+            {
+                let Some(&bit) = b.flags.get(flag) else {
+                    return Err(Error::at(
+                        *pspan,
+                        format!("bitflags '{}' has no flag '{flag}'", b.display_name),
+                    ));
+                };
+                let v = (1u16 << (bit - 1)).cast_signed();
+                if !seen_vals.insert(v) || overlaps(v, v) {
+                    return Err(Error::at(
+                        *pspan,
+                        format!("duplicate match arm for value {v} ('{ty}::{flag}')"),
+                    ));
+                }
+                Ok((v, v))
             }
             MatchPattern::Path(pspan, segs) => {
                 let ValueType::Enum(expected_key) = val_ty else {

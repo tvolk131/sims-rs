@@ -58,9 +58,22 @@ impl FileLinter<'_> {
         else {
             return;
         };
-        let V2Expr::Int(_, value) = rhs.as_ref() else {
-            return;
+        // The value compared with: a literal, or (on `world.time_of_day`) the `TimeOfDay`
+        // variant `untyped_engine_constant` writes for one, with its text.
+        let (value, value_text) = match rhs.as_ref() {
+            V2Expr::Int(_, v) => (*v, v.to_string()),
+            V2Expr::Path(_, segs)
+                if matches!(lhs.as_ref(), V2Expr::Index { base, index, .. }
+                    if is_ident(base, "global") && matches!(index.as_ref(), V2Expr::Int(_, 4))) =>
+            {
+                let Some(found) = self.time_of_day_variant(segs) else {
+                    return;
+                };
+                found
+            }
+            _ => return,
         };
+        let value = &value;
         let (rule_name, module, name, handle, lhs_text) = match lhs.as_ref() {
             V2Expr::Field { base, field, .. } => {
                 // `stack_obj.neighbor.age`: the stack object's neighbor record, which the
@@ -168,9 +181,9 @@ impl FileLinter<'_> {
         let digits_at = after_op
             + (src[after_op..].len() - src[after_op..].trim_start_matches([' ', '\t']).len());
         let digits = src[digits_at..]
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
             .unwrap_or(src.len() - digits_at);
-        if src[digits_at..digits_at + digits] != value.to_string() {
+        if src[digits_at..digits_at + digits] != value_text {
             return;
         }
         let mut end = digits_at + digits;
@@ -222,6 +235,23 @@ impl FileLinter<'_> {
             }],
             import,
         );
+    }
+
+    /// The value and text of `segs` when it names a `std::engine::TimeOfDay` variant as this
+    /// file spells the type (`TimeOfDay::Night` is 2).
+    fn time_of_day_variant(&self, segs: &[String]) -> Option<(i64, String)> {
+        let [ty, variant] = segs else {
+            return None;
+        };
+        let (spelled, import) = self.engine_type_scope("engine", "TimeOfDay")?;
+        if import.is_some() || *ty != spelled {
+            return None;
+        }
+        let value = (0..=3).find(|&v| {
+            sims_antics::v2::analysis::engine::std_engine_name("engine", "TimeOfDay", v)
+                == Some(variant.as_str())
+        })?;
+        Some((value, format!("{ty}::{variant}")))
     }
 
     /// `prefer_std_rel`: a non-creating relationship read `std::rel` names, on the plain

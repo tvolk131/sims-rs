@@ -201,12 +201,15 @@ impl FileLinter<'_> {
                     "me" => !self.foreign_template,
                     _ => true,
                 };
-                // Past the static table, the `i16` object words (`self.surface_score`) that
-                // `untyped_engine_field` proposes: no flags word and no enum, which an `i16`
-                // operand does not always type-check as.
-                let words = OBJECT_WORDS
-                    .iter()
-                    .filter(|f| data_flags(f.index).is_none() && !is_enum_word(f.name));
+                // Past the static table, the object words (`self.surface_score`) that
+                // `untyped_engine_field` proposes and an `i16` operand always type-checks as:
+                // no strict enum (`facing`) and no flags word the lint types, but the
+                // Wave 6C-Types-1 words, which keep every `i16` use (`self.pace`,
+                // `self.closed_directions`).
+                let words = OBJECT_WORDS.iter().filter(|f| {
+                    (data_flags(f.index).is_none() || f.index == CLOSED_DIRECTIONS_WORD)
+                        && !is_strict_enum_word(f.name)
+                });
                 let typed = table.iter().chain(words).find(|f| {
                     f.cell == field
                         && f.index == n

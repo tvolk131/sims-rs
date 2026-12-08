@@ -5,19 +5,26 @@
 //! The lift writes these names itself, before the lint's own proposals run (which, since
 //! Wave 6C-2, cover them too: `sims-antics-lint` `fields.rs` withholds none). Each one names
 //! the cell or bit the number does, and is kept only where the object builds the same bytes.
+//!
+//! Since Wave 6C-Types-2 the person words include the typed words that keep every `i16` use
+//! of their cell (`sim.person[0]` is `sim.posture`, a `Posture`; `sim.person[37]` is
+//! `sim.route_side`, a `RouteSide`). Their values (`Posture::Sitting`, `RouteSide::Back`) are
+//! the lint's `untyped_engine_constant` proposals, which [`Model::lint_spellings`] writes.
 
 use super::*;
-use sims_antics::v2::lower::{EngineWordTy, SIM_PERSON_WORDS};
+use sims_antics::v2::lower::{SIM_PERSON_WORDS, keeps_i16_uses};
 
 /// The most builds [`Model::engine_names`] spends: one group per root a person word is read
 /// through, and one per `Expansions` bit test.
 const ENGINE_NAME_BUILDS: usize = 8;
 
-/// The `i16` person word lowering names for index `n`, and whether a script may store into it.
+/// The person word lowering names for index `n` that keeps every `i16` use of its cell (an
+/// `i16`, a lenient enum such as `posture`, or a flags word such as `route_side`), and whether
+/// a script may store into it.
 fn person_word(n: i64) -> Option<(&'static str, bool)> {
     SIM_PERSON_WORDS
         .iter()
-        .find(|(_, w)| i64::from(w.index) == n && matches!(w.ty, EngineWordTy::I16))
+        .find(|(_, w)| i64::from(w.index) == n && keeps_i16_uses(w.ty))
         .map(|&(name, w)| (name, w.writable))
 }
 
@@ -27,7 +34,7 @@ fn expansion_bit(n: i64) -> Option<&'static str> {
 }
 
 /// Each `h.person[N]` (a root `h` with no `.` before it, outside `raw { }`) whose word
-/// lowering names as an `i16`, as `h.<name>`, grouped by `h`; and each
+/// lowering names and types for every `i16` use ([`person_word`]), as `h.<name>`, grouped by `h`; and each
 /// `<..>.expansions.has_bit(N)` whose bit `std::flags::Expansions` names, as
 /// `.contains(Expansions::<Name>)` (`has_bit(Expansions::<Name>)` inside `expr(..)`), each its
 /// own group. A store needs a writable word.

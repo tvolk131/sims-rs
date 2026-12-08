@@ -1003,7 +1003,7 @@ fn neighbor_place_root(e: &V2Expr) -> Option<&str> {
 /// The world words typed as lenient engine enums, by global index: `world.time_of_day`
 /// (sims-vm `tick.rs` `time_of_day`) and `world.interface_mode` (sims-vm `buy.rs`
 /// `panel_mode`). Like the enum object and person words, they keep every raw `i16` use.
-pub(super) const GLOBAL_ENUM_WORDS: &[(i16, &str)] = &[
+pub const GLOBAL_ENUM_WORDS: &[(i16, &str)] = &[
     (4, "enum::std::engine::TimeOfDay"),
     (19, "enum::std::engine::InterfaceMode"),
 ];

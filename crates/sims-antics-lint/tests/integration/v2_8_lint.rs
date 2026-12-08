@@ -250,10 +250,10 @@ fn a_template_the_object_does_not_build_from_shadows_nothing() {
 }
 
 /// A pack directory holding `files` (relative path, source), removed when dropped.
-struct TempPack(std::path::PathBuf);
+pub(crate) struct TempPack(std::path::PathBuf);
 
 impl TempPack {
-    fn new(label: &str, files: &[(&str, &str)]) -> Self {
+    pub(crate) fn new(label: &str, files: &[(&str, &str)]) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "sims-antics-v2-8-lint-{label}-{}",
             std::process::id()
@@ -269,7 +269,7 @@ impl TempPack {
         Self(dir)
     }
 
-    fn lint(&self) -> Vec<LintDiagnostic> {
+    pub(crate) fn lint(&self) -> Vec<LintDiagnostic> {
         sims_antics_lint::lint_v2_paths(std::slice::from_ref(&self.0))
             .expect("lint")
             .0
@@ -480,7 +480,8 @@ fn generic_call_leaves_unnamed_values_shadowed_types_and_user_trees() {
 
 #[test]
 fn interface_mode_comparisons_name_the_mode() {
-    // A prelude type: the fix needs no `use`.
+    // A prelude type: the fix needs no `use`. The world word is an `InterfaceMode` since
+    // Wave 6C-Types-1, so the variant needs no `as i16` (Wave 6C-Types-2).
     stands_in(
         &tree_in(
             "world: &World",
@@ -489,7 +490,7 @@ fn interface_mode_comparisons_name_the_mode() {
         CONSTANT,
         "== 2 {",
         "2",
-        "InterfaceMode::Buy as i16",
+        "InterfaceMode::Buy",
         None,
     );
     // `global[19]`, on the right, with `!=`: the cell is named as well.
@@ -502,7 +503,7 @@ fn interface_mode_comparisons_name_the_mode() {
         CONSTANT,
         "0 != global",
         "0",
-        "InterfaceMode::Live as i16",
+        "InterfaceMode::Live",
         None,
     );
     stands(&source, FIELD, "global[19]", "world.interface_mode", None);
