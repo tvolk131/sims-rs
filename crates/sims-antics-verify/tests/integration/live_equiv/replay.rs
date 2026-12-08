@@ -90,10 +90,12 @@ fn faults_keep_their_state() {
         assert_inconclusive(&combined);
     }
 
-    // A square root of -1 into an unwritten local or into a temp: both fault at node 0
-    // with the same state before it, but the VM clears the local's unknown marker
-    // before it faults (`expression.rs:69`), so the instructions must match too.
-    let sqrt_into = |scope: u8| tree(4096, 0, 1, vec![expr((scope, 0), 20, (LIT, -1), T, ERR)]);
+    // A square root of an out-of-range temp into a local or into a temp: both fault at
+    // node 0 from the same state, reading the right operand (`expression.rs:46`). The
+    // checker keeps faults at different instructions apart, which is conservative. (It
+    // used to model a square root of -1 as a fault after the VM clears the local's
+    // unknown marker, `expression.rs:69`; `sims-vm` stores 0 there and does not fault.)
+    let sqrt_into = |scope: u8| tree(4096, 0, 1, vec![expr((scope, 0), 20, (TEMP, 9), T, ERR)]);
     match live(&sqrt_into(LOCAL), &sqrt_into(TEMP)) {
         EquivResult::Inconclusive { reason } => {
             assert!(

@@ -131,9 +131,23 @@ impl<'a> Explorer<'a> {
             9 => state.params[idx as usize],
             _ => state.locals[idx as usize],
         };
-        let by_value = self.value_read_locals(ins.opcode, ops);
+        // Generic operands read by value replace both their frame reads and, below,
+        // the local numbers `value_read_locals` would show by value.
+        let value_ops = self.value_operands(&state, ins.opcode, ops, interner);
+        let by_value = if value_ops.is_some() {
+            BTreeSet::new()
+        } else {
+            self.value_read_locals(ins.opcode, ops)
+        };
+        if let Some(value_ops) = &value_ops {
+            frame.extend(value_ops.iter().map(|v| FrameVal::Value(v.val)));
+        }
         for frame_use in primitive_frame_uses(ins.opcode, ops) {
             match frame_use {
+                FrameUse::Read(scope, idx, _)
+                    if value_ops
+                        .as_ref()
+                        .is_some_and(|vs| vs.iter().any(|v| (v.scope, v.idx) == (scope, idx))) => {}
                 FrameUse::Read(scope, idx, _) | FrameUse::Dst(scope @ 22, idx, _) => {
                     let scope = if scope == 22 { 9 } else { scope };
                     if matches!(scope, 9 | 25) {
@@ -200,6 +214,9 @@ impl<'a> Explorer<'a> {
         let (prim_temp_mask, prim_temp_havoc) = if self.opts.behavioral {
             if ins.opcode < 256 {
                 match builtin_temp_reads_no_write(ins.opcode, ops) {
+                    // The values the event records are all such a primitive reads of
+                    // the temps (`value_operands`).
+                    Some(_) if value_ops.is_some() => (0, 0u8),
                     Some(read_mask) => (read_mask, 0u8),
                     None => (0xFF, 0xFF),
                 }
@@ -231,6 +248,14 @@ impl<'a> Explorer<'a> {
                     let mut operands = event_operands(ins.opcode, *ops);
                     if dead_args.is_some() {
                         operands = [0; 8];
+                    }
+                    // Reached through `FrameVal::Value` instead (`value_operands`).
+                    if let Some(value_ops) = &value_ops {
+                        for v in value_ops {
+                            for &at in v.bytes {
+                                operands[at] = 0;
+                            }
+                        }
                     }
                     // Reached through `Read(25, BY_VALUE, ..)` instead (`value_read_locals`).
                     if !by_value.is_empty() {
@@ -365,39 +390,83 @@ fn event_operands(opcode: u16, ops: [u8; 8]) -> [u8; 8] {
 }
 
 /// `lhs op rhs` for an assignment operator, folded when both are literals
-/// (`expression.rs:181`).
+/// (`expression.rs:181`), and otherwise in a canonical form. Every rewrite holds for all
+/// 16-bit values in `sims-vm`'s arithmetic, where each operator computes in 32 bits on
+/// sign-extended words and the store keeps the low 16 bits (`expression.rs:181`), so `+`,
+/// `-` and `*` wrap modulo 2^16 and the bit operators act on the 16 bits alone:
+///
+/// - identities: `x + 0`, `x - 0`, `x * 1`, `x / 1`, `x | 0`, `x ^ 0`, `x & -1`, `x & x`
+///   and `x | x` are `x`; Set Flag and Clear Flag of flag 0 change only bit 31, which
+///   the store drops, so they are `x` too;
+/// - annihilators: `x * 0`, `x & 0`, `x - x`, `x ^ x`, `x % 1` and `x % -1` are 0, and
+///   `x | -1` is -1;
+/// - constants gather: `x - c` is `x + (-c)` (wrapping; `-(-32768)` is `-32768`, and
+///   `x + 32768` is `x - 32768` modulo 2^16), and `(x + c1) + c2`, `(x * c1) * c2`,
+///   `(x & c1) & c2`, `(x | c1) | c2` and `(x ^ c1) ^ c2` fold their constants;
+/// - Set Flag and Clear Flag of the same flag `s` (`1..=16`) twice in a row keep only the
+///   last one;
+/// - `+`, `*`, `&`, `|` and `^` commute, so their operands are kept in order;
+/// - a square root reads only its right operand, and stores 0 for a negative one.
+///
+/// The integration tests check each of these in `sims-vm` for every 16-bit `x`
+/// (`tests/integration/algebra_reads.rs`).
 pub(super) fn mk_op(op: u8, lhs: Val, rhs: Val, interner: &mut Interner) -> Val {
     if op == 5 {
         return rhs;
     }
-    if let (Val::Const(l), Val::Const(r)) = (lhs, rhs) {
-        let (l32, r32) = (i32::from(l), i32::from(r));
-        let folded = match op {
-            3 => Some(l32 + r32),
-            4 => Some(l32 - r32),
-            6 => Some(l32.wrapping_mul(r32)),
-            7 if r32 != 0 => Some(l32 / r32),
-            9 if (0..=16).contains(&r32) => Some(l32 | flag_bit(r32)),
-            10 if (0..=16).contains(&r32) => Some(l32 & !flag_bit(r32)),
-            12 if r32 != 0 => Some(i32::from(l.wrapping_abs()) % i32::from(r.wrapping_abs())),
-            13 => Some(l32 & r32),
-            18 => Some(l32 | r32),
-            19 => Some(l32 ^ r32),
-            20 if r32 >= 0 => Some((r32 as u32).isqrt() as i32),
-            _ => None,
-        };
-        if let Some(v) = folded {
-            return Val::Const(v as i16);
-        }
+    // A square root's value depends on its right operand alone (`expression.rs:240`).
+    let lhs = if op == 20 { Val::Const(0) } else { lhs };
+    if let (Val::Const(l), Val::Const(r)) = (lhs, rhs)
+        && let Some(v) = fold(op, l, r)
+    {
+        return Val::Const(v);
     }
-    // Identities that hold for every 16-bit value.
+    // Identities and annihilators that hold for every 16-bit value.
     match (op, lhs, rhs) {
-        (3 | 4 | 18 | 19, x, Val::Const(0)) => return x,
-        (3 | 18 | 19, Val::Const(0), x) => return x,
-        (6, x, Val::Const(1)) | (6, Val::Const(1), x) => return x,
+        (3 | 4 | 18 | 19, x, Val::Const(0))
+        | (3 | 18 | 19, Val::Const(0), x)
+        | (6 | 7, x, Val::Const(1))
+        | (6, Val::Const(1), x)
+        | (13, x, Val::Const(-1))
+        | (13, Val::Const(-1), x)
+        | (9 | 10, x, Val::Const(0)) => return x,
+        (6 | 13, _, Val::Const(0)) | (6 | 13, Val::Const(0), _) | (12, _, Val::Const(1 | -1)) => {
+            return Val::Const(0);
+        }
+        (18, _, Val::Const(-1)) | (18, Val::Const(-1), _) => return Val::Const(-1),
         (13 | 18, x, y) if x == y => return x,
         (4 | 19, x, y) if x == y => return Val::Const(0),
+        // `x - c` is `x + (-c)`.
+        (4, x, Val::Const(c)) => return mk_op(3, x, Val::Const(c.wrapping_neg()), interner),
         _ => {}
+    }
+    // Constants gather: `(x op c1) op c2` is `x op (c1 op c2)` for the associative ones.
+    if matches!(op, 3 | 6 | 13 | 18 | 19) {
+        let split = |v: Val, interner: &Interner| match v {
+            Val::Sym(s) => match *interner.key(s) {
+                SymKey::Op(o, Val::Const(c), x) if o == op => Some((c, x)),
+                _ => None,
+            },
+            Val::Const(_) => None,
+        };
+        let gathered = match (lhs, rhs) {
+            (Val::Const(c2), other) | (other, Val::Const(c2)) => {
+                split(other, interner).map(|(c1, x)| (fold(op, c1, c2), x))
+            }
+            _ => None,
+        };
+        if let Some((Some(c), x)) = gathered {
+            return mk_op(op, x, Val::Const(c), interner);
+        }
+    }
+    // Set Flag and Clear Flag of one flag overwrite each other.
+    if matches!(op, 9 | 10)
+        && let (Val::Sym(s), Val::Const(f)) = (lhs, rhs)
+        && (1..=16).contains(&f)
+        && let SymKey::Op(9 | 10, x, Val::Const(g)) = *interner.key(s)
+        && g == f
+    {
+        return mk_op(op, x, rhs, interner);
     }
     let (a, b) = if matches!(op, 3 | 6 | 13 | 18 | 19) && rhs < lhs {
         (rhs, lhs)

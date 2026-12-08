@@ -455,6 +455,15 @@ fn event_difference(
                     )),
                 }
             }
+            (FrameVal::Value(x), FrameVal::Value(y)) => match can_differ(*x, *y, cond, interner) {
+                Some(true) => Difference::Definite(format!(
+                    "{at} {}: operand value A={} vs B={}",
+                    describe_kind(&a.kind, interner),
+                    interner.describe(*x),
+                    interner.describe(*y)
+                )),
+                _ => Difference::Possible(format!("{at}: operand values may differ")),
+            },
             (
                 FrameVal::AllLocals(..) | FrameVal::TextLocals(..),
                 FrameVal::AllLocals(..) | FrameVal::TextLocals(..),

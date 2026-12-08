@@ -93,7 +93,9 @@ mod values;
 use bisim::{Cuts, bisimulate};
 pub use check::check_bhav_live_equivalent;
 use check::{concrete, satisfies, witnesses};
-use conditions::{Atom, Feasibility, decide, eq_atom, feasibility, flag_bit, range_of};
+use conditions::{
+    Atom, Facts, Feasibility, decide, eq_atom, feasibility, flag_bit, fold, range_of,
+};
 pub(crate) use context::overwrites_last_result_first;
 pub use context::{GUARANTEED_ATTRIBUTES, LiveContext};
 use describe::{
@@ -113,10 +115,6 @@ use values::{
     scratch_effect,
 };
 pub(crate) use values::{arity_temp_mask, builtin_temp_reads_no_write, scope_reads_temps};
-
-/// Exit code for a square root of a negative number, which needs the original's x87
-/// exception policy (`expression.rs:206`); outside the native error-code range.
-const NEGATIVE_SQRT: u16 = 0xFFFF;
 
 /// Native error for a branch target or instruction index past node 250
 /// (`interpreter.rs:766`, `interpreter.rs:1695`).
@@ -141,6 +139,40 @@ const MAX_REPLAYS: usize = 32;
 /// `placement.rs:2864`); only test fixtures make fewer. Reading a `Cell::Data` is a
 /// plain array read (`memory.rs:742`).
 pub(super) const MY_DATA_WORDS: i16 = 72;
+
+/// Under the behavioral relation, reading a global `0..PURE_GLOBALS` other than
+/// [`COOP_GLOBAL`] cannot fail and changes nothing, so it is not an event: its value is
+/// [`SymKey::Global`], keyed by the last event, as [`MY_DATA_WORDS`] are.
+///
+/// - `sims-vm` resolves scope 6 index `i` to `Cell::Global(i)` after checking `i < 64`
+///   and `i < world.globals.len()` (`memory.rs:463`). Resolving a global has no side
+///   effect: only the lockout data word wakes an object (`memory.rs:137`), and only
+///   person words with write intent queue anything (`memory.rs:146`).
+/// - Reading `Cell::Global(i)` is a plain array read (`memory.rs:769`), except Global 3
+///   in co-op mode, which resolves through the stack object and the session
+///   (`memory.rs:758`, [`COOP_GLOBAL`]).
+/// - Every world has at least 32 globals, as every object has [`MY_DATA_WORDS`] data
+///   words: `World::empty` makes 64 (`sims-sim/src/world/construction.rs:60`), a save
+///   holds 32 (before SIMI version 0x41) or 64 (`sims-formats/src/lot.rs:728`), and
+///   applying the load context refuses any other count and pads to 64
+///   (`sims-sim/src/load.rs:575`). Globals 32 to 63 are missing from a world that
+///   holds a pre-0x41 save's 32 before its context is applied, so reading them stays
+///   an event. Only test code builds a world with fewer than 32
+///   (`sims-vm/src/selection.rs:793`, under `#[cfg(test)]`); `run_tree` does not check.
+/// - Only events change a global: an `Expression` that writes scope 6 is an opaque write
+///   event (`sims-vm` refuses one except for globals 3, 34 and 36, `memory.rs:722`), and
+///   primitives and calls are events. The engine changes globals only between ticks,
+///   after a yield, which is an event. A value is keyed by the last event of
+///   any kind (`state.prefix`, not the epoch), so even an event that does not end the
+///   epoch (a read, or a behavioral Random, Get Distance To or Relationship) starts a
+///   new value.
+///
+/// Global 34 is refused anywhere (scratch-pointer redirection, `expression.rs:31`).
+pub(super) const PURE_GLOBALS: i16 = 32;
+
+/// Global 3, which in co-op mode resolves through the stack object (`memory.rs:758`):
+/// reading it stays an event.
+pub(super) const COOP_GLOBAL: i16 = 3;
 
 /// The data word whose resolution wakes the object (`memory.rs:22`, `LOCKOUT`, and
 /// `memory.rs:137`): reading it stays an event.
@@ -287,6 +319,7 @@ impl Interner {
                 SymKey::FrameMaybe(p, s, i, _) => format!("frame({s},{i})@event{p}"),
                 SymKey::Drawn(p) => format!("random@event{p}"),
                 SymKey::MyData(p, i) => format!("my.data[{i}]@event{p}"),
+                SymKey::Global(p, i) => format!("global[{i}]@event{p}"),
                 SymKey::CutClass(p, k) => format!("class{k}@cut{p}"),
                 SymKey::Op(..) if depth >= 3 => format!("t{id}"),
                 SymKey::Op(op, a, b) => format!(
