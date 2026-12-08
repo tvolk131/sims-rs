@@ -31,6 +31,11 @@ impl IncrementalV2Base {
         if crate::v2::thread_modes() != self.modes {
             return IncrementalOutcome::Fallback;
         }
+        // A `#[test] fn` (v3.2 Wave 6E-1) is checked across the whole file (one test
+        // namespace), which a slice-by-slice trial does not see: the full build decides.
+        if may_hold_test_attr(trial_text) {
+            return IncrementalOutcome::Fallback;
+        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };
@@ -1048,5 +1053,26 @@ fn has_interaction_attr(slice: &str) -> bool {
     toks.windows(2).any(|w| {
         w[0].kind == TokenKind::HashBracket
             && matches!(&w[1].kind, TokenKind::Ident(n) if n == "interaction")
+    })
+}
+
+/// Whether `text` may hold a `#[test]` or `#[should_panic]` attribute: `#`, `[` and the word,
+/// with any whitespace between. A comment or string that holds one also counts (the full
+/// build then decides, which is always sound).
+fn may_hold_test_attr(text: &str) -> bool {
+    text.match_indices('#').any(|(at, _)| {
+        let rest = text[at + 1..].trim_start();
+        let Some(rest) = rest.strip_prefix('[') else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        ["test", "should_panic"].iter().any(|word| {
+            rest.strip_prefix(word).is_some_and(|after| {
+                !after
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        })
     })
 }

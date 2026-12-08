@@ -2625,6 +2625,7 @@ pub(super) fn lower_object_with(
             shared_sound_names,
             self_attr_indices: env.self_attr_indices.into_inner(),
             private_trees,
+            claimed_tree_ids: used_tree_ids,
             context_needs,
             quiet_negations: negations
                 .iter()

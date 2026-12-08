@@ -124,6 +124,12 @@ pub struct ExpandedV2Object {
     /// compilation: a pack build checks by-name runs across its objects against them
     /// ([`crate::v2::visibility`]).
     pub(crate) private_trees: BTreeSet<u16>,
+    /// Every private tree ID the object claimed while it was lowered: the pinned ones
+    /// (`#[bhav(id = ..)]`, `id = ..`, `guard_id = ..`, an interaction's or functional's
+    /// shared pin, even one no emitted tree ends up using) and the ones it gave out. Never
+    /// read by lowering or compilation: a test build
+    /// ([`crate::v2::compile_v2_source_with_tests`]) places its tests above them.
+    pub(crate) claimed_tree_ids: BTreeSet<u16>,
     /// The whole-condition `!(a op b)` tests of `if` / `while` whose flipped compare's
     /// opposite result no node reads, in every copy lowered: both successors overwrite the
     /// last result first (`TreeLowerer::stmts_ignore_last_result`), as `(line, column of

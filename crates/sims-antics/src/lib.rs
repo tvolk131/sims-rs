@@ -55,6 +55,7 @@ pub use structure_lift::{
     lift_bhav_structured_with_options, structured_lift_header_check,
 };
 pub use v2::{
-    ExpandedV2Object, PackResolverConfig, compile_v2_object_file, compile_v2_pack_dir,
-    compile_v2_source, expand_v2_to_air,
+    CompiledTest, CompiledTestObject, ExpandedV2Object, PackResolverConfig, TestExit,
+    compile_v2_object_file, compile_v2_object_file_with_tests, compile_v2_pack_dir,
+    compile_v2_source, compile_v2_source_with_tests, expand_v2_to_air,
 };

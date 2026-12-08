@@ -14,9 +14,9 @@ use crate::v2::ast::{
     MatchExprArm, MatchPattern, MetaField, MetaFieldKind, MutexInner, ObjectDecl, ObjectMember,
     OnLocked, ParamAssignDecl, ParamDecl, ParamType, ParamValue, RangeEnd, ReturnAbi, SelfReceiver,
     SimAccess, SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl,
-    TableAction, TableEntryDecl, TableGuard, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl,
-    UseDecl, UseItem, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp,
-    VariantDecl,
+    TableAction, TableEntryDecl, TableGuard, TemplateDecl, TestDecl, TileDecl, TreeFrame,
+    TreeMemberDecl, UseDecl, UseItem, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2Type,
+    V2UnaryOp, VariantDecl,
 };
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
@@ -190,6 +190,8 @@ fn slice_parser(tokens: Vec<Token>) -> Parser {
         dead_nodes: None,
         method_attrs: Vec::new(),
         v3: v3::V3Items::default(),
+        tests: Vec::new(),
+        impl_owner: None,
     }
 }
 
@@ -296,6 +298,8 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         dead_nodes: None,
         method_attrs: Vec::new(),
         v3: v3::V3Items::default(),
+        tests: Vec::new(),
+        impl_owner: None,
     }
 }
 
@@ -343,6 +347,11 @@ struct Parser {
     method_attrs: Vec<v3::MethodAttr>,
     /// The v3.0 objects and traits being assembled (`struct`, `impl .. for`, `trait`).
     v3: v3::V3Items,
+    /// The `#[test] fn`s parsed so far ([`V2File::tests`]).
+    tests: Vec<TestDecl>,
+    /// The struct of the inherent `impl Name` block whose members are being parsed (the
+    /// owner of a `#[test] fn` in it).
+    impl_owner: Option<String>,
 }
 
 impl Parser {

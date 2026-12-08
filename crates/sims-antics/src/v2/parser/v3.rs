@@ -149,6 +149,9 @@ pub(super) struct V3Items {
     impls: Vec<ImplBlock>,
 }
 
+/// Where a `#[test] fn` may not go.
+const TEST_PLACE: &str = "a '#[test] fn' goes in its object's inherent 'impl Name' block or at the top level of the object's file (not in a trait, a trait impl or 'impl Object for')";
+
 /// The lifecycle hook names (`impl Object for` and trait bodies).
 fn is_hook_name(name: &str) -> bool {
     matches!(name, "init" | "run" | "load" | "reset" | "cleanup")
@@ -526,6 +529,8 @@ impl Parser {
                     }
                     self.parse_object_const(kspan, &key, key_span, name, &mut block.members)?;
                     self.expect(&TokenKind::Semicolon, "';'")?;
+                } else if let Some(tspan) = attrs.test {
+                    return Err(Error::at(tspan, TEST_PLACE));
                 } else if self.is_ident("fn") || self.is_ident("pub") {
                     // The hook parser refuses `pub`: the trait's methods are not.
                     hooks.push(self.parse_lifecycle_hook(&attrs, &mut seen_kinds)?);
@@ -549,7 +554,11 @@ impl Parser {
             } else {
                 BlockKind::Impl
             };
-            block.members = self.parse_v3_members(kind)?;
+            let owner = matches!(block.kind, ImplKind::Inherent).then(|| block.target.clone());
+            let outer = std::mem::replace(&mut self.impl_owner, owner);
+            let members = self.parse_v3_members(kind);
+            self.impl_owner = outer;
+            block.members = members?;
         }
         self.v3.impls.push(block);
         Ok(())
@@ -792,6 +801,20 @@ impl Parser {
                 let mut name = None;
                 self.parse_object_const(kspan, &key, key_span, &mut name, &mut out)?;
                 self.expect(&TokenKind::Semicolon, "';'")?;
+                continue;
+            }
+            if at_fn && attrs.test.is_some() {
+                if block != BlockKind::Impl {
+                    return Err(Error::at(
+                        attrs.test.unwrap_or_else(|| self.span()),
+                        TEST_PLACE,
+                    ));
+                }
+                let span = self.span();
+                let is_pub = self.eat_ident("pub");
+                let owner = self.impl_owner.clone();
+                let test = self.parse_test_fn(span, is_pub, &attrs, owner)?;
+                self.tests.push(test);
                 continue;
             }
             if !at_fn {

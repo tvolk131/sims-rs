@@ -222,8 +222,14 @@ pub(super) fn same_bytes<'a>(
         Some(config) => Some(config.ok()?),
         None => None,
     };
+    // A file with `#[test] fn`s (v3.2 Wave 6E-1): the production build leaves them out, so a
+    // rewrite of a test body would always build the same bytes. Its test build must too.
+    let tests = TestState::of(input, pack.as_ref(), &input.source)?;
     Some(move |source: &str| {
         if !sims_antics::v2::take_trial_build() {
+            return false;
+        }
+        if !tests.admits(input, pack.as_ref(), source, true) {
             return false;
         }
         if pack.is_none()
@@ -265,6 +271,141 @@ pub(super) fn same_bytes<'a>(
                         .is_ok_and(|c| c.iff_bytes == o.iff_bytes)
                 })
     })
+}
+
+/// What a rewrite must keep of a file's `#[test] fn`s (v3.2 Wave 6E-1), which its production
+/// build leaves out.
+pub(super) struct TestState {
+    /// Each test's owner, name, `#[should_panic]`, `-> bool` and `sim`, in source order: a
+    /// rewrite keeps every test and how the runner reads it.
+    signature: Vec<(Option<String>, String, bool, bool, bool)>,
+    build: TestBuild,
+}
+
+enum TestBuild {
+    /// The file has no test.
+    None,
+    /// The test build's bytes.
+    Built(Vec<u8>),
+    /// The test build fails, so a rewrite cannot be checked against it: it must leave every
+    /// test's tokens as they are (spans aside).
+    Fails(Vec<Vec<TokenKind>>),
+}
+
+impl TestState {
+    /// The tests of `source`, built as `input` is; `None` when `source` does not parse.
+    pub(super) fn of(
+        input: &LintInput,
+        pack: Option<&(String, sims_antics::v2::PackResolverConfig)>,
+        source: &str,
+    ) -> Option<Self> {
+        let file = parse_v2_file(source).ok()?;
+        let signature = test_signature(&file);
+        let build = if file.tests.is_empty() {
+            TestBuild::None
+        } else {
+            match test_build(input, pack, source) {
+                Some(bytes) => TestBuild::Built(bytes),
+                None => TestBuild::Fails(test_tokens(&file, source)?),
+            }
+        };
+        Some(Self { signature, build })
+    }
+
+    /// Whether the rewritten `source` keeps the tests: the same tests, a test build that still
+    /// builds (to the same bytes when `same_bytes`), or, where the test build failed, the
+    /// tests' tokens untouched.
+    pub(super) fn admits(
+        &self,
+        input: &LintInput,
+        pack: Option<&(String, sims_antics::v2::PackResolverConfig)>,
+        source: &str,
+        same_bytes: bool,
+    ) -> bool {
+        if matches!(self.build, TestBuild::None) && !may_hold_test(source) {
+            return true;
+        }
+        let Ok(file) = parse_v2_file(source) else {
+            return false;
+        };
+        if test_signature(&file) != self.signature {
+            return false;
+        }
+        match &self.build {
+            TestBuild::None => true,
+            TestBuild::Built(expected) => test_build(input, pack, source)
+                .is_some_and(|bytes| !same_bytes || &bytes == expected),
+            TestBuild::Fails(tokens) => test_tokens(&file, source).as_ref() == Some(tokens),
+        }
+    }
+}
+
+/// Whether `source` may declare a test: it spells `test` (a cheap screen before parsing).
+fn may_hold_test(source: &str) -> bool {
+    source.contains("test")
+}
+
+fn test_signature(file: &V2File) -> Vec<(Option<String>, String, bool, bool, bool)> {
+    file.tests
+        .iter()
+        .map(|t| {
+            (
+                t.owner.clone(),
+                t.name().to_owned(),
+                t.should_panic,
+                t.returns_bool(),
+                t.needs_sim(),
+            )
+        })
+        .collect()
+}
+
+/// Each test's tokens, from its first attribute's `#` to its body's `}`, without spans.
+fn test_tokens(file: &V2File, source: &str) -> Option<Vec<Vec<TokenKind>>> {
+    let toks = tokenize(source).ok()?;
+    file.tests
+        .iter()
+        .map(|t| {
+            let at = |span: Span| toks.iter().position(|k| k.span == span);
+            // Back from the `#[test]` attribute over every attribute before it.
+            let mut start = at(t.span)?;
+            while start > 0
+                && toks[start - 1].kind != TokenKind::RBrace
+                && toks[start - 1].kind != TokenKind::Semicolon
+                && toks[start - 1].kind != TokenKind::LBrace
+            {
+                start -= 1;
+            }
+            let fn_at = at(t.tree.span)?;
+            let open = fn_at
+                + toks[fn_at..]
+                    .iter()
+                    .position(|k| k.kind == TokenKind::LBrace)?;
+            let close =
+                super::syntax::group_close(&toks, open, &TokenKind::LBrace, &TokenKind::RBrace)?;
+            Some(toks[start..=close].iter().map(|k| k.kind.clone()).collect())
+        })
+        .collect()
+}
+
+/// The bytes of `source`'s test build ([`sims_antics::v2::compile_v2_source_with_tests`]),
+/// built as `input` is, or `None` when it fails.
+fn test_build(
+    input: &LintInput,
+    pack: Option<&(String, sims_antics::v2::PackResolverConfig)>,
+    source: &str,
+) -> Option<Vec<u8>> {
+    let built = match pack {
+        Some((label, config)) => {
+            sims_antics::v2::compile_v2_source_with_tests(label, source, config)
+        }
+        None => sims_antics::v2::compile_v2_source_with_tests(
+            &input.name,
+            source,
+            &sims_antics::v2::PackResolverConfig::default(),
+        ),
+    };
+    built.ok().map(|t| t.object.iff_bytes)
 }
 
 /// For a pack file, the label it is built under (its file name) and its pack's resolver

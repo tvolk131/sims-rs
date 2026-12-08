@@ -248,6 +248,233 @@ pub(crate) fn compile_v2_object_file_with_private(
     Ok((compile_expanded_v2_object(expanded)?, private))
 }
 
+/// One `#[test] fn` of a test build ([`compile_v2_source_with_tests`], v3.2 Wave 6E-1): the
+/// private tree that runs it and how to read its result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledTest {
+    /// The function's name, which is also its tree's label.
+    pub name: String,
+    /// Its tree's ID: private, above every tree of the production build.
+    pub bhav_id: u16,
+    /// `#[should_panic]`: it passes only through the error exit.
+    pub should_panic: bool,
+    /// Written `-> bool`.
+    pub returns_bool: bool,
+    /// It takes `sim`: run it as a Sim with the object as its stack object (`self`), as a
+    /// `#[bhav] fn name(&mut self, sim: &mut Sim)` runs. Otherwise run it as the object.
+    pub needs_sim: bool,
+}
+
+/// How a test's tree ended, as the VM reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestExit {
+    /// The true exit (`return true;`, or the end of a `()` test).
+    True,
+    /// The false exit (`return false;`).
+    False,
+    /// The error exit (253): `assert!`, `assert_eq!`, `assert_ne!`, `panic!()` or `?` failed.
+    Error,
+}
+
+impl CompiledTest {
+    /// Whether a run that ended at `exit` passes: the true exit, or with `#[should_panic]` the
+    /// error exit. Every other ending fails (a `-> bool` test returning `false`, a
+    /// `#[should_panic]` test returning at all). A run the VM stops some other way (a fault,
+    /// a run past its tick budget) has no [`TestExit`] and fails.
+    #[must_use]
+    pub fn passes(&self, exit: TestExit) -> bool {
+        exit == if self.should_panic {
+            TestExit::Error
+        } else {
+            TestExit::True
+        }
+    }
+}
+
+/// A test build of one object ([`compile_v2_source_with_tests`]): the production object with
+/// one more private tree per `#[test] fn`.
+#[derive(Debug, Clone)]
+pub struct CompiledTestObject {
+    /// The object: every chunk of the production build, unchanged, plus the test trees (and
+    /// any tree only they call).
+    pub object: CompiledObject,
+    /// The tests, in source order.
+    pub tests: Vec<CompiledTest>,
+}
+
+/// Compiles one `.antics` v2 object file with its `#[test] fn`s (v3.2 Wave 6E-1), as
+/// [`compile_v2_source_with_tests`] does.
+pub fn compile_v2_object_file_with_tests(
+    file_path: &Path,
+    pack_dir: Option<&Path>,
+) -> Result<CompiledTestObject> {
+    let (source, config) = loader::read_v2_checked_file(file_path, pack_dir)?;
+    let label = file_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("<input.antics>");
+    compile_v2_source_with_tests(label, &source, &config)
+}
+
+/// Compiles one in-memory `.antics` v2 object with its `#[test] fn`s (v3.2 Wave 6E-1).
+///
+/// The production build ([`compile_v2_source`]) leaves every `#[test] fn` out. This builds it
+/// first, then builds the object again with each test as a private tree, pinned in source
+/// order to the IDs right above the production build's highest private tree, so no tree of
+/// the object moves. Every chunk of the production build must come out of the test build
+/// unchanged (only trees are added), or the build fails: the tests run the code the
+/// production build ships.
+///
+/// A test build also checks the tests' bodies, which a production build only parses (as
+/// `cargo build` leaves `#[cfg(test)]` code unchecked).
+pub fn compile_v2_source_with_tests(
+    source_name: &str,
+    source: &str,
+    config: &PackResolverConfig,
+) -> Result<CompiledTestObject> {
+    let (production, test_build) = expand_test_build(source_name, source, config)?;
+    let Some((expanded, tests)) = test_build else {
+        return Ok(CompiledTestObject {
+            object: production,
+            tests: Vec::new(),
+        });
+    };
+    let object = compile_expanded_v2_object(expanded)?;
+    check_test_build(&production.iff_bytes, &object.iff_bytes, source_name)?;
+    let tests = tests
+        .iter()
+        .map(|t| CompiledTest {
+            name: t.name().to_owned(),
+            bhav_id: t.tree.pinned_id.expect("attach_tests pins every test"),
+            should_panic: t.should_panic,
+            returns_bool: t.returns_bool(),
+            needs_sim: t.needs_sim(),
+        })
+        .collect();
+    Ok(CompiledTestObject { object, tests })
+}
+
+/// The test build of one in-memory `.antics` v2 object, lowered but not compiled (as
+/// [`compile_v2_source_with_tests`] lowers it), or `None` when it has no `#[test] fn`. For
+/// tools that read what lowering found (`lint` reads the attribute slots test bodies use).
+pub fn expand_v2_source_with_tests(
+    source_name: &str,
+    source: &str,
+    config: &PackResolverConfig,
+) -> Result<Option<ExpandedV2Object>> {
+    Ok(expand_test_build(source_name, source, config)?
+        .1
+        .map(|(expanded, _)| expanded))
+}
+
+/// A test build lowered with its tests in it, and the tests.
+type ExpandedTests = (ExpandedV2Object, Vec<ast::TestDecl>);
+
+/// The production build of `source`, and its test build lowered with the tests in it (`None`
+/// without tests).
+fn expand_test_build(
+    source_name: &str,
+    source: &str,
+    config: &PackResolverConfig,
+) -> Result<(CompiledObject, Option<ExpandedTests>)> {
+    let one = |mut expanded: Vec<ExpandedV2Object>| -> Result<ExpandedV2Object> {
+        if expanded.len() != 1 {
+            return Err(Error::new(format!(
+                "'{source_name}' declares {} objects; a test build expects exactly 1",
+                expanded.len()
+            )));
+        }
+        Ok(expanded.remove(0))
+    };
+    let expanded = one(expand_v2_source_to_objects(source_name, source, config)?)?;
+    let claimed = expanded.claimed_tree_ids.clone();
+    // The production build, as `compile_v2_source` makes it.
+    let production = compile_expanded_v2_object(expanded)?;
+    let first = first_test_id(&production, &claimed, source_name)?;
+    let (resolved, tests) =
+        loader::resolve_v2_source_with_tests(source_name, source, config, first)?;
+    if tests.is_empty() {
+        return Ok((production, None));
+    }
+    let expanded = one(lower_resolved_module(&resolved)?)?;
+    Ok((production, Some((expanded, tests))))
+}
+
+/// The first ID a test build gives a test: one above every private tree ID the production
+/// object claims, emits or calls. A claimed ID no tree was emitted at (an interaction's
+/// `guard_id` with no guard) is still the object's. And a tree that calls a private ID
+/// (`raw { call 4401; }`) must find nothing there in the test build either, or a test would
+/// answer a call that faults in the production build.
+fn first_test_id(
+    production: &CompiledObject,
+    claimed: &BTreeSet<u16>,
+    source_name: &str,
+) -> Result<u16> {
+    use sims_formats::behavior::Behavior;
+    use sims_formats::iff::Iff;
+    let iff = Iff::parse(production.iff_bytes.clone())
+        .map_err(|e| Error::new(format!("{source_name}: re-reading a compiled IFF: {e}")))?;
+    let mut taken: BTreeSet<u16> = claimed.clone();
+    taken.extend(production.behaviors.keys().copied());
+    for chunk in iff.chunks.iter().filter(|c| &c.tag == b"BHAV") {
+        let tree = Behavior::parse(iff.data(chunk)).map_err(|e| {
+            Error::new(format!(
+                "{source_name}: re-reading compiled BHAV #{}: {e}",
+                chunk.id
+            ))
+        })?;
+        taken.extend(tree.instructions.iter().map(|i| i.opcode));
+    }
+    Ok(taken
+        .range(4096..=8191)
+        .next_back()
+        .map_or(4096, |id| id + 1))
+}
+
+/// Fails unless `test` holds every chunk of `production` byte for byte (tag, ID, label,
+/// flags, data), adding only BHAV chunks at IDs `production` does not use.
+fn check_test_build(production: &[u8], test: &[u8], source_name: &str) -> Result<()> {
+    use sims_formats::iff::Iff;
+    type Chunks = BTreeMap<([u8; 4], u16), (u16, String, Vec<u8>)>;
+    let read = |bytes: &[u8]| -> Result<Chunks> {
+        let iff = Iff::parse(bytes.to_vec())
+            .map_err(|e| Error::new(format!("re-reading a compiled IFF: {e}")))?;
+        let mut chunks = Chunks::new();
+        // The resource map (`rsmp`) lists every chunk, so it grows with the tests.
+        for c in iff.chunks.iter().filter(|c| &c.tag != b"rsmp") {
+            let entry = (c.flags, c.label.clone(), iff.data(c).to_vec());
+            if chunks.insert((c.tag, c.id), entry).is_some() {
+                return Err(Error::new(format!(
+                    "{source_name}: a compiled IFF holds two {} chunks #{}",
+                    String::from_utf8_lossy(&c.tag),
+                    c.id
+                )));
+            }
+        }
+        Ok(chunks)
+    };
+    let (production, test) = (read(production)?, read(test)?);
+    for (key, chunk) in &production {
+        if test.get(key) != Some(chunk) {
+            return Err(Error::new(format!(
+                "{source_name}: the test build changes the object's {} chunk #{}, so its tests would not run the production code",
+                String::from_utf8_lossy(&key.0),
+                key.1
+            )));
+        }
+    }
+    if let Some((tag, id)) = test
+        .keys()
+        .find(|key| !production.contains_key(key) && &key.0 != b"BHAV")
+    {
+        return Err(Error::new(format!(
+            "{source_name}: the test build adds a {} chunk #{id}: tests may add only trees",
+            String::from_utf8_lossy(tag)
+        )));
+    }
+    Ok(())
+}
+
 thread_local! {
     static AMBIENT_PARAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

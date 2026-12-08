@@ -165,8 +165,8 @@ use syntax::{
     has_comment, if_chain_end, is_flat_logic_cond, is_kw, member_type_names, skip_ws, split_args,
 };
 use trials::{
-    GUID_NAME_RESERVED, LayoutTrial, Pending, Root, UnwrapTrial, pack_config, same_bytes,
-    unwrap_proofs, unwrap_unproven_help, verified,
+    GUID_NAME_RESERVED, LayoutTrial, Pending, Root, TestState, UnwrapTrial, pack_config,
+    same_bytes, unwrap_proofs, unwrap_unproven_help, verified,
 };
 
 /// How serious a [`LintDiagnostic`] is.
