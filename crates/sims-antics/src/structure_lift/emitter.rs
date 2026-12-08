@@ -9,24 +9,109 @@ impl StructEmitter<'_> {
         }
     }
 
+    /// Ends the line being written.
+    fn newline(&mut self) {
+        self.out.push('\n');
+        self.line += 1;
+    }
+
     fn push_comment(&mut self, comment: Option<&str>) {
         if let Some(c) = comment {
             self.out.push_str(" // ");
             self.out.push_str(c);
         }
-        self.out.push('\n');
+        self.newline();
     }
 
-    fn emit_terminal(&mut self, target: u8, depth: usize) -> std::result::Result<(), ()> {
+    /// Writes `text` on a line of its own at `depth`.
+    fn write_line(&mut self, depth: usize, text: &str) {
+        self.indent(depth);
+        self.out.push_str(text);
+        self.newline();
+    }
+
+    /// Where a token `offset` bytes into the line about to be written at `depth` starts:
+    /// the span the parser gives it.
+    fn span_at(&self, depth: usize, offset: usize) -> Span {
+        Span::new(self.line + 1, depth * 4 + 1 + offset)
+    }
+
+    /// Adds `typed`'s statement, written at `span`, to `body`; where the parser would refuse
+    /// its text, the typed body is dropped ([`Self::typed_ok`]).
+    fn push_stmt(&mut self, body: &mut Vec<Stmt>, typed: &Typed, span: Span) {
+        match typed.stmt(span) {
+            Some(stmt) => body.push(stmt),
+            None => self.typed_ok = false,
+        }
+    }
+
+    /// `typed`'s condition with its first token at `span`, negated when written `!text`.
+    fn cond(&mut self, typed: &Typed, span: Span, negated: bool) -> Option<Condition> {
+        let cond = typed.cond(span);
+        if cond.is_none() {
+            self.typed_ok = false;
+        }
+        cond.map(|c| {
+            if negated {
+                Condition::Not(Box::new(c))
+            } else {
+                c
+            }
+        })
+    }
+
+    /// Writes `if [!]text {` at `depth` for the instruction typed `typed`, and the `if`
+    /// statement it opens (with empty arms) when its condition has a typed form.
+    fn open_if(
+        &mut self,
+        depth: usize,
+        text: &str,
+        negated: bool,
+        typed: &Typed,
+        comment: Option<&str>,
+    ) -> Option<Stmt> {
+        let span = self.span_at(depth, 0);
+        let not = if negated { "!" } else { "" };
+        let cond = self.cond(typed, self.span_at(depth, 3 + not.len()), negated);
+        self.indent(depth);
+        let _ = write!(self.out, "if {not}{text} {{");
+        self.push_comment(comment);
+        cond.map(|cond| Stmt::If {
+            span,
+            cond,
+            then_body: Vec::new(),
+            else_body: Vec::new(),
+        })
+    }
+
+    /// Writes jump or return `text` (`continue;`, `break;`, `return true;`, ..) at `depth`.
+    fn write_jump(&mut self, depth: usize, text: &str, body: &mut Vec<Stmt>) {
+        let span = self.span_at(depth, 0);
+        let target = |target| Stmt::Return { span, target };
+        match text {
+            "continue;" => body.push(Stmt::Continue { span, label: None }),
+            "break;" => body.push(Stmt::Break { span, label: None }),
+            "return true;" => body.push(target(Target::ReturnTrue)),
+            "return false;" => body.push(target(Target::ReturnFalse)),
+            "return error;" => body.push(target(Target::Error)),
+            _ => self.typed_ok = false,
+        }
+        self.write_line(depth, text);
+    }
+
+    fn emit_terminal(
+        &mut self,
+        target: u8,
+        depth: usize,
+        body: &mut Vec<Stmt>,
+    ) -> std::result::Result<(), ()> {
         let kw = match target {
             TARGET_TRUE => "return true;",
             TARGET_FALSE => "return false;",
             TARGET_ERROR => "return error;",
             _ => return Err(()),
         };
-        self.indent(depth);
-        self.out.push_str(kw);
-        self.out.push('\n');
+        self.write_jump(depth, kw, body);
         Ok(())
     }
 
@@ -142,6 +227,30 @@ impl StructEmitter<'_> {
         best.map(|(_, join, region)| (join as u8, region))
     }
 
+    /// Writes the guard `if [!]text { <jump> }` at `depth`.
+    #[allow(clippy::too_many_arguments)]
+    fn guard(
+        &mut self,
+        depth: usize,
+        text: &str,
+        negated: bool,
+        typed: &Typed,
+        comment: Option<&str>,
+        jump: &str,
+        body: &mut Vec<Stmt>,
+    ) {
+        let mut stmt = self.open_if(depth, text, negated, typed, comment);
+        let mut then = Vec::new();
+        self.write_jump(depth + 1, jump, &mut then);
+        self.write_line(depth, "}");
+        if let Some(Stmt::If { then_body, .. }) = &mut stmt {
+            *then_body = then;
+        }
+        body.extend(stmt);
+    }
+
+    /// Writes the region from `cur`, adding its typed statements to `body`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_region(
         &mut self,
         mut cur: u8,
@@ -150,6 +259,7 @@ impl StructEmitter<'_> {
         active: &mut BTreeSet<u8>,
         depth: usize,
         mut entering_loop_header: bool,
+        body: &mut Vec<Stmt>,
     ) -> std::result::Result<(), ()> {
         // Keep well below parser's `MAX_NESTING_DEPTH = 64` (each `if`/`while` + block adds 2).
         if depth > 28 {
@@ -163,18 +273,16 @@ impl StructEmitter<'_> {
                 }
                 if let Some(ctx) = loop_ctx {
                     if cur == ctx.header {
-                        self.indent(depth);
-                        self.out.push_str("continue;\n");
+                        self.write_jump(depth, "continue;", body);
                         return Ok(());
                     }
                     if ctx.exit == Some(cur) {
-                        self.indent(depth);
-                        self.out.push_str("break;\n");
+                        self.write_jump(depth, "break;", body);
                         return Ok(());
                     }
                 }
                 if matches!(cur, TARGET_ERROR..=TARGET_FALSE) {
-                    return self.emit_terminal(cur, depth);
+                    return self.emit_terminal(cur, depth, body);
                 }
                 if active.contains(&cur) || !local_seen.insert(cur) {
                     // Back-edge to an active non-loop-header node -> irreducible CFG.
@@ -197,6 +305,7 @@ impl StructEmitter<'_> {
                     comment,
                     on_true,
                     on_false,
+                    typed,
                     ..
                 } = li
                 {
@@ -206,10 +315,10 @@ impl StructEmitter<'_> {
                         && body_set.contains(&usize::from(*on_false));
 
                     if true_in ^ false_in {
-                        let (cond_str, body_entry, exit_target) = if true_in {
-                            (text.clone(), *on_true, *on_false)
+                        let (negated, body_entry, exit_target) = if true_in {
+                            (false, *on_true, *on_false)
                         } else {
-                            (format!("!{text}"), *on_false, *on_true)
+                            (true, *on_false, *on_true)
                         };
                         // When the header's own exit is a terminal `return` while the loop body
                         // has a real non-terminal exit node `E`, prefer `while true` so `break;`
@@ -221,10 +330,15 @@ impl StructEmitter<'_> {
                             if self.emitted_nodes > self.max_emitted_nodes {
                                 return Err(());
                             }
+                            let span = self.span_at(depth, 0);
+                            let not = if negated { "!" } else { "" };
+                            let cond =
+                                self.cond(typed, self.span_at(depth, 6 + not.len()), negated);
                             self.indent(depth);
-                            let _ = write!(self.out, "while {cond_str} {{");
+                            let _ = write!(self.out, "while {not}{text} {{");
                             self.push_comment(comment.as_deref());
                             active.insert(cur);
+                            let mut inner = Vec::new();
                             let res = self.emit_region(
                                 body_entry,
                                 Some(cur),
@@ -237,11 +351,19 @@ impl StructEmitter<'_> {
                                 active,
                                 depth + 1,
                                 false,
+                                &mut inner,
                             );
                             active.remove(&cur);
                             res?;
-                            self.indent(depth);
-                            self.out.push_str("}\n");
+                            self.write_line(depth, "}");
+                            if let Some(cond) = cond {
+                                body.push(Stmt::While {
+                                    span,
+                                    cond,
+                                    body: inner,
+                                    label: None,
+                                });
+                            }
                             cur = exit_target;
                             continue;
                         }
@@ -251,9 +373,10 @@ impl StructEmitter<'_> {
                 // Case 2: Unconditional / statement-headed / both-branches-in-loop natural loop:
                 // emit zero-overhead `while true { ... }` with `break;` / `continue;` support!
                 let loop_exit = self.pick_loop_exit(idx, body_set);
-                self.indent(depth);
-                self.out.push_str("while true {\n");
+                let span = self.span_at(depth, 0);
+                self.write_line(depth, "while true {");
                 active.insert(cur);
+                let mut inner = Vec::new();
                 let res = self.emit_region(
                     cur,
                     Some(cur),
@@ -266,11 +389,16 @@ impl StructEmitter<'_> {
                     active,
                     depth + 1,
                     true,
+                    &mut inner,
                 );
                 active.remove(&cur);
                 res?;
-                self.indent(depth);
-                self.out.push_str("}\n");
+                self.write_line(depth, "}");
+                body.push(Stmt::Loop {
+                    span,
+                    body: inner,
+                    label: None,
+                });
                 if let Some(exit_node) = loop_exit {
                     cur = exit_node;
                     continue;
@@ -288,7 +416,10 @@ impl StructEmitter<'_> {
                     text,
                     comment,
                     next,
+                    typed,
                 } => {
+                    let span = self.span_at(depth, 0);
+                    self.push_stmt(body, typed, span);
                     self.indent(depth);
                     self.out.push_str(text);
                     self.push_comment(comment.as_deref());
@@ -301,12 +432,15 @@ impl StructEmitter<'_> {
                     is_call,
                     on_true,
                     on_false,
+                    typed,
                 } => {
                     // Case A: Identical targets and has a standalone non-call statement form.
                     if *on_true == *on_false
                         && !*is_call
                         && let Some(stmt) = stmt_form
                     {
+                        let span = self.span_at(depth, 0);
+                        self.push_stmt(body, typed, span);
                         self.indent(depth);
                         self.out.push_str(stmt);
                         self.push_comment(comment.as_deref());
@@ -319,6 +453,8 @@ impl StructEmitter<'_> {
                         && *on_false == TARGET_FALSE
                         && let Some(stmt) = stmt_form
                     {
+                        let span = self.span_at(depth, 0);
+                        self.push_stmt(body, typed, span);
                         self.indent(depth);
                         self.out.push_str(stmt);
                         self.push_comment(comment.as_deref());
@@ -361,26 +497,12 @@ impl StructEmitter<'_> {
                         let term_t = Self::immediate_terminator(*on_true, loop_ctx);
                         let term_f = Self::immediate_terminator(*on_false, loop_ctx);
                         if let (Some(tt), None) = (term_t, term_f) {
-                            self.indent(depth);
-                            let _ = write!(self.out, "if {text} {{");
-                            self.push_comment(comment.as_deref());
-                            self.indent(depth + 1);
-                            self.out.push_str(tt);
-                            self.out.push('\n');
-                            self.indent(depth);
-                            self.out.push_str("}\n");
+                            self.guard(depth, text, false, typed, comment.as_deref(), tt, body);
                             cur = *on_false;
                             continue;
                         }
                         if let (None, Some(tf)) = (term_t, term_f) {
-                            self.indent(depth);
-                            let _ = write!(self.out, "if !{text} {{");
-                            self.push_comment(comment.as_deref());
-                            self.indent(depth + 1);
-                            self.out.push_str(tf);
-                            self.out.push('\n');
-                            self.indent(depth);
-                            self.out.push_str("}\n");
+                            self.guard(depth, text, true, typed, comment.as_deref(), tf, body);
                             cur = *on_true;
                             continue;
                         }
@@ -389,22 +511,22 @@ impl StructEmitter<'_> {
                             && (tt == "break;" || tf == "break;")
                             && self.join_regions.last().is_some()
                         {
-                            let (cond, first, second) = if self.node_order && *on_false < *on_true {
-                                (format!("!{text}"), tf, tt)
-                            } else {
-                                (text.clone(), tt, tf)
-                            };
-                            self.indent(depth);
-                            let _ = write!(self.out, "if {cond} {{");
-                            self.push_comment(comment.as_deref());
-                            self.indent(depth + 1);
-                            self.out.push_str(first);
-                            self.out.push('\n');
-                            self.indent(depth);
-                            self.out.push_str("}\n");
-                            self.indent(depth);
-                            self.out.push_str(second);
-                            self.out.push('\n');
+                            let (negated, first, second) =
+                                if self.node_order && *on_false < *on_true {
+                                    (true, tf, tt)
+                                } else {
+                                    (false, tt, tf)
+                                };
+                            self.guard(
+                                depth,
+                                text,
+                                negated,
+                                typed,
+                                comment.as_deref(),
+                                first,
+                                body,
+                            );
+                            self.write_jump(depth, second, body);
                             return Ok(());
                         }
                     }
@@ -421,10 +543,11 @@ impl StructEmitter<'_> {
                     {
                         // The pass inside counts `cur` again.
                         self.emitted_nodes -= 1;
-                        self.indent(depth);
-                        self.out.push_str("while true {\n");
+                        let span = self.span_at(depth, 0);
+                        self.write_line(depth, "while true {");
                         self.join_regions.push(region);
                         active.insert(cur);
+                        let mut inner = Vec::new();
                         let res = self.emit_region(
                             cur,
                             None,
@@ -437,64 +560,61 @@ impl StructEmitter<'_> {
                             active,
                             depth + 1,
                             true,
+                            &mut inner,
                         );
                         active.remove(&cur);
                         self.join_regions.pop();
                         res?;
-                        self.indent(depth);
-                        self.out.push_str("}\n");
+                        self.write_line(depth, "}");
+                        body.push(Stmt::Loop {
+                            span,
+                            body: inner,
+                            label: None,
+                        });
                         cur = join;
                         continue;
                     }
 
                     active.insert(cur);
                     let res = if true_is_skip && false_is_skip {
-                        self.indent(depth);
-                        let _ = write!(self.out, "if {text} {{");
-                        self.push_comment(comment.as_deref());
-                        self.indent(depth);
-                        self.out.push_str("}\n");
+                        let stmt = self.open_if(depth, text, false, typed, comment.as_deref());
+                        self.write_line(depth, "}");
+                        body.extend(stmt);
                         Ok(())
-                    } else if false_is_skip {
-                        self.indent(depth);
-                        let _ = write!(self.out, "if {text} {{");
-                        self.push_comment(comment.as_deref());
+                    } else if false_is_skip || true_is_skip {
+                        let (negated, entry) = if false_is_skip {
+                            (false, *on_true)
+                        } else {
+                            (true, *on_false)
+                        };
+                        let mut stmt =
+                            self.open_if(depth, text, negated, typed, comment.as_deref());
+                        let mut then = Vec::new();
                         let r = self.emit_region(
-                            *on_true,
+                            entry,
                             branch_stop,
                             loop_ctx,
                             active,
                             depth + 1,
                             false,
+                            &mut then,
                         );
-                        self.indent(depth);
-                        self.out.push_str("}\n");
-                        r
-                    } else if true_is_skip {
-                        self.indent(depth);
-                        let _ = write!(self.out, "if !{text} {{");
-                        self.push_comment(comment.as_deref());
-                        let r = self.emit_region(
-                            *on_false,
-                            branch_stop,
-                            loop_ctx,
-                            active,
-                            depth + 1,
-                            false,
-                        );
-                        self.indent(depth);
-                        self.out.push_str("}\n");
+                        self.write_line(depth, "}");
+                        if let Some(Stmt::If { then_body, .. }) = &mut stmt {
+                            *then_body = then;
+                        }
+                        body.extend(stmt);
                         r
                     } else {
                         // A terminal target (253..=255) sorts after every node.
-                        let (first, second, cond) = if self.node_order && *on_false < *on_true {
-                            (*on_false, *on_true, format!("!{text}"))
+                        let (first, second, negated) = if self.node_order && *on_false < *on_true {
+                            (*on_false, *on_true, true)
                         } else {
-                            (*on_true, *on_false, text.clone())
+                            (*on_true, *on_false, false)
                         };
-                        self.indent(depth);
-                        let _ = write!(self.out, "if {cond} {{");
-                        self.push_comment(comment.as_deref());
+                        let mut stmt =
+                            self.open_if(depth, text, negated, typed, comment.as_deref());
+                        let mut then = Vec::new();
                         let r1 = self.emit_region(
                             first,
                             branch_stop,
@@ -502,9 +622,10 @@ impl StructEmitter<'_> {
                             active,
                             depth + 1,
                             false,
+                            &mut then,
                         );
-                        self.indent(depth);
-                        self.out.push_str("} else {\n");
+                        self.write_line(depth, "} else {");
+                        let mut els = Vec::new();
                         let r2 = r1.and_then(|()| {
                             self.emit_region(
                                 second,
@@ -513,10 +634,20 @@ impl StructEmitter<'_> {
                                 active,
                                 depth + 1,
                                 false,
+                                &mut els,
                             )
                         });
-                        self.indent(depth);
-                        self.out.push_str("}\n");
+                        self.write_line(depth, "}");
+                        if let Some(Stmt::If {
+                            then_body,
+                            else_body,
+                            ..
+                        }) = &mut stmt
+                        {
+                            *then_body = then;
+                            *else_body = els;
+                        }
+                        body.extend(stmt);
                         r2
                     };
                     active.remove(&cur);

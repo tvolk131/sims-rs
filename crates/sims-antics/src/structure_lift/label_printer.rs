@@ -2,8 +2,10 @@
 
 use super::*;
 
-/// Writes labelled statements as `.air`.
-struct LabelPrinter {
+/// Writes labelled statements as `.air`, and as the statements the parser reads from it.
+struct LabelPrinter<'a> {
+    /// The tree's lifted instructions, which [`LStmt::Text`] and conditions name.
+    lifted: &'a [Option<LiftedIns>],
     /// The loops and blocks being written, innermost last.
     stack: Vec<Construct>,
     /// The constructs a jump names.
@@ -13,9 +15,17 @@ struct LabelPrinter {
     loops: usize,
     blocks: usize,
     out: String,
+    /// The lines `out` holds after the tree's header line: the next one written is line
+    /// `line + 1`.
+    line: usize,
+    /// Whether every statement written has a typed form (see [`TypedLift::body`]).
+    typed_ok: bool,
 }
 
-impl LabelPrinter {
+/// A statement's text and its typed form, or `None` when the instruction is not one.
+type Spelled<'a> = (&'a str, &'a Typed);
+
+impl<'a> LabelPrinter<'a> {
     /// Whether a jump to `c` is written bare: `c` is the innermost loop, with no block in
     /// between (v2 refuses a bare jump directly in a labelled block).
     fn bare(&self, c: Construct) -> bool {
@@ -61,6 +71,49 @@ impl LabelPrinter {
         }
         self.out.push_str(text);
         self.out.push('\n');
+        self.line += 1;
+    }
+
+    /// The span of a token `offset` bytes into the next line, written at `depth`.
+    fn span_at(&self, depth: usize, offset: usize) -> Span {
+        Span::new(self.line + 1, depth * 4 + 1 + offset)
+    }
+
+    /// Instruction `ins`'s statement spelling.
+    fn stmt_of(&self, ins: usize) -> Option<Spelled<'a>> {
+        match self.lifted.get(ins)?.as_ref()? {
+            LiftedIns::Stmt { text, typed, .. } => Some((text, typed)),
+            LiftedIns::Cond {
+                stmt_form, typed, ..
+            } => Some((stmt_form.as_deref()?, typed)),
+        }
+    }
+
+    /// Instruction `ins`'s condition spelling.
+    fn cond_of(&self, ins: usize) -> Option<Spelled<'a>> {
+        match self.lifted.get(ins)?.as_ref()? {
+            LiftedIns::Cond { text, typed, .. } => Some((text, typed)),
+            LiftedIns::Stmt { .. } => None,
+        }
+    }
+
+    /// The typed condition of instruction `ins`, its first token at `span`, and its text.
+    fn cond(&mut self, ins: usize, span: Span, negated: bool) -> (&'a str, Option<Condition>) {
+        let Some((text, typed)) = self.cond_of(ins) else {
+            self.typed_ok = false;
+            return ("", None);
+        };
+        let cond = typed.cond(span).map(|c| {
+            if negated {
+                Condition::Not(Box::new(c))
+            } else {
+                c
+            }
+        });
+        if cond.is_none() {
+            self.typed_ok = false;
+        }
+        (text, cond)
     }
 
     /// `c`'s label and `: `, when a jump names it.
@@ -79,19 +132,42 @@ impl LabelPrinter {
         format!("{label}: ")
     }
 
-    fn jump(&mut self, depth: usize, keyword: &str, c: Construct) {
-        if self.bare(c) {
+    fn jump(&mut self, depth: usize, keyword: &str, c: Construct, body: &mut Vec<Stmt>) {
+        let span = self.span_at(depth, 0);
+        let label = if self.bare(c) {
             self.line(depth, &format!("{keyword};"));
+            None
         } else {
             let label = self.labels.get(&c).cloned().unwrap_or_default();
             self.line(depth, &format!("{keyword} {label};"));
-        }
+            label.strip_prefix('\'').map(str::to_owned)
+        };
+        body.push(if keyword == "break" {
+            Stmt::Break { span, label }
+        } else {
+            Stmt::Continue { span, label }
+        });
     }
 
-    fn print(&mut self, body: &[LStmt], depth: usize) {
-        for s in body {
+    fn print(&mut self, stmts: &[LStmt], depth: usize, body: &mut Vec<Stmt>) {
+        for s in stmts {
             match s {
-                LStmt::Text(text) => self.line(depth, text),
+                LStmt::Text(ins) => {
+                    let span = self.span_at(depth, 0);
+                    match self.stmt_of(*ins) {
+                        Some((text, typed)) => {
+                            match typed.stmt(span) {
+                                Some(stmt) => body.push(stmt),
+                                None => self.typed_ok = false,
+                            }
+                            self.line(depth, text);
+                        }
+                        None => {
+                            self.typed_ok = false;
+                            self.line(depth, "");
+                        }
+                    }
+                }
                 LStmt::If {
                     cond,
                     negated,
@@ -105,21 +181,41 @@ impl LabelPrinter {
                         (*negated, then, els)
                     };
                     let not = if negated { "!" } else { "" };
-                    self.line(depth, &format!("if {not}{cond} {{"));
-                    self.print(then, depth + 1);
+                    let span = self.span_at(depth, 0);
+                    let (text, cond) =
+                        self.cond(*cond, self.span_at(depth, 3 + not.len()), negated);
+                    self.line(depth, &format!("if {not}{text} {{"));
+                    let mut then_body = Vec::new();
+                    self.print(then, depth + 1, &mut then_body);
+                    let mut else_body = Vec::new();
                     if !els.is_empty() {
                         self.line(depth, "} else {");
-                        self.print(els, depth + 1);
+                        self.print(els, depth + 1, &mut else_body);
                     }
                     self.line(depth, "}");
+                    if let Some(cond) = cond {
+                        body.push(Stmt::If {
+                            span,
+                            cond,
+                            then_body,
+                            else_body,
+                        });
+                    }
                 }
                 LStmt::Loop(x, inner) => {
                     let label = self.label((true, *x));
+                    let span = self.span_at(depth, label.len());
                     self.line(depth, &format!("{label}while true {{"));
                     self.stack.push((true, *x));
-                    self.print(inner, depth + 1);
+                    let mut loop_body = Vec::new();
+                    self.print(inner, depth + 1, &mut loop_body);
                     self.stack.pop();
                     self.line(depth, "}");
+                    body.push(Stmt::Loop {
+                        span,
+                        body: loop_body,
+                        label: loop_label(&label),
+                    });
                 }
                 LStmt::While {
                     head,
@@ -129,37 +225,74 @@ impl LabelPrinter {
                 } => {
                     let label = self.label((true, *head));
                     let not = if *negated { "!" } else { "" };
-                    self.line(depth, &format!("{label}while {not}{cond} {{"));
+                    let span = self.span_at(depth, label.len());
+                    let (text, cond) = self.cond(
+                        *cond,
+                        self.span_at(depth, label.len() + 6 + not.len()),
+                        *negated,
+                    );
+                    self.line(depth, &format!("{label}while {not}{text} {{"));
                     self.stack.push((true, *head));
-                    self.print(inner, depth + 1);
+                    let mut loop_body = Vec::new();
+                    self.print(inner, depth + 1, &mut loop_body);
                     self.stack.pop();
                     self.line(depth, "}");
+                    if let Some(cond) = cond {
+                        body.push(Stmt::While {
+                            span,
+                            cond,
+                            body: loop_body,
+                            label: loop_label(&label),
+                        });
+                    }
                 }
                 LStmt::Block(y, inner) => {
                     let label = self.label((false, *y));
+                    let span = self.span_at(depth, 0);
                     self.line(depth, &format!("{label}{{"));
                     self.stack.push((false, *y));
-                    self.print(inner, depth + 1);
+                    let mut block_body = Vec::new();
+                    self.print(inner, depth + 1, &mut block_body);
                     self.stack.pop();
                     self.line(depth, "}");
+                    // A block takes a label: the parser refuses a bare `{`.
+                    match loop_label(&label) {
+                        Some(label) => body.push(Stmt::Block {
+                            span,
+                            label,
+                            body: block_body,
+                        }),
+                        None => self.typed_ok = false,
+                    }
                 }
-                LStmt::Break(c) => self.jump(depth, "break", *c),
-                LStmt::Continue(x) => self.jump(depth, "continue", (true, *x)),
-                LStmt::Return(target) => self.line(
-                    depth,
-                    match *target {
-                        TARGET_TRUE => "return true;",
-                        TARGET_FALSE => "return false;",
-                        _ => "return error;",
-                    },
-                ),
+                LStmt::Break(c) => self.jump(depth, "break", *c, body),
+                LStmt::Continue(x) => self.jump(depth, "continue", (true, *x), body),
+                LStmt::Return(target) => {
+                    let span = self.span_at(depth, 0);
+                    let (text, target) = match *target {
+                        TARGET_TRUE => ("return true;", Target::ReturnTrue),
+                        TARGET_FALSE => ("return false;", Target::ReturnFalse),
+                        _ => ("return error;", Target::Error),
+                    };
+                    self.line(depth, text);
+                    body.push(Stmt::Return { span, target });
+                }
             }
         }
     }
 }
 
-/// The labelled lift's body (see [`lift_bhav_structured_labelled`]), or `None`.
-pub(super) fn lift_labelled(lifted: &[Option<LiftedIns>]) -> Option<String> {
+/// The label name in a `'name: ` prefix ([`LabelPrinter::label`]), if any.
+fn loop_label(prefix: &str) -> Option<String> {
+    prefix
+        .strip_prefix('\'')
+        .and_then(|p| p.strip_suffix(": "))
+        .map(str::to_owned)
+}
+
+/// The labelled lift's body (see [`lift_bhav_structured_labelled`]) and its typed
+/// statements, or `None`.
+pub(super) fn lift_labelled(lifted: &[Option<LiftedIns>]) -> Option<(String, Option<Vec<Stmt>>)> {
     let edge = |t: u8| {
         if matches!(t, TARGET_ERROR..=TARGET_FALSE) {
             LEdge::Exit(t)
@@ -270,14 +403,19 @@ pub(super) fn lift_labelled(lifted: &[Option<LiftedIns>]) -> Option<String> {
     count_breaks(&body, &mut uses);
     let body = loop_forms(unwrap_blocks(body, &uses));
     let mut printer = LabelPrinter {
+        lifted,
         stack: Vec::new(),
         named: BTreeSet::new(),
         labels: BTreeMap::new(),
         loops: 0,
         blocks: 0,
         out: String::new(),
+        line: 1,
+        typed_ok: true,
     };
     printer.find_named(&body);
-    printer.print(&body, 1);
-    Some(printer.out)
+    let mut stmts = Vec::new();
+    printer.print(&body, 1, &mut stmts);
+    let typed = printer.typed_ok.then_some(stmts);
+    Some((printer.out, typed))
 }

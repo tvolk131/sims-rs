@@ -33,13 +33,36 @@ pub fn lift_bhav_structured_labelled(
     opts: LiftOptions,
     callee_arities: Option<&BTreeMap<u16, usize>>,
 ) -> StructuredLiftOutcome {
+    untyped(lift_labelled_typed(chunk, opts, callee_arities))
+}
+
+/// [`lift_bhav_structured_labelled`] as its text and its body's typed statements
+/// ([`TypedLift`]), or `None` when the tree is not lifted. The statements are what
+/// [`crate::parser::parse_module`] reads from the text, spans included.
+#[must_use]
+pub fn lift_bhav_structured_labelled_typed(
+    chunk: &BhavChunk,
+    opts: LiftOptions,
+    callee_arities: Option<&BTreeMap<u16, usize>>,
+) -> Option<TypedLift> {
+    lift_labelled_typed(chunk, opts, callee_arities).ok()
+}
+
+fn lift_labelled_typed(
+    chunk: &BhavChunk,
+    opts: LiftOptions,
+    callee_arities: Option<&BTreeMap<u16, usize>>,
+) -> std::result::Result<TypedLift, StructuredLiftOutcome> {
     let nodes = match lift_nodes(chunk, opts, callee_arities, None) {
         Ok(nodes) => nodes,
-        Err(outcome) => return outcome,
+        Err(outcome) => return early_lift(outcome),
     };
     match lift_labelled(&nodes.lifted) {
-        Some(body) => StructuredLiftOutcome::Lifted(format!("{}{body}}}\n", nodes.header)),
-        None => StructuredLiftOutcome::Unstructured,
+        Some((body, typed)) => Ok(TypedLift {
+            text: format!("{}{body}}}\n", nodes.header),
+            body: typed,
+        }),
+        None => Err(StructuredLiftOutcome::Unstructured),
     }
 }
 

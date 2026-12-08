@@ -258,7 +258,14 @@ pub fn lift_bhav_structured_with_context(
     callee_arities: Option<&BTreeMap<u16, usize>>,
     symbols: Option<&LiftSymbols>,
 ) -> StructuredLiftOutcome {
-    lift_structured(chunk, opts, callee_arities, symbols, false, true)
+    untyped(lift_structured(
+        chunk,
+        opts,
+        callee_arities,
+        symbols,
+        false,
+        true,
+    ))
 }
 
 /// [`lift_bhav_structured_with_arities`], writing each two-way `if`/`else` with the branch
@@ -272,7 +279,14 @@ pub fn lift_bhav_structured_in_node_order(
     opts: LiftOptions,
     callee_arities: Option<&BTreeMap<u16, usize>>,
 ) -> StructuredLiftOutcome {
-    lift_structured(chunk, opts, callee_arities, None, true, true)
+    untyped(lift_structured(
+        chunk,
+        opts,
+        callee_arities,
+        None,
+        true,
+        true,
+    ))
 }
 
 /// [`lift_bhav_structured_with_arities`] (or, with `node_order`,
@@ -286,7 +300,50 @@ pub fn lift_bhav_structured_copying_tails(
     callee_arities: Option<&BTreeMap<u16, usize>>,
     node_order: bool,
 ) -> StructuredLiftOutcome {
-    lift_structured(chunk, opts, callee_arities, None, node_order, false)
+    untyped(lift_structured(
+        chunk,
+        opts,
+        callee_arities,
+        None,
+        node_order,
+        false,
+    ))
+}
+
+/// How [`lift_bhav_structured_typed`] writes a tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StructuredSpelling {
+    /// Each two-way `if`/`else` puts the branch whose first node comes first in the
+    /// original tree first ([`lift_bhav_structured_in_node_order`]); otherwise the true
+    /// branch goes first ([`lift_bhav_structured_with_arities`]).
+    pub node_order: bool,
+    /// A tail both branches of an `if` share may be written once, after a `while true { }`
+    /// the branches `break` out of; without, it is copied into each branch
+    /// ([`lift_bhav_structured_copying_tails`]).
+    pub joins: bool,
+}
+
+/// The structured lift [`StructuredSpelling`] picks, as its text and its body's typed
+/// statements ([`TypedLift`]), with no [`LiftSymbols`] comments; `None` when the tree is
+/// not lifted structured. The text is the one the untyped entry points return for the same
+/// spelling, and the statements are what [`crate::parser::parse_module`] reads from it,
+/// spans included, built directly rather than parsed.
+#[must_use]
+pub fn lift_bhav_structured_typed(
+    chunk: &BhavChunk,
+    opts: LiftOptions,
+    callee_arities: Option<&BTreeMap<u16, usize>>,
+    spelling: StructuredSpelling,
+) -> Option<TypedLift> {
+    lift_structured(
+        chunk,
+        opts,
+        callee_arities,
+        None,
+        spelling.node_order,
+        spelling.joins,
+    )
+    .ok()
 }
 
 /// The tree's lifted nodes, or the outcome to return at once (an unsupported header, or the
