@@ -655,6 +655,10 @@ pub(super) fn finish_finalize_lift(
     let text = model.mark_public(text, &recompiled.iff_bytes);
     // The sounds no code names, in the object's `SOUNDS` list (the same bytes).
     let text = sounds::list_unnamed_sounds(text);
+    // Each pass-through call left (`f(.., temps)`, `f(.., temps(..))`), written with
+    // `call_with_temps!(<call>)` (v3.2 Wave 6G-2): last, since the passes above read the
+    // pass-through as `temps` (the same bytes).
+    let text = model.with_temps_calls(text, &recompiled.iff_bytes);
     // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
     // final build asks (the same bytes).
     let text = polish::with_needed_mut(&text).unwrap_or(text);

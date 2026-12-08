@@ -99,6 +99,7 @@ mod tidy;
 mod translate;
 mod unpin;
 mod walk;
+mod with_temps;
 
 pub use library_contexts::infer_library_contexts;
 
