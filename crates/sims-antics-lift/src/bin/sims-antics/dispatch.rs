@@ -16,75 +16,7 @@ pub(super) fn run() -> Result<(), CliError> {
 
     match subcmd {
         "expand" => cmd_expand(&args),
-        "check" => {
-            let (target, pack_dir) = match parse_path_and_optional_pack(&args, "check") {
-                Ok(pair) => pair,
-                Err(CliError::BrokenPipe) => return Ok(()),
-                Err(e) => return Err(e),
-            };
-            let meta = std::fs::symlink_metadata(&target)
-                .map_err(|e| format!("failed to access {}: {e}", target.display()))?;
-            if meta.file_type().is_symlink() {
-                return Err(format!("refusing symlink target {}", target.display()).into());
-            }
-            if meta.file_type().is_dir() {
-                if pack_dir.is_some() {
-                    return Err("--pack is only valid when checking a single .antics file"
-                        .to_owned()
-                        .into());
-                }
-                let compiled = compile_pack_dir(&target).map_err(|e| e.to_string())?;
-                let total_bhavs: usize = compiled
-                    .objects
-                    .iter()
-                    .map(|o| o.object.behaviors.len())
-                    .sum();
-                return write_stdout_line(&format!(
-                    "OK: {} v{} ({} objects, {} BHAVs, {} bytes {}, {} WAVs)",
-                    compiled.name,
-                    compiled.version,
-                    compiled.objects.len(),
-                    total_bhavs,
-                    compiled.far_bytes.len(),
-                    compiled.archive_name,
-                    compiled.sounds_wav.len()
-                ));
-            }
-            if !meta.file_type().is_file() {
-                return Err(
-                    format!("{} is not a regular file or directory", target.display()).into(),
-                );
-            }
-            // Validate `--pack` containment before reading source bytes, then dispatch by format.
-            let src = if let Some(ref pdir) = pack_dir {
-                sims_antics::v2::loader::read_v2_checked_file(&target, Some(pdir))
-                    .map_err(|e| e.to_string())?
-                    .0
-            } else {
-                read_regular_text_file(&target)?
-            };
-            if is_v2_source(&src) {
-                let obj = compile_v2_object_file(&target, pack_dir.as_deref())
-                    .map_err(|e| e.to_string())?;
-                write_stdout_line(&format!(
-                    "OK: {} (GUID {:#010x}, {} BHAVs, {} bytes IFF, {} WAVs)",
-                    obj.name,
-                    obj.guid,
-                    obj.behaviors.len(),
-                    obj.iff_bytes.len(),
-                    obj.sounds_wav.len()
-                ))
-            } else {
-                let module = compile_air(&src).map_err(|e| e.to_string())?;
-                write_stdout_line(&format!(
-                    "OK: .air module {} ({} BHAVs, {} BCONs, {} STR#s)",
-                    sanitize_path_display(&target),
-                    module.behaviors.len(),
-                    module.constants.len(),
-                    module.strings.len()
-                ))
-            }
-        }
+        "check" => cmd_check(&args),
         "verify" => {
             let (target, pack_dir) = match parse_path_and_optional_pack(&args, "verify") {
                 Ok(pair) => pair,
@@ -493,4 +425,116 @@ fn build_overlay(source: &Path, spec: &str, out: &Path) -> Result<(), CliError> 
     std::fs::write(out, &overlaid.iff_bytes)
         .map_err(|e| format!("failed to write {}: {e}", sanitize_path_display(out)))?;
     Ok(())
+}
+
+/// `check`'s `--tests` flag, taken out of `args` (before any `--`, and never the value of
+/// `--pack` / `-p`), so the rest parse as before.
+pub(super) fn take_tests_flag(args: &[OsString]) -> (Vec<OsString>, bool) {
+    let mut out = Vec::with_capacity(args.len());
+    let mut tests = false;
+    let mut end_of_flags = false;
+    let mut pack_value = false;
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 && !end_of_flags && !std::mem::take(&mut pack_value) {
+            match arg.to_str() {
+                Some("--") => end_of_flags = true,
+                Some("--pack" | "-p") => pack_value = true,
+                Some("--tests") => {
+                    tests = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(arg.clone());
+    }
+    (out, tests)
+}
+
+/// `sims-antics check [--tests] <pack_dir|file.antics> [--pack <pack_dir>]`.
+pub(super) fn cmd_check(args: &[OsString]) -> Result<(), CliError> {
+    let (args, tests) = take_tests_flag(args);
+    let (target, pack_dir) = match parse_path_and_optional_pack(&args, "check") {
+        Ok(pair) => pair,
+        Err(CliError::BrokenPipe) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let meta = std::fs::symlink_metadata(&target)
+        .map_err(|e| format!("failed to access {}: {e}", target.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("refusing symlink target {}", target.display()).into());
+    }
+    if meta.file_type().is_dir() {
+        if pack_dir.is_some() {
+            return Err("--pack is only valid when checking a single .antics file"
+                .to_owned()
+                .into());
+        }
+        let compiled = compile_pack_dir(&target).map_err(|e| e.to_string())?;
+        let total_bhavs: usize = compiled
+            .objects
+            .iter()
+            .map(|o| o.object.behaviors.len())
+            .sum();
+        let tests_note = if tests {
+            let (n, objects) = check_pack_tests(&target)?;
+            format!("; {n} test(s) built in {objects} object(s)")
+        } else {
+            String::new()
+        };
+        return write_stdout_line(&format!(
+            "OK: {} v{} ({} objects, {} BHAVs, {} bytes {}, {} WAVs{tests_note})",
+            compiled.name,
+            compiled.version,
+            compiled.objects.len(),
+            total_bhavs,
+            compiled.far_bytes.len(),
+            compiled.archive_name,
+            compiled.sounds_wav.len()
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file or directory", target.display()).into());
+    }
+    // Validate `--pack` containment before reading source bytes, then dispatch by format.
+    let src = if let Some(ref pdir) = pack_dir {
+        sims_antics::v2::loader::read_v2_checked_file(&target, Some(pdir))
+            .map_err(|e| e.to_string())?
+            .0
+    } else {
+        read_regular_text_file(&target)?
+    };
+    if is_v2_source(&src) {
+        let obj =
+            compile_v2_object_file(&target, pack_dir.as_deref()).map_err(|e| e.to_string())?;
+        let tests_note = if tests {
+            let n = check_object_tests(&target, pack_dir.as_deref())?;
+            format!("; {n} test(s) built")
+        } else {
+            String::new()
+        };
+        write_stdout_line(&format!(
+            "OK: {} (GUID {:#010x}, {} BHAVs, {} bytes IFF, {} WAVs{tests_note})",
+            obj.name,
+            obj.guid,
+            obj.behaviors.len(),
+            obj.iff_bytes.len(),
+            obj.sounds_wav.len()
+        ))
+    } else if tests {
+        Err(format!(
+            "--tests needs a .antics v2 object; {} is .air, which has no #[test] fns",
+            sanitize_path_display(&target)
+        )
+        .into())
+    } else {
+        let module = compile_air(&src).map_err(|e| e.to_string())?;
+        write_stdout_line(&format!(
+            "OK: .air module {} ({} BHAVs, {} BCONs, {} STR#s)",
+            sanitize_path_display(&target),
+            module.behaviors.len(),
+            module.constants.len(),
+            module.strings.len()
+        ))
+    }
 }

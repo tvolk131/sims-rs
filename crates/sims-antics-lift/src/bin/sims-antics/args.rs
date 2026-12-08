@@ -21,7 +21,7 @@ pub(super) fn print_usage() {
     eprintln!(
         "Usage:\n  \
          sims-antics expand <file.antics> [--pack <pack_dir>]\n  \
-         sims-antics check <pack_dir|file.antics> [--pack <pack_dir>]\n  \
+         sims-antics check [--tests] <pack_dir|file.antics> [--pack <pack_dir>]   (--tests also builds each object's #[test] fns, without running them)\n  \
          sims-antics verify <pack_dir|file.antics> [--pack <pack_dir>]\n  \
          sims-antics equiv <a.antics|a.air> <b.iff> --tree <id> [--pack <pack_dir>] [--ignore-last-result] [--ignore-frame-residue]\n  \
          sims-antics verify-equiv <a.iff> <b.iff> [--tree <id>] [--global <Global.iff>] [--semi-global <semi.iff>] [--my-attributes <n>] [--ignore-scratch-pointer] [--ignore-last-result] [--ignore-frame-residue] [--ignore-fault-last-result] [--ignore-fault-scratch-pointer] [--behavioral] [--param-domain <tree>:<index>=<set>]... [--assume-equiv <id[,id...]>] [--v2-enum-domains <file.antics> [--pack <pack_dir>]] [--all]   (exit 0 equivalent, 1 different, 2 inconclusive)\n    \
@@ -54,7 +54,7 @@ pub(super) fn print_usage() {
          sims-antics check-corpus [--jobs N] [--deny-warnings|--allow-warnings] <dir|file.antics...>   (check, fmt --check, lint and lint --fix --dry-run on each .antics file alone,
               in parallel in one process; lint warnings are counted, and fail the run with --deny-warnings; exits 1 when any file fails a check)
   \
-         sims-antics test <file.test.toml|dir...>   (live sims-vm unit tests; exits 1 on any failure)\n\
+         sims-antics test [--filter <substr>|--filter=<substr>] [--list] [--json] <file.antics|file.test.toml|dir...>   (runs objects' inline #[test] fns and *.test.toml cases\n              on a live sims-vm lot, reported as `cargo test` reports them; a directory is walked for both, skipping .antics modules\n              that declare no object; --filter runs only the tests whose `file::name` contains the substring (--filter=<substr> for one starting with '-'); --list lists them\n              without building or running them; exits 1 when a test fails or a file cannot be read, built or run, else 0,\n              also when no test is selected)\n\
          lift arities: inside an install, global and semi-global callee arities come from its catalog;\n  \
          --globals/--semiglobal replace one range; --no-catalog disables catalog lookup (private arities\n  \
          from the file only). Equivalent is relative to the arities shown in the `// arity sources:` header.\n  \

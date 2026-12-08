@@ -1,4 +1,4 @@
-//! The `expand`, `fmt`, `test` and `lint` commands.
+//! The `expand`, `fmt` and `lint` commands.
 
 use super::*;
 
@@ -94,88 +94,6 @@ pub(super) fn cmd_fmt(args: &[OsString]) -> Result<(), CliError> {
     out.flush()?;
     if check && unformatted > 0 {
         eprintln!("{unformatted} file(s) need formatting");
-        return Err(CliError::Exit(1));
-    }
-    Ok(())
-}
-
-/// `sims-antics test <path...>`: runs `*.test.toml` unit tests on a live `sims-vm` lot.
-pub(super) fn cmd_test(args: &[OsString]) -> Result<(), CliError> {
-    use sims_antics_verify::test_runner::{TestFile, collect_test_files, run_test_file};
-    let mut paths: Vec<PathBuf> = Vec::new();
-    let mut end_of_flags = false;
-    for arg in &args[1..] {
-        if !end_of_flags && let Some(s) = arg.to_str() {
-            match s {
-                "--" => {
-                    end_of_flags = true;
-                    continue;
-                }
-                "-h" | "--help" => {
-                    print_usage();
-                    return Ok(());
-                }
-                other if other.starts_with('-') => {
-                    return Err(format!("unknown flag '{other}'").into());
-                }
-                _ => {}
-            }
-        }
-        paths.push(PathBuf::from(arg));
-    }
-    if paths.is_empty() {
-        return Err("test requires at least one <file.test.toml|dir>"
-            .to_owned()
-            .into());
-    }
-    let mut files = Vec::new();
-    for p in &paths {
-        let found = collect_test_files(p).map_err(|e| e.to_string())?;
-        if found.is_empty() {
-            return Err(format!("no *.test.toml files under {}", sanitize_path_display(p)).into());
-        }
-        files.extend(found);
-    }
-    let mut out = OutWriter::stdout();
-    let (mut passed, mut failed, mut broken) = (0usize, 0usize, 0usize);
-    for file in &files {
-        let shown = sanitize_path_display(file);
-        let report = TestFile::read(file).and_then(|t| run_test_file(&t, file));
-        let report = match report {
-            Ok(r) => r,
-            Err(e) => {
-                broken += 1;
-                out.writeln_str(&format!(
-                    "ERROR {shown}: {}",
-                    sanitize_single_line(&e.to_string())
-                ))?;
-                continue;
-            }
-        };
-        for case in &report.cases {
-            let name = sanitize_single_line(&case.name);
-            for a in &case.assumptions {
-                out.writeln_str(&format!("ASSUME {shown}: {}", sanitize_single_line(a)))?;
-            }
-            if case.passed() {
-                passed += 1;
-                out.writeln_str(&format!("PASS {shown}: {name}"))?;
-            } else {
-                failed += 1;
-                out.writeln_str(&format!("FAIL {shown}: {name}"))?;
-                for f in &case.failures {
-                    out.writeln_str(&format!("    {}", sanitize_single_line(f)))?;
-                }
-            }
-        }
-    }
-    let mut summary = format!("{passed} passed, {failed} failed");
-    if broken > 0 {
-        summary.push_str(&format!(", {broken} file(s) could not run"));
-    }
-    out.writeln_str(&summary)?;
-    out.flush()?;
-    if failed > 0 || broken > 0 {
         return Err(CliError::Exit(1));
     }
     Ok(())

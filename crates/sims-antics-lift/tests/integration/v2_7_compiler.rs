@@ -207,7 +207,10 @@ tree = "locked_return"
 expect = { attrs = { k = 2, busy = 0 } }
 "#,
         );
-        assert!(text.ends_with("6 passed, 0 failed\n"), "{text}");
+        assert!(
+            text.ends_with("test result: ok. 6 passed; 0 failed; 0 filtered out\n"),
+            "{text}"
+        );
     }
 
     /// A label costs no node: a labelled `break` of the innermost loop is the bytes of a bare

@@ -351,7 +351,11 @@ fn age_zero_parts_the_trees_test_from_the_engines() {
         }
     }
     let text = run_spec("age", subject, &spec);
-    assert_eq!(text.lines().last(), Some("20 passed, 0 failed"), "{text}");
+    assert_eq!(
+        text.lines().last(),
+        Some("test result: ok. 20 passed; 0 failed; 0 filtered out"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -41,6 +41,19 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// The passed count of the `test result: ...` line that ends a run.
+fn passed_count(text: &str) -> usize {
+    let summary = text.lines().last().unwrap_or_default();
+    let (_, rest) = summary
+        .split_once(". ")
+        .expect("test result: <status>. ...");
+    rest.split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .expect("a passed count")
+}
+
 #[test]
 fn every_open_pack_spec_passes() {
     let files = specs();
@@ -53,18 +66,24 @@ fn every_open_pack_spec_passes() {
         // Every open-pack Main loops, so no case runs under an assumption.
         assert!(!text.contains("ASSUME"), "{text}");
         let summary = text.lines().last().unwrap_or_default();
-        assert!(summary.ends_with(" passed, 0 failed"), "{summary}");
-        let passed: usize = summary.split(' ').next().unwrap().parse().unwrap();
+        assert!(
+            summary.starts_with("test result: ok. ")
+                && summary.ends_with(" passed; 0 failed; 0 filtered out"),
+            "{summary}"
+        );
+        let passed = passed_count(&text);
         assert_eq!(
             passed,
-            text.lines().filter(|l| l.starts_with("PASS ")).count()
+            text.lines()
+                .filter(|l| l.starts_with("test ") && l.ends_with(" ... ok"))
+                .count()
         );
         assert!(passed > 0, "{text}");
     }
 }
 
 /// A Main that returns faults the lot update (error 0x3e9), so `idle_main` runs the cases
-/// with an idle loop in its place and says so before every case. The open-pack objects all
+/// with an idle loop in its place and says so under every case. The open-pack objects all
 /// loop (v2's default Main idles), so the subject here is the mailbox given a returning Main.
 #[test]
 fn idle_main_prints_an_assume_line_with_every_case() {
@@ -100,15 +119,19 @@ fn idle_main_prints_an_assume_line_with_every_case() {
     assert!(out.status.success(), "{text}\n{out:?}");
     let lines: Vec<&str> = text.lines().collect();
     let cases: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].starts_with("PASS ") || lines[i].starts_with("FAIL "))
+        .filter(|&i| {
+            lines[i].starts_with("test ")
+                && (lines[i].ends_with(" ... ok") || lines[i].ends_with(" ... FAILED"))
+        })
         .collect();
     assert!(!cases.is_empty(), "{text}");
     for i in cases {
         assert!(
-            i > 0
-                && lines[i - 1].starts_with("ASSUME ")
-                && lines[i - 1].contains("returning-mailbox.test.toml: subject Main (OBJD #")
-                && lines[i - 1].ends_with(") replaced by an idle loop (idle_main)"),
+            lines[i].contains("returning-mailbox.test.toml::")
+                && lines
+                    .get(i + 1)
+                    .is_some_and(|l| l.starts_with("    ASSUME: subject Main (OBJD #")
+                        && l.ends_with(") replaced by an idle loop (idle_main)")),
             "{text}"
         );
     }
@@ -123,15 +146,7 @@ fn a_directory_runs_every_spec_below_it() {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         assert!(text.contains(&name), "{name} missing from:\n{text}");
     }
-    let total: usize = text
-        .lines()
-        .last()
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let total = passed_count(&text);
     assert!(total >= 25, "{text}");
 }
 
@@ -170,8 +185,8 @@ expect = {{ result = false, attrs = {{ power = 0 }}, sounds = [] }}
     let out = sims_antics(&[&spec]);
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("PASS ") && text.contains(": right"), "{text}");
-    assert!(text.contains("FAIL ") && text.contains(": wrong"), "{text}");
+    assert!(text.contains("::right ... ok\n"), "{text}");
+    assert!(text.contains("::wrong ... FAILED\n"), "{text}");
     assert_contains_all(
         &text,
         &[
@@ -180,7 +195,11 @@ expect = {{ result = false, attrs = {{ power = 0 }}, sounds = [] }}
             "    sounds: expected [], got [\"open_tv_click\"]",
         ],
     );
-    assert_eq!(text.lines().last(), Some("1 passed, 1 failed"), "{text}");
+    assert_eq!(
+        text.lines().last(),
+        Some("test result: FAILED. 1 passed; 1 failed; 0 filtered out"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -198,13 +217,13 @@ fn a_broken_spec_is_reported_and_fails_the_run() {
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("ERROR ") && text.contains("nowhere.antics"),
+        text.contains("error: ") && text.contains("nowhere.antics"),
         "{text}"
     );
     assert!(text.contains("unknown key 'bogus'"), "{text}");
     assert_eq!(
         text.lines().last(),
-        Some("0 passed, 0 failed, 2 file(s) could not run"),
+        Some("test result: FAILED. 0 passed; 0 failed; 0 filtered out; 2 files could not run"),
         "{text}"
     );
 }
@@ -215,7 +234,7 @@ fn an_empty_directory_is_an_error() {
     let out = sims_antics(&[&dir]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("no *.test.toml files"),
+        String::from_utf8_lossy(&out.stderr).contains("no .antics or *.test.toml files under"),
         "{out:?}"
     );
 }
@@ -230,6 +249,13 @@ fn the_synthetic_stub_spec_passes() {
     let out = sims_antics(&[&spec]);
     let text = stdout(&out);
     assert!(out.status.success(), "{text}\n{out:?}");
-    assert!(text.contains(": pushing Poke on the Sim"), "{text}");
-    assert_eq!(text.lines().last(), Some("5 passed, 0 failed"), "{text}");
+    assert!(
+        text.contains("::pushing Poke on the Sim ... ok\n"),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().last(),
+        Some("test result: ok. 5 passed; 0 failed; 0 filtered out"),
+        "{text}"
+    );
 }
