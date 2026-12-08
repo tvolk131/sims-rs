@@ -687,10 +687,12 @@ impl Model {
     }
 
     /// In behavioral mode, the final `text` with called trees' scratch argument words as
-    /// locals ([`scratch_param_fixes`]), each tree's kept as
+    /// locals, or their dead stores gone ([`scratch_param_fixes`]), each tree's kept as
     /// [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof, `Identical` trees untouched,
     /// every reported verdict unchanged, no lint rule reporting more). The local takes a frame
-    /// word, so a tree tried drops its `locals = N` pin.
+    /// word, so a tree tried drops its `locals = N` pin. The deletions go first, then the
+    /// locals together, then (where that batch keeps none, as when one local is read before
+    /// any store and does not build) up to [`SCRATCH_ALONE`] of them one at a time.
     pub(super) fn demote_scratch_params(
         &self,
         text: String,
@@ -700,10 +702,35 @@ impl Model {
         if !self.behavioral || !text.contains("param[") {
             return (text, recompiled, checks);
         }
-        let fixes = scratch_param_fixes(&text);
-        self.behavioral_fixes(text, (recompiled, checks), cache, fixes, true)
+        // The fixes that only delete stores first: a fix that declares a local may not build
+        // (a word read before any store), and a batch that does not build keeps none. So
+        // the locals, where their batch keeps nothing, go one at a time (a few).
+        let (dead, locals): (Vec<_>, Vec<_>) = scratch_param_fixes(&text)
+            .into_iter()
+            .partition(|f| f.edits.iter().all(|e| e.replacement.is_empty()));
+        let (text, recompiled, checks) =
+            self.behavioral_fixes(text, (recompiled, checks), cache, dead, true);
+        let one_by_one = locals.len() > 1 && locals.len() <= SCRATCH_ALONE;
+        let before = text.clone();
+        let mut out =
+            self.behavioral_fixes(text, (recompiled, checks), cache, locals.clone(), true);
+        if one_by_one && out.0 == before {
+            // One fix a tree, and trees do not overlap: from the last back, a kept fix moves
+            // no earlier fix's text.
+            let mut locals = locals;
+            locals.sort_by_key(|f| std::cmp::Reverse(f.edits.iter().map(|e| e.start).min()));
+            for fix in locals {
+                let (text, recompiled, checks) = out;
+                out = self.behavioral_fixes(text, (recompiled, checks), cache, vec![fix], true);
+            }
+        }
+        out
     }
 }
+
+/// The most scratch-local fixes [`Model::demote_scratch_params`] tries one at a time, where
+/// their joint batch keeps none.
+const SCRATCH_ALONE: usize = 16;
 
 /// Builds [`Model::name_param_words`] may spend halving a file whose rewrites do not all
 /// build the same.

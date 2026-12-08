@@ -87,9 +87,19 @@ fn a_scratch_word_read_before_it_is_stored_stays_a_parameter() {
         return true;
     }
 
+    #[bhav(id = 4302, args = 1)]
+    fn stored(&mut self) -> bool {
+        raw {
+            @n0: expr(param[0] := 5) -> true: @n1, false: @n1;
+            @n1: expr(my.attr[1] := param[0]) -> true: true, false: true;
+        }
+        return true;
+    }
+
     #[bhav(id = 4300)]
     fn work(&mut self) {
         let _ = self.helper();
+        let _ = self.stored();
     }
 ",
     );
@@ -99,6 +109,10 @@ fn a_scratch_word_read_before_it_is_stored_stays_a_parameter() {
         let helper = tree(&lifted, 4301);
         assert!(!helper.contains("scratch_"), "{lifted}");
         assert!(helper.contains(": i16"), "{lifted}");
+        // The word stored before it is read is a local, though the other tree's local
+        // would not build (so the two are tried apart).
+        let stored = tree(&lifted, 4302);
+        assert_eq!(stored.contains("scratch_0"), behavioral, "{lifted}");
     }
 }
 

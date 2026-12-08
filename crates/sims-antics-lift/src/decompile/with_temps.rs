@@ -16,9 +16,11 @@
 //! the same bytes (it builds the very nodes `f(temps)` and `temps(..)` build).
 //!
 //! A word staged into the temp of a `#[temp(k)]` binding in scope is stored by name
-//! (`roll = v;`): the binding's register may not be named by number. A `#[temp(k)]`
-//! parameter takes no store (one makes it a local copy, which builds other bytes), so such a
-//! call is left to the typed pass.
+//! (`roll = v;`): a `mut` binding's register may not be named by number. A `#[temp(k)]`
+//! parameter takes no store by name (one makes it a local copy, which builds other bytes).
+//! A call no by-name spelling keeps is tried once more storing every word by number
+//! (`temp[k] = v;`, which the compiler takes beside a binding that is not `mut`), so a
+//! by-name store that builds other bytes does not strand the call.
 
 use super::*;
 use sims_antics::v2::lexer::{Token, TokenKind as K, tokenize};
@@ -120,7 +122,7 @@ impl<'a> Src<'a> {
         self.is_unsafe_brace(k)
             && !matches!(
                 k.checked_sub(2).and_then(|p| self.kind(p)),
-                Some(K::Semicolon | K::LBrace | K::RBrace) | None
+                Some(K::Semicolon | K::LBrace | K::RBrace | K::RawBlock(_)) | None
             )
     }
 
@@ -154,8 +156,21 @@ impl<'a> Src<'a> {
         let mut s = k;
         while s > b + 1 {
             let p = s - 1;
+            // An `unsafe { }` expression's braces are inside the statement.
+            let expr_brace = |q: usize| {
+                let open = if self.kind(q) == Some(&K::RBrace) {
+                    self.tree.pair.get(&q).copied()
+                } else {
+                    Some(q)
+                };
+                open.is_some_and(|o| self.is_unsafe_expr(o))
+            };
             if self.tree.encl[p] == Some(b)
-                && matches!(self.kind(p), Some(K::Semicolon | K::RBrace | K::LBrace))
+                && matches!(
+                    self.kind(p),
+                    Some(K::Semicolon | K::RBrace | K::LBrace | K::RawBlock(_))
+                )
+                && !expr_brace(p)
             {
                 break;
             }
@@ -311,13 +326,13 @@ struct Site {
 /// Each pass-through call left in `text` (`f(.., temps)`, `f(.., temps(..))`) written with
 /// `call_with_temps!(<call>)`, one group per call (see the module docs). Calls nested in
 /// another's arguments are left to the next round (their ranges overlap).
-pub(super) fn with_temps_groups(text: &str) -> Vec<Vec<Rewrite>> {
+pub(super) fn with_temps_groups(text: &str, by_number: bool) -> Vec<Vec<Rewrite>> {
     let Some(src) = Src::new(text) else {
         return Vec::new();
     };
     let mut sites: Vec<Site> = pass_throughs(&src)
         .iter()
-        .filter_map(|p| site(&src, p))
+        .filter_map(|p| site(&src, p, by_number))
         .collect();
     // Disjoint sites only: an inner call's first.
     sites.sort_by_key(|s| (s.span.end - s.span.start, s.span.start));
@@ -443,8 +458,10 @@ pub(super) fn pass_throughs(src: &Src) -> Vec<PassThrough> {
         .collect()
 }
 
-/// The rewrites for the pass-through `p`.
-fn site(src: &Src, p: &PassThrough) -> Option<Site> {
+/// The rewrites for the pass-through `p`. `by_number` stores each word as `temp[k] = v`,
+/// even one a `#[temp(k)]` binding in scope holds (the compiler takes that while the binding
+/// is not `mut`; the build decides).
+fn site(src: &Src, p: &PassThrough, by_number: bool) -> Option<Site> {
     let (head, c, i) = (p.head, p.close, p.temps);
     let wrapped = format!(
         "call_with_temps!({})",
@@ -460,6 +477,8 @@ fn site(src: &Src, p: &PassThrough) -> Option<Site> {
         let k = u8::try_from(n).ok()?;
         match src.binding_at(i, k) {
             Some((name, _)) if a == b && value == name => {}
+            _ if by_number && value.replace(' ', "") == format!("temp[{n}]") => {}
+            _ if by_number => stores.push((true, format!("temp[{n}] = {value}; "))),
             // A store into a `#[temp(k)]` parameter makes the parameter a local copy (other
             // bytes), and its temp may not be named by number: no spelling.
             Some((_, decl))
@@ -641,22 +660,30 @@ impl Model {
     pub(super) fn with_temps_calls(&self, mut text: String, iff_bytes: &[u8]) -> String {
         let mutable = |t: String| polish::with_needed_mut(&t).unwrap_or(t);
         for _ in 0..WITH_TEMPS_ROUNDS {
-            if !text.contains("temps") {
+            let mut changed = false;
+            // By name first; what that leaves, by number.
+            for by_number in [false, true] {
+                if !text.contains("temps") {
+                    break;
+                }
+                let groups = with_temps_groups(&text, by_number);
+                if groups.is_empty() {
+                    continue;
+                }
+                self.refresh_incremental_base(&text, iff_bytes);
+                let base = text.clone();
+                let ok = |g: &[Vec<Rewrite>]| {
+                    self.same_bytes(&mutable(apply_groups(&base, g)), iff_bytes)
+                };
+                let kept = keep_joint(&groups, &ok, WITH_TEMPS_BUILDS);
+                if !kept.is_empty() {
+                    text = mutable(apply_groups(&base, &kept));
+                    changed = true;
+                }
+            }
+            if !changed {
                 break;
             }
-            let groups = with_temps_groups(&text);
-            if groups.is_empty() {
-                break;
-            }
-            self.refresh_incremental_base(&text, iff_bytes);
-            let base = text.clone();
-            let ok =
-                |g: &[Vec<Rewrite>]| self.same_bytes(&mutable(apply_groups(&base, g)), iff_bytes);
-            let kept = keep_joint(&groups, &ok, WITH_TEMPS_BUILDS);
-            if kept.is_empty() {
-                break;
-            }
-            text = mutable(apply_groups(&base, &kept));
         }
         let groups = unread_binding_groups(&text);
         if !groups.is_empty() {
@@ -678,7 +705,7 @@ mod tests {
     fn spell(text: &str) -> String {
         let mut text = text.to_owned();
         for _ in 0..WITH_TEMPS_ROUNDS {
-            let groups = with_temps_groups(&text);
+            let groups = with_temps_groups(&text, false);
             if groups.is_empty() {
                 break;
             }
@@ -752,6 +779,25 @@ mod tests {
         // A binding out of scope at the call is no store target.
         let text = "impl A {\n    fn f(&mut self) {\n        if c() {\n            #[temp(0)] let roll = 1;\n        }\n        g(temps(s));\n    }\n}\n";
         assert!(spell(text).contains("unsafe { temp[0] = s; call_with_temps!(g()); }"));
+    }
+
+    #[test]
+    fn by_number_stores_every_word_raw() {
+        let text = "impl A {\n    fn f(&self, #[temp(0)] w: i16) {\n        #[temp(1)] let roll = 1;\n        g(temps(3, temp[1]));\n        g(temps(w, random(2)));\n    }\n}\n";
+        let groups = with_temps_groups(text, true);
+        assert_eq!(
+            apply_groups(text, &groups),
+            "impl A {\n    fn f(&self, #[temp(0)] w: i16) {\n        #[temp(1)] let roll = 1;\n        unsafe { temp[0] = 3; call_with_temps!(g()); }\n        unsafe { temp[1] = random(2); call_with_temps!(g()); }\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn stores_follow_a_raw_block_and_precede_an_unsafe_condition() {
+        let text = "impl A {\n    fn f(&mut self) -> bool {\n        raw {\n            idle(1);\n        }\n        g(temps(1))?;\n        if unsafe { h(temps(2)) } {\n            true\n        } else {\n            false\n        }\n    }\n}\n";
+        assert_eq!(
+            spell(text),
+            "impl A {\n    fn f(&mut self) -> bool {\n        raw {\n            idle(1);\n        }\n        unsafe { temp[0] = 1; call_with_temps!(g())?; }\n        unsafe { temp[0] = 2; } if unsafe { call_with_temps!(h()) } {\n            true\n        } else {\n            false\n        }\n    }\n}\n"
+        );
     }
 
     #[test]
