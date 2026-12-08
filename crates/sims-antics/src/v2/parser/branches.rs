@@ -438,8 +438,18 @@ impl Parser {
     /// on any other condition, `if cond {} else { panic!() }` (one node for a comparison,
     /// the short-circuit branches of `&&` / `||`); `assert!(false)` is the error exit itself.
     /// A message (`assert!(c, "..")`) is refused: the error exit carries none.
+    ///
+    /// `assert_eq!(a, b)` and `assert_ne!(a, b)` are `assert!(a == b)` and `assert!(a != b)`:
+    /// the comparison is built from the two operands as written, so each is read once, as
+    /// in the `if a == b` it compiles to.
     pub(super) fn parse_assert_macro(&mut self) -> Result<Option<V2Stmt>> {
-        if !(self.is_ident("assert") && self.peek_at(1).kind == TokenKind::Bang) {
+        if self.peek_at(1).kind != TokenKind::Bang {
+            return Ok(None);
+        }
+        if self.is_ident("assert_eq") || self.is_ident("assert_ne") {
+            return self.parse_assert_cmp_macro().map(Some);
+        }
+        if !self.is_ident("assert") {
             return Ok(None);
         }
         let span = self.span();
@@ -504,6 +514,48 @@ impl Parser {
                 }],
             },
         }))
+    }
+
+    /// `assert_eq!(lhs, rhs)` / `assert_ne!(lhs, rhs)` at the macro name (v3.2 Wave 6E-1):
+    /// `if lhs == rhs {} else { panic!() }` (`!=` for `assert_ne!`), each operand read once.
+    fn parse_assert_cmp_macro(&mut self) -> Result<V2Stmt> {
+        let span = self.span();
+        let eq = self.is_ident("assert_eq");
+        let (name, op, via) = if eq {
+            ("assert_eq!", V2BinOp::Eq, ErrorExit::AssertEq)
+        } else {
+            ("assert_ne!", V2BinOp::Ne, ErrorExit::AssertNe)
+        };
+        self.bump(); // name
+        self.bump(); // '!'
+        self.expect(&TokenKind::LParen, &format!("'(' after '{name}'"))?;
+        let usage = format!("'{name}' takes two values to compare: '{name}(left, right);'");
+        if self.peek().kind == TokenKind::RParen {
+            return Err(Error::at(self.span(), usage));
+        }
+        let lhs = self.parse_expr()?;
+        if !self.eat(&TokenKind::Comma) || self.peek().kind == TokenKind::RParen {
+            return Err(Error::at(self.span(), usage));
+        }
+        let rhs = self.parse_expr()?;
+        if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+            return Err(Error::at(
+                self.span(),
+                format!("'{name}' takes no message: the SimAntics error exit (253) carries none"),
+            ));
+        }
+        self.expect(&TokenKind::RParen, "')'")?;
+        Ok(V2Stmt::If {
+            span,
+            cond: V2Expr::Binary {
+                span,
+                lhs: Box::new(lhs),
+                op,
+                rhs: Box::new(rhs),
+            },
+            then_body: Vec::new(),
+            else_body: vec![V2Stmt::ReturnError { span, via }],
+        })
     }
 
     /// A bare `break`, `continue`, `return`, `panic!()` or `return value` as a `match` arm

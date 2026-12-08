@@ -15,6 +15,11 @@ impl Parser {
                 continue;
             }
             let is_pub = self.eat_ident("pub");
+            if attrs.test.is_some() && self.is_ident("fn") {
+                let test = self.parse_test_fn(span, is_pub, &attrs, None)?;
+                self.tests.push(test);
+                continue;
+            }
             if self.is_ident("fn") {
                 attrs.only(&["inline"], "a top-level 'fn' (an inline helper)")?;
             } else if self.is_ident("extern") {
@@ -130,7 +135,11 @@ impl Parser {
         if let Some(&span) = self.tails.first() {
             return Err(Error::at(span, super::MISSING_SEMICOLON));
         }
-        Ok(V2File { uses, items })
+        Ok(V2File {
+            uses,
+            items,
+            tests: std::mem::take(&mut self.tests),
+        })
     }
 
     /// A function body; with `value`, a last expression without `;` is its `return`.

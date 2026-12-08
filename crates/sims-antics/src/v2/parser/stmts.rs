@@ -113,7 +113,9 @@ impl Parser {
     fn at_unsafe_tail(&self) -> bool {
         let opens_stmt = match &self.peek_at(2).kind {
             // `panic!` / `assert!` open a statement; `panic` / `assert` alone are names.
-            TokenKind::Ident(kw) if matches!(kw.as_str(), "panic" | "assert") => {
+            TokenKind::Ident(kw)
+                if matches!(kw.as_str(), "panic" | "assert" | "assert_eq" | "assert_ne") =>
+            {
                 self.peek_at(3).kind == TokenKind::Bang
             }
             TokenKind::Ident(kw) => matches!(

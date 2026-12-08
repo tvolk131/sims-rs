@@ -1,0 +1,82 @@
+// Wave 6E-1 inline tests (synthetic): `#[test] fn`s beside the trees they test. A production
+// build leaves them out; a test build (`compile_v2_object_file_with_tests`) adds one private
+// tree per test above the object's own trees.
+#[derive(Default)]
+struct Counter {
+    occupied: Mutex<()>,
+    n: i16,
+}
+
+impl Object for Counter {
+    const NAME: &str = "Counter";
+    const GUID: u32 = 0x7E00_6E10;
+}
+
+impl Counter {
+    #[bhav(id = 4400)]
+    fn bump(&mut self, sim: &mut Sim) -> bool {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        self.n += 1;
+        true
+    }
+
+    #[bhav(id = 4401)]
+    #[ret(temp = 0)]
+    fn twice(&mut self, by: i16) -> i16 {
+        by * 2
+    }
+
+    fn reset_n(&mut self) {
+        self.n = 0;
+    }
+
+    #[test]
+    fn bump_counts_once(&mut self, sim: &mut Sim) {
+        assert!(self.bump(sim));
+        assert_eq!(self.n, 1);
+        assert!(!self.occupied.is_locked());
+    }
+
+    #[test]
+    fn bump_on_a_held_mutex_fails(&mut self, sim: &mut Sim) -> bool {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        !self.bump(sim)
+    }
+
+    #[test]
+    fn twice_doubles(&mut self) {
+        assert_eq!(self.twice(21), 42);
+        assert_ne!(self.twice(1), 3);
+    }
+
+    #[test]
+    fn on_drop_runs_when_dropped(&mut self) {
+        self.reset_n();
+        let c = on_drop(|| {
+            self.n = 7;
+        });
+        assert_eq!(self.n, 0);
+        drop(c);
+        assert_eq!(self.n, 7);
+    }
+
+    #[test]
+    #[should_panic]
+    fn wrong_double_panics(&mut self) {
+        assert_eq!(self.twice(2), 5);
+    }
+
+    #[test]
+    fn failing_assert_ne(&mut self) {
+        assert_ne!(self.n, 0);
+    }
+}
+
+#[test]
+fn arithmetic_holds() {
+    assert_eq!(2 + 2, 4);
+}

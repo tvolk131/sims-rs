@@ -442,6 +442,31 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         }
         let compiles = compiled.is_some();
         let frames = frames.map(|f| verified_frames(f, compiled.as_deref()));
+        // The attribute slots the `#[test] fn`s use (v3.2 Wave 6E-1): a production build
+        // leaves them out, so a state only a test reads by slot is still used.
+        let mut self_attr_indices = self_attr_indices;
+        if !ast.tests.is_empty()
+            && compiles
+            && !matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms)
+        {
+            let built = match pack_config(input) {
+                Some(Ok((label, config))) => {
+                    sims_antics::v2::expand_v2_source_with_tests(&label, &input.source, &config)
+                }
+                Some(Err(e)) => Err(e),
+                None => sims_antics::v2::expand_v2_source_with_tests(
+                    &input.name,
+                    &input.source,
+                    &sims_antics::v2::PackResolverConfig::default(),
+                ),
+            };
+            if let Ok(Some(e)) = built {
+                self_attr_indices
+                    .entry(e.name.clone())
+                    .or_default()
+                    .extend(e.self_attr_indices.iter().copied());
+            }
+        }
         let mut cx = FileLinter {
             expr_syntax,
             file: &input.name,

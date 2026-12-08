@@ -110,6 +110,11 @@ pub(crate) struct ItemAttrs {
     pub functional: Vec<Span>,
     /// `#[callback(N, ..)]` on a `#[bhav] fn`, once per attribute (the parser reads them).
     pub callbacks: Vec<Span>,
+    /// `#[test]` on a `fn`: a test tree, built only by a test build (v3.2 Wave 6E-1).
+    pub test: Option<Span>,
+    /// `#[should_panic]` on a `#[test] fn`: the test passes when the tree takes the error
+    /// exit (v3.2 Wave 6E-1).
+    pub should_panic: Option<Span>,
 }
 
 /// Number of shared per-thread SimAntics temporaries (`temp[0..=7]`).
@@ -123,6 +128,12 @@ impl ItemAttrs {
         for attr in attrs {
             out.present.push((attr.name.clone(), attr.span));
             out.apply(attr)?;
+        }
+        if let (Some(span), None) = (out.should_panic, out.test) {
+            return Err(Error::at(
+                span,
+                "'#[should_panic]' marks a test: write it on a '#[test] fn' ('#[test] #[should_panic] fn name(..)')",
+            ));
         }
         Ok(out)
     }
@@ -234,6 +245,21 @@ impl ItemAttrs {
                     return Err(Error::at(span, "'#[rel_row]' takes no arguments"));
                 }
                 set_once(&mut self.rel_row, span, span, "#[rel_row]")?;
+            }
+            "test" => {
+                if args.is_some() {
+                    return Err(Error::at(span, "'#[test]' takes no arguments"));
+                }
+                set_once(&mut self.test, span, span, "#[test]")?;
+            }
+            "should_panic" => {
+                if args.is_some() {
+                    return Err(Error::at(
+                        span,
+                        "'#[should_panic]' takes no arguments: the SimAntics error exit (253) carries no message to match",
+                    ));
+                }
+                set_once(&mut self.should_panic, span, span, "#[should_panic]")?;
             }
             "derive" => {
                 let ok = matches!(
@@ -518,7 +544,7 @@ impl ItemAttrs {
                 return Err(Error::at(
                     span,
                     format!(
-                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, param, temp, addr, bcon, strings, mac_resource, pad4, or cancel_on_abort)"
+                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, param, temp, addr, bcon, strings, mac_resource, pad4, cancel_on_abort, test, or should_panic)"
                     ),
                 ));
             }

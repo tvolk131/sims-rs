@@ -509,6 +509,23 @@ fn apply_verified_fixes_with_mode(
             0,
         ));
     }
+    // The `#[test] fn`s (v3.2 Wave 6E-1), which the production build leaves out: a fix keeps
+    // them, and keeps their test build building (to the same bytes where bytes are kept).
+    let pack = match pack_config(input) {
+        Some(config) => config.ok(),
+        None => None,
+    };
+    let Some(tests) = TestState::of(input, pack.as_ref(), &input.source) else {
+        return Ok((
+            AppliedFixPlan {
+                source: input.source.clone(),
+                edits_applied: 0,
+                imports_added: 0,
+            },
+            Vec::new(),
+            selected.len(),
+        ));
+    };
     let baseline_bytes = match mode {
         FixVerifyMode::Compiles => None,
         FixVerifyMode::SameBytes => {
@@ -539,6 +556,14 @@ fn apply_verified_fixes_with_mode(
             pack_dir: input.pack_dir.clone(),
         };
         let compiled_bytes = compile_v2_input_bytes(&candidate)?;
+        if !tests.admits(
+            input,
+            pack.as_ref(),
+            &candidate.source,
+            mode == FixVerifyMode::SameBytes,
+        ) {
+            return None;
+        }
         if let Some(expected) = &baseline_bytes
             && &compiled_bytes != expected
         {

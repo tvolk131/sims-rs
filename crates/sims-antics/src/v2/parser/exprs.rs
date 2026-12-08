@@ -566,6 +566,14 @@ impl Parser {
                         tok.span,
                         "'assert!(cond)' is not a value: it is a statement ('assert!(cond);')",
                     )),
+                    "assert_eq" | "assert_ne" if self.peek().kind == TokenKind::Bang => {
+                        Err(Error::at(
+                            tok.span,
+                            format!(
+                                "'{s}!(left, right)' is not a value: it is a statement ('{s}!(left, right);')"
+                            ),
+                        ))
+                    }
                     "panic" if self.peek().kind == TokenKind::Bang => Err(Error::at(
                         tok.span,
                         "'panic!()' is not a value: it is a statement ('panic!();') or a diverging branch ('else { panic!() }', '_ => panic!(),')",

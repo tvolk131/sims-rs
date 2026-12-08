@@ -7,7 +7,7 @@ use crate::error::{Error, Result, Span};
 use crate::manifest::{TomlValue, parse_toml};
 use crate::v2::ast::{
     AbiParamSlot, BitflagsDecl, ConstDecl, EnumDecl, ExternBconDecl, ExternFnDecl, ExternModDecl,
-    FnDecl, ObjectDecl, ReturnAbi, TemplateDecl, V2File, V2Item, V2Type,
+    FnDecl, ObjectDecl, ObjectMember, ReturnAbi, TemplateDecl, TestDecl, V2File, V2Item, V2Type,
 };
 use crate::v2::parser::parse_v2_for_loading;
 use std::collections::{BTreeMap, BTreeSet};
@@ -281,6 +281,84 @@ pub fn resolve_v2_source(
         loading_stack: Vec::new(),
     };
     loader.resolve_module(root_name.to_owned(), file, true)
+}
+
+/// [`resolve_v2_source`] for a test build (v3.2 Wave 6E-1): the root file's `#[test] fn`s
+/// become private trees of their object, pinned in source order to the IDs from
+/// `first_test_id` up, and are returned with those pins. Imported modules' tests are left
+/// out, as every build leaves them out.
+pub(crate) fn resolve_v2_source_with_tests(
+    root_name: &str,
+    source: &str,
+    config: &PackResolverConfig,
+    first_test_id: u16,
+) -> Result<(ResolvedModule, Vec<TestDecl>)> {
+    let mut file = parse_v2_for_loading(source, false).map_err(|e| e.with_context(root_name))?;
+    let tests = attach_tests(&mut file, first_test_id).map_err(|e| e.with_context(root_name))?;
+    let mut loader = ModuleLoader {
+        config,
+        loaded: BTreeMap::new(),
+        loading_stack: Vec::new(),
+    };
+    let resolved = loader.resolve_module(root_name.to_owned(), file, true)?;
+    Ok((resolved, tests))
+}
+
+/// Moves `file`'s tests into their objects as `#[bhav] fn` trees pinned from `first_id`.
+fn attach_tests(file: &mut V2File, first_id: u16) -> Result<Vec<TestDecl>> {
+    let mut tests = std::mem::take(&mut file.tests);
+    let objects = file
+        .items
+        .iter()
+        .filter(|i| matches!(i, V2Item::Object(_)))
+        .count();
+    let mut next = first_id;
+    for test in &mut tests {
+        let id = next;
+        if !(4096..=8191).contains(&id) {
+            return Err(Error::at(
+                test.span,
+                format!(
+                    "no private BHAV ID is left for test '{}': the object's trees and the tests before it fill 4096..=8191",
+                    test.name()
+                ),
+            ));
+        }
+        next = next.saturating_add(1);
+        let object = file.items.iter_mut().find_map(|i| match i {
+            V2Item::Object(o)
+                if test.owner.is_none() || o.type_name.as_deref() == test.owner.as_deref() =>
+            {
+                Some(o)
+            }
+            _ => None,
+        });
+        let object = match (object, &test.owner) {
+            (Some(o), Some(_)) => o,
+            (Some(o), None) if objects == 1 => o,
+            (_, None) => {
+                return Err(Error::at(
+                    test.span,
+                    format!(
+                        "a top-level '#[test] fn' runs in its file's object, and this file declares {objects} (move test '{}' into its object's 'impl Name' block)",
+                        test.name()
+                    ),
+                ));
+            }
+            (None, Some(owner)) => {
+                return Err(Error::at(
+                    test.span,
+                    format!(
+                        "test '{}' is in 'impl {owner}', which is no object of this file",
+                        test.name()
+                    ),
+                ));
+            }
+        };
+        test.tree.pinned_id = Some(id);
+        object.members.push(ObjectMember::Tree(test.tree.clone()));
+    }
+    Ok(tests)
 }
 
 /// Maximum transitive module import nesting depth.

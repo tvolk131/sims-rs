@@ -1,0 +1,32 @@
+# Wave 6E-1 VM specs: the production trees of a file that holds `#[test] fn`s. The production
+# build leaves the tests out, so these run the same trees the file builds without them. (The
+# `#[test] fn`s themselves run from a test build, which this runner does not make yet.)
+# Synthetic. Run with `sims-antics test crates/sims-antics/tests/vm`.
+
+[subject]
+antics = "wave6e1-inline-tests.antics"
+
+[sim]
+motives = { comfort = 50 }
+
+[[test]]
+name = "bump takes the free mutex, counts once, and unlocks"
+tree = "bump"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, n = 1 } }
+
+[[test]]
+name = "bump on a held mutex returns false"
+tree = "bump"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { occupied = 1 } }
+expect = { result = false, attrs = { occupied = 1, n = 0 } }
+
+[[test]]
+name = "twice doubles its argument"
+tree = "twice"
+me = "object"
+params = [21]
+expect = { result = true, temps = { 0 = 42 } }

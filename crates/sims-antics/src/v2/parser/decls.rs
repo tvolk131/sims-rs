@@ -150,6 +150,14 @@ impl Parser {
                 ));
             }
             if ty == V2Type::Sim {
+                if let Some(sspan) = attrs.stack_obj {
+                    return Err(Error::at(
+                        sspan,
+                        format!(
+                            "'{name}: Sim' selects the frame context and takes no '#[stack_obj]' (the stack object is an 'Object': '#[stack_obj] o: Object')"
+                        ),
+                    ));
+                }
                 if let Some((tspan, _)) = attrs.temp {
                     return Err(Error::at(
                         tspan,
@@ -646,6 +654,135 @@ impl Parser {
             interactions: Vec::new(),
             callbacks: Vec::new(),
             is_pub: false,
+        })
+    }
+
+    /// A `#[test] fn` from its `fn` (`pub`, at `span`, already read): `fn name([&self |
+    /// &mut self[, sim: &Sim | sim: &mut Sim]][, lot / world / neighborhood contexts])
+    /// [-> bool] { .. }` (v3.2 Wave 6E-1, [`TestDecl`]). `owner` is the struct of the
+    /// inherent `impl` it is in.
+    pub(super) fn parse_test_fn(
+        &mut self,
+        span: Span,
+        is_pub: bool,
+        attrs: &ItemAttrs,
+        owner: Option<String>,
+    ) -> Result<TestDecl> {
+        let test_span = attrs.test.unwrap_or(span);
+        // `#[bhav]`, `#[interaction]`, `#[functional]`, `#[callback]` and the rest are refused
+        // here: a test is a tree of its own that only the test runner runs.
+        attrs.only(&["test", "should_panic"], "a '#[test] fn'")?;
+        if is_pub {
+            return Err(Error::at(
+                span,
+                "a '#[test] fn' is not 'pub': only a test build runs it",
+            ));
+        }
+        let kw_span = self.bump().span; // `fn`
+        self.bound_vars.clear();
+        let (ident, ident_span) = self.expect_ident("test function name")?;
+        if self.tests.iter().any(|t| t.name == ident) {
+            return Err(Error::at(ident_span, format!("duplicate test '{ident}'")));
+        }
+        let what = format!("'#[test] fn {ident}'");
+        if self.peek().kind != TokenKind::LParen {
+            return Err(Error::at(
+                self.span(),
+                format!(
+                    "expected '(' after {what} (write 'fn {ident}()', 'fn {ident}(&mut self)' or 'fn {ident}(&mut self, sim: &mut Sim)')"
+                ),
+            ));
+        }
+        let params_span = self.span();
+        let (receiver, sim_binding, ctx, params) = self.parse_abi_params(&what, true, true)?;
+        if let Some(p) = params.first() {
+            return Err(Error::at(
+                p.span,
+                format!(
+                    "{what} takes no value parameters, since the test runner passes none (it takes '&self' or '&mut self', a 'sim: &mut Sim' to run as, and the 'lot', 'world' and 'neighborhood' contexts)"
+                ),
+            ));
+        }
+        if let Some(c) = ctx
+            .contexts
+            .iter()
+            .find(|c| matches!(c.cap, Capability::Actor | Capability::Advert))
+        {
+            return Err(Error::at(
+                c.span,
+                format!(
+                    "{what} cannot take '{}: &{}': a test runs on its object (as a Sim with 'sim'), and declares only the 'lot', 'world' and 'neighborhood' contexts",
+                    c.cap.param_name(),
+                    c.cap.type_name()
+                ),
+            ));
+        }
+        if sim_binding.is_some() && receiver == SelfReceiver::None {
+            return Err(Error::at(
+                params_span,
+                format!(
+                    "{what} runs as a Sim on its object, so it takes '&self' or '&mut self' first ('fn {ident}(&mut self, sim: &mut Sim)')"
+                ),
+            ));
+        }
+        let ret = if self.eat(&TokenKind::Arrow) {
+            let ret_span = self.span();
+            let ty = self.parse_type()?;
+            if ty != V2Type::Bool {
+                return Err(Error::at(
+                    ret_span,
+                    format!(
+                        "a '#[test] fn' returns nothing or 'bool' (whether it passed), not '{}'",
+                        ty.display_name()
+                    ),
+                ));
+            }
+            if let Some(sp) = attrs.should_panic {
+                return Err(Error::at(
+                    sp,
+                    format!(
+                        "a '#[should_panic]' test passes only through the error exit, so it returns nothing (drop '-> bool' from {what})"
+                    ),
+                ));
+            }
+            ReturnAbi::Bool
+        } else {
+            ReturnAbi::Void
+        };
+        let (body, frame) =
+            self.parse_tree_body(None, |p| p.parse_fn_body(ret != ReturnAbi::Void))?;
+        if let Some(f) = &frame {
+            return Err(Error::at(
+                f.span,
+                format!("{what} takes no 'dead_nodes' footer"),
+            ));
+        }
+        let tree_name = TestDecl::tree_name(&ident);
+        Ok(TestDecl {
+            span: test_span,
+            owner,
+            should_panic: attrs.should_panic.is_some(),
+            name: ident,
+            tree: TreeMemberDecl {
+                span: kw_span,
+                pinned_id: None,
+                label: tree_name.clone(),
+                ident: tree_name,
+                receiver,
+                sim_binding,
+                // Without `sim` the runner runs it as the object (`CompiledTest::needs_sim`),
+                // with or without a receiver.
+                inherit_context: false,
+                ctx,
+                params,
+                ret,
+                body,
+                frame: None,
+                cursor_param: false,
+                interactions: Vec::new(),
+                callbacks: Vec::new(),
+                is_pub: false,
+            },
         })
     }
 

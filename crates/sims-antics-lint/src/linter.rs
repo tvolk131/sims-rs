@@ -264,6 +264,7 @@ impl FileLinter<'_> {
                     self.air_consts = air_consts(file, &o.members);
                     self.guid_scope = guid_scope(file, Some(o));
                     self.lint_members(&o.members, false);
+                    self.lint_tests(file, o);
                     self.template_lifecycle_hooks.clear();
                     self.callables = file_wide;
                     self.own_callables = own_file_wide;
@@ -301,6 +302,74 @@ impl FileLinter<'_> {
             }
         }
         self.prefer_void_fn(file);
+    }
+
+    /// The bodies of `o`'s `#[test] fn`s (v3.2 Wave 6E-1): those of its `impl` blocks, and
+    /// the top-level ones when it is the file's only object. They get the lints a tree's body
+    /// gets, in the object's scope. They are never dead (only a test build runs them, and the
+    /// test runner runs each), and a `-> bool` test answers whether it passed, so the tree
+    /// rules about who calls a tree, its frame and its result are left out.
+    fn lint_tests(&mut self, file: &V2File, o: &ObjectDecl) {
+        let only = file
+            .items
+            .iter()
+            .filter(|i| matches!(i, V2Item::Object(_)))
+            .count()
+            == 1;
+        let mine: Vec<ObjectMember> = file
+            .tests
+            .iter()
+            .filter(|test| match &test.owner {
+                Some(owner) => o.type_name.as_ref() == Some(owner),
+                None => only,
+            })
+            .map(|test| ObjectMember::Tree(test.tree.clone()))
+            .collect();
+        if mine.is_empty() {
+            return;
+        }
+        // The member-list passes the production members get, but `explicit_contexts` (a
+        // test's contexts are its own) and the item rules of `lint_members`.
+        if self.quarantine {
+            self.quarantine_raw_registers(&mine);
+        }
+        if self.cursor_handles {
+            self.cursor_handles(&mine);
+        }
+        if self.cursor_walks {
+            self.cursor_walks(&mine);
+        }
+        if self.cursor_targets {
+            self.cursor_targets(&mine);
+        }
+        if self.temp_args {
+            self.temp_args(&mine);
+        }
+        if self.temp_bindings {
+            self.temp_bindings(&mine);
+        }
+        for t in mine.iter().filter_map(|m| match m {
+            ObjectMember::Tree(t) => Some(t),
+            _ => None,
+        }) {
+            // No label: no production tree's frame is the test's.
+            self.enter_tree(None, "", &t.body);
+            let sim = t.sim_binding.is_some();
+            self.enter_context(
+                t.sim_binding.iter().map(String::as_str),
+                sim || t.inherit_context,
+                !sim && !t.inherit_context,
+            );
+            self.void_tail = matches!(t.ret, ReturnAbi::Void)
+                .then(|| tail_if(&t.body, None))
+                .flatten();
+            self.lint_body(&t.body, BodyCx { sim });
+            self.void_tail = None;
+            if matches!(t.ret, ReturnAbi::Void) {
+                self.needless_return(&t.body, None);
+            }
+            self.leave_context();
+        }
     }
 
     fn lint_fn(&mut self, f: &FnDecl) {
