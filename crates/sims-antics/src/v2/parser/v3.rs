@@ -389,6 +389,8 @@ impl Parser {
                         ));
                     }
                     FieldTy::Pad(1)
+                } else if tname == "Mutex" {
+                    FieldTy::State(StateType::Mutex(self.parse_mutex_inner(tspan)?))
                 } else {
                     FieldTy::State(match tname.as_str() {
                         "bool" => StateType::Bool,
@@ -424,6 +426,26 @@ impl Parser {
             at,
         });
         Ok(())
+    }
+
+    /// The `<()>` / `<ObjectId>` after a field type `Mutex`.
+    fn parse_mutex_inner(&mut self, tspan: Span) -> Result<MutexInner> {
+        const WHAT: &str = "a 'Mutex' field is 'Mutex<()>' (held or free) or 'Mutex<ObjectId>' (free, or the holder's ID)";
+        if !self.eat(&TokenKind::Lt) {
+            return Err(Error::at(tspan, WHAT));
+        }
+        let inner = if self.eat(&TokenKind::LParen) {
+            self.expect(&TokenKind::RParen, "')'")?;
+            MutexInner::Unit
+        } else if self.eat_ident("ObjectId") {
+            MutexInner::ObjectId
+        } else {
+            return Err(Error::at(self.span(), WHAT));
+        };
+        if !self.eat(&TokenKind::Gt) {
+            return Err(Error::at(self.span(), WHAT));
+        }
+        Ok(inner)
     }
 
     /// `impl Name { .. }`, `impl Default for Name { .. }`, `impl Object for Name { .. }` or

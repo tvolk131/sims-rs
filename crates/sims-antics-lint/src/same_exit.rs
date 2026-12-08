@@ -60,9 +60,12 @@ impl FileLinter<'_> {
         };
         let between = &rest[k + 1..];
         if between.len() > SHORT_BODY
-            || between
-                .iter()
-                .any(|s| matches!(s, V2Stmt::RawAir { .. } | V2Stmt::Defer { .. }))
+            || between.iter().any(|s| {
+                matches!(
+                    s,
+                    V2Stmt::RawAir { .. } | V2Stmt::Defer { .. } | V2Stmt::Guard { .. }
+                )
+            })
         {
             return;
         }

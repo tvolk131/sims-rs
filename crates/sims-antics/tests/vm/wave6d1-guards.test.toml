@@ -1,0 +1,142 @@
+# Wave 6D-1 VM specs: guards drop on every exit (fallthrough, return, break, `?`, `assert!`),
+# last first; `defuse` skips an `on_drop` closure; `drop` releases at once. Synthetic.
+# Run with `sims-antics test crates/sims-antics/tests/vm`.
+
+[subject]
+antics = "wave6d1-guards.antics"
+
+[sim]
+motives = { comfort = 50 }
+
+[[test]]
+name = "let-else locks, runs, unlocks"
+tree = "t_sit"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, n = 1 } }
+
+[[test]]
+name = "let-else on a held mutex returns false and leaves it held"
+tree = "t_sit"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { occupied = 1 } }
+expect = { result = false, attrs = { occupied = 1, n = 0 } }
+
+[[test]]
+name = "? on a held mutex is the error exit"
+tree = "t_try"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { occupied = 1 } }
+expect = { result = "error", attrs = { occupied = 1, n = 0 } }
+
+[[test]]
+name = "? on a free mutex unlocks on fallthrough"
+tree = "t_try"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, n = 2 } }
+
+[[test]]
+name = "nested guards both unlock on an early return"
+tree = "t_user"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { m = 1 } }
+expect = { result = false, attrs = { occupied = 0, user = 0, n = 0 } }
+
+[[test]]
+name = "the inner try_lock failing unlocks the outer"
+tree = "t_user"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { occupied = 1 } }
+expect = { result = false, attrs = { occupied = 1, user = 0 } }
+
+[[test]]
+name = "nested guards unlock on success"
+tree = "t_user"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, user = 0, n = 3 } }
+
+[[test]]
+name = "break unlocks"
+tree = "t_loop"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { m = 4 } }
+expect = { result = true, attrs = { occupied = 0, n = 4 } }
+
+[[test]]
+name = "every pass unlocks"
+tree = "t_loop"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, n = 10 } }
+
+[[test]]
+name = "rollback runs on the early return"
+tree = "t_rollback"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { m = 1 } }
+expect = { result = false, attrs = { n = 7 } }
+
+[[test]]
+name = "defuse skips the rollback"
+tree = "t_rollback"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { n = 4 } }
+
+[[test]]
+name = "assert drops both guards before the error exit"
+tree = "t_assert"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { m = 1 } }
+expect = { result = "error", attrs = { occupied = 0, n = 5 } }
+
+[[test]]
+name = "assert passing runs the closure at the end"
+tree = "t_assert"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, n = 6 } }
+
+[[test]]
+name = "drop unlocks at once"
+tree = "t_drop"
+me = "sim"
+stack_obj = "object"
+expect = { result = false, attrs = { occupied = 0, n = 1 } }
+
+[[test]]
+name = "a held Mutex<ObjectId> reads as locked"
+tree = "t_held"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { user = 0 } }
+
+[[test]]
+name = "the holder is the Sim that took the mutex"
+tree = "t_holder"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { user = 0 } }
+
+[[test]]
+name = "drop leaves a later defer to the scope end"
+tree = "t_drop_defer"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, n = 1 } }
+
+[[test]]
+name = "defuse leaves a later defer to the scope end"
+tree = "t_defuse_defer"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { n = 1 } }

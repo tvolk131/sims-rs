@@ -7,6 +7,8 @@ mod analysis;
 mod combinators;
 mod dispatch;
 mod expr_stmt;
+mod guard;
+pub(in crate::v2::lower) use guard::unknown_method;
 mod lets;
 mod loops;
 mod option;
@@ -21,16 +23,32 @@ pub(in crate::v2::lower) use option::is_unwrap_adapter;
 impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_stmts(&mut self, stmts: &[V2Stmt]) -> Result<()> {
         let after_block = self.next_ignores_last_result;
+        // Guards a release below the top level of their scope consumed: the rest of this block
+        // returns on every path, so they are live again where the lowering goes on.
+        let mut released: Vec<&str> = Vec::new();
+        let mut res = Ok(());
         for (i, stmt) in stmts.iter().enumerate() {
             self.next_ignores_last_result =
                 self.stmts_ignore_last_result(&stmts[i + 1..], after_block);
+            if let V2Stmt::Release { nested: true, .. } = stmt {
+                match self.check_nested_release(stmt, &stmts[i + 1..]) {
+                    Ok(name) => released.push(name),
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
+                }
+            }
             if let Err(e) = self.lower_stmt(stmt) {
-                self.next_ignores_last_result = after_block;
-                return Err(e);
+                res = Err(e);
+                break;
             }
         }
+        for name in released.into_iter().rev() {
+            self.restore_released(name);
+        }
         self.next_ignores_last_result = after_block;
-        Ok(())
+        res
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {

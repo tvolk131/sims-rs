@@ -1,0 +1,129 @@
+// Wave 6D-1 VM specs (synthetic): every MutexGuard / ScopeGuard exit, run by
+// `sims-antics test crates/sims-antics/tests/vm` on a live sims-vm lot.
+#[derive(Default)]
+struct Bench {
+    occupied: Mutex<()>,
+    user: Mutex<ObjectId>,
+    n: i16,
+    m: i16,
+}
+
+impl Object for Bench {
+    const NAME: &str = "Bench";
+    const GUID: u32 = 0x7E00_6D20;
+}
+
+impl Bench {
+    #[bhav(id = 4301)]
+    fn t_sit(&mut self, sim: &mut Sim) -> bool {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        self.n = 1;
+        true
+    }
+
+    #[bhav(id = 4302)]
+    fn t_try(&mut self, sim: &mut Sim) {
+        let _g = self.occupied.try_lock()?;
+        self.n = 2;
+    }
+
+    #[bhav(id = 4303)]
+    fn t_user(&mut self, sim: &mut Sim) -> bool {
+        let Some(_g) = self.user.try_lock(sim.id) else {
+            return false;
+        };
+        let Some(_h) = self.occupied.try_lock() else {
+            return false;
+        };
+        if self.m == 1 {
+            return false;
+        }
+        self.n = 3;
+        true
+    }
+
+    #[bhav(id = 4304)]
+    fn t_loop(&mut self, sim: &mut Sim) {
+        while self.n < 10 {
+            let _g = self.occupied.try_lock()?;
+            self.n += 1;
+            if self.n == self.m {
+                break;
+            }
+        }
+    }
+
+    #[bhav(id = 4305)]
+    fn t_rollback(&mut self, sim: &mut Sim) -> bool {
+        let rollback = on_drop(|| {
+            self.n = 7;
+        });
+        if self.m == 1 {
+            return false;
+        }
+        rollback.defuse();
+        self.n = 4;
+        true
+    }
+
+    #[bhav(id = 4306)]
+    fn t_assert(&mut self, sim: &mut Sim) {
+        let _g = self.occupied.try_lock()?;
+        let _c = on_drop(|| {
+            self.n += 5;
+        });
+        assert!(self.m == 0);
+        self.n = 1;
+    }
+
+    #[bhav(id = 4307)]
+    fn t_drop(&mut self, sim: &mut Sim) -> bool {
+        let g = self.occupied.try_lock()?;
+        self.n = 1;
+        drop(g);
+        self.occupied.is_locked()
+    }
+
+    #[bhav(id = 4308)]
+    fn t_held(&mut self, sim: &mut Sim) -> bool {
+        let Some(_g) = self.user.try_lock(sim.id) else {
+            return false;
+        };
+        self.user.is_locked()
+    }
+
+    #[bhav(id = 4309)]
+    fn t_holder(&mut self, sim: &mut Sim) -> bool {
+        let Some(_g) = self.user.try_lock(sim.id) else {
+            return false;
+        };
+        let Some(h) = self.user.holder() else {
+            return false;
+        };
+        h == sim.id
+    }
+
+    #[bhav(id = 4310)]
+    fn t_drop_defer(&mut self, sim: &mut Sim) {
+        let g = self.occupied.try_lock()?;
+        defer {
+            self.n = 1;
+        }
+        drop(g);
+        self.n = 2;
+    }
+
+    #[bhav(id = 4311)]
+    fn t_defuse_defer(&mut self, sim: &mut Sim) {
+        let g = on_drop(|| {
+            self.n = 3;
+        });
+        defer {
+            self.n = 1;
+        }
+        g.defuse();
+        self.n = 2;
+    }
+}

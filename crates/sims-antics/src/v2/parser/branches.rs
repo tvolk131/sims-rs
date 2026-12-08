@@ -2,6 +2,49 @@
 
 use super::*;
 
+/// The `if` [`Parser::parse_if_stmt`] read: an `if let Some(g) = place.try_lock(..)` guard,
+/// a [`V2Stmt::IfLetSome`], or a plain [`V2Stmt::If`]. Out of line so the guard's
+/// temporaries do not grow the recursive parser's frame.
+#[inline(never)]
+fn if_stmt(
+    span: Span,
+    let_some: Option<(String, Option<Vec<String>>, Option<V2Type>)>,
+    cond: V2Expr,
+    then_body: Vec<V2Stmt>,
+    else_body: Vec<V2Stmt>,
+) -> Result<V2Stmt> {
+    let Some((name, tuple, ty)) = let_some else {
+        return Ok(V2Stmt::If {
+            span,
+            cond,
+            then_body,
+            else_body,
+        });
+    };
+    if let Some((place, holder)) = stmts::try_lock_call(&cond)? {
+        let name = stmts::guard_binding(span, &name, tuple.as_ref(), ty.as_ref())?;
+        return Ok(V2Stmt::Guard {
+            span,
+            name,
+            init: GuardInit::TryLock {
+                place,
+                holder,
+                on_locked: OnLocked::IfLet(else_body),
+            },
+            body: then_body,
+        });
+    }
+    Ok(V2Stmt::IfLetSome {
+        span,
+        name,
+        tuple,
+        ty,
+        init: cond,
+        then_body,
+        else_body,
+    })
+}
+
 impl Parser {
     pub(super) fn parse_if_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'if'
@@ -43,23 +86,7 @@ impl Parser {
         } else {
             Vec::new()
         };
-        if let Some((name, tuple, ty)) = let_some {
-            return Ok(V2Stmt::IfLetSome {
-                span,
-                name,
-                tuple,
-                ty,
-                init: cond,
-                then_body,
-                else_body,
-            });
-        }
-        Ok(V2Stmt::If {
-            span,
-            cond,
-            then_body,
-            else_body,
-        })
+        if_stmt(span, let_some, cond, then_body, else_body)
     }
 
     /// A match arm's body without braces: a statement (`return x;`), or an expression or

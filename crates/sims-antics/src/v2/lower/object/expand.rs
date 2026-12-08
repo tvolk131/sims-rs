@@ -851,10 +851,22 @@ pub(super) fn lower_object_with(
             StateType::Bool => ValueType::Bool,
             StateType::I16 => ValueType::I16,
             StateType::ObjectId => ValueType::ObjectId,
+            StateType::Mutex(inner) => ValueType::Mutex(*inner),
             StateType::Named(tname) => {
                 resolve_type_here(&V2Type::Named(tname.clone()), owner_mod, s.span)?
             }
         };
+        // A mutex starts free: `Init` clears it even in a slot with no initializer, and it takes
+        // no value in `impl Default`.
+        let is_mutex = matches!(resolved_ty, ValueType::Mutex(_));
+        if is_mutex && s.init.is_some() {
+            return Err(Error::at(
+                s.span,
+                format!(
+                    "the mutex '{sname}' starts free (0), so it takes no value in 'impl Default': leave it out"
+                ),
+            ));
+        }
         self_schema_states.insert(sname.clone(), (idx, resolved_ty.clone()));
         states.insert(
             sname.clone(),
@@ -863,7 +875,7 @@ pub(super) fn lower_object_with(
                 ty: resolved_ty,
                 init: s.init.clone(),
                 span: s.span,
-                skip_zero_init: s.slot.is_some() && s.init.is_none(),
+                skip_zero_init: s.slot.is_some() && s.init.is_none() && !is_mutex,
             },
         );
     }
@@ -1593,6 +1605,20 @@ pub(super) fn lower_object_with(
             main_block.as_slice(),
         ),
     ];
+    // A declared `reset` hook runs instead of the engine's rebuild (which zeroes the attributes
+    // and reruns `Init`), so it starts by freeing every mutex: the trees that held them are gone.
+    let mutex_clears: Vec<mir::Inst> = env
+        .state_order
+        .iter()
+        .map(|n| &env.states[n])
+        .filter(|st| matches!(st.ty, ValueType::Mutex(_)))
+        .map(|st| {
+            mir::Inst::set(
+                mir::Opnd::my_member("attr", st.attr_index),
+                mir::Opnd::Int(0),
+            )
+        })
+        .collect();
     let mut callback_specs = Vec::with_capacity(functionals.len() + 3);
     for (cb_index, tree_label, hook_name, tid_opt, blocks) in [
         (2usize, "Load", "load", load_id, &load_blocks),
@@ -1608,7 +1634,11 @@ pub(super) fn lower_object_with(
                 tree_label,
                 id: tid,
                 frame: frame_of(tree_label),
-                prefix: Vec::new(),
+                prefix: if hook_name == "reset" {
+                    mutex_clears.clone()
+                } else {
+                    Vec::new()
+                },
                 write: true,
             },
             blocks.as_slice(),

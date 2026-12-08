@@ -176,6 +176,17 @@ impl Parser {
                 self.tails_to_returns(then_body, used);
                 self.tails_to_returns(else_body, used);
             }
+            // A guard's scope ends its block; an `if let` guard's `else` is the other branch.
+            Some(V2Stmt::Guard { init, body, .. }) => {
+                self.tails_to_returns(body, used);
+                if let GuardInit::TryLock {
+                    on_locked: OnLocked::IfLet(else_body),
+                    ..
+                } = init
+                {
+                    self.tails_to_returns(else_body, used);
+                }
+            }
             Some(V2Stmt::Match { arms, .. }) => {
                 for arm in arms {
                     // A bare arm (`0 => 1,`) is the arm's value.

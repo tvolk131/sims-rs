@@ -680,6 +680,15 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
             // A trailing closure call like `.any(|p| { ... })` keeps `(` inline with the closure
             // header.
             Frame::Group
+        } else if text(o) == "("
+            && c >= o + 4
+            && is_punct(o + 1, "||")
+            && is_punct(c - 1, "}")
+            && partner[c - 1] == Some(o + 2)
+            && (o + 1..=o + 2).all(|k| toks[k].newlines_before == 0 && toks[k].leading.is_empty())
+        {
+            // `on_drop(|| { ... })` keeps `(` inline with the closure header too.
+            Frame::Group
         } else {
             let mut broken = false;
             for k in o + 1..=c {
@@ -789,7 +798,7 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
         if is_punct(i, "<")
             && (is_punct(i - 1, "::")
                 || (toks[i - 1].class == Class::Ident
-                    && matches!(text(i - 1), "Result" | "Option")))
+                    && matches!(text(i - 1), "Result" | "Option" | "Mutex" | "MutexGuard")))
         {
             let mut depth = 0usize;
             for j in i + 1..n {

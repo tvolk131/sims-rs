@@ -120,11 +120,12 @@ impl FileLinter<'_> {
                     | V2Stmt::LetSome { .. }
                     | V2Stmt::LetUninit { .. }
                     | V2Stmt::Defer { .. }
+                    | V2Stmt::Guard { .. }
             )
         }) || self.binds_const(self.unsafe_braces(*span));
         let fix = (!declares).then(|| self.unwrap_unsafe_fix(*span)).flatten();
         let help = if declares {
-            "the block ends the scope of what it declares (or runs a `defer` at its `}`): move those out, then drop `unsafe {` and its `}`".to_owned()
+            "the block ends the scope of what it declares (or runs a `defer` or a guard's drop at its `}`): move those out, then drop `unsafe {` and its `}`".to_owned()
         } else {
             "drop `unsafe {` and its `}`; the statements build the same nodes unwrapped".to_owned()
         };
@@ -559,6 +560,7 @@ impl FileLinter<'_> {
             | V2Stmt::IfLetSome { .. }
             | V2Stmt::Match { .. }
             | V2Stmt::Block { .. }
+            | V2Stmt::Guard { .. }
             | V2Stmt::WithLock { .. } => stmt_blocks(s)
                 .into_iter()
                 .any(|b| b.last().is_some_and(|l| self.holds_tail(l))),
@@ -629,6 +631,13 @@ impl FileLinter<'_> {
                 | V2Stmt::Block { .. }
                 | V2Stmt::If { .. }
                 | V2Stmt::Match { .. }
+                | V2Stmt::Guard {
+                    init: GuardInit::TryLock {
+                        on_locked: OnLocked::IfLet(_),
+                        ..
+                    },
+                    ..
+                }
         );
         let mut depth = 0i32;
         let mut i = self.token_at(stmt_span(s))?;

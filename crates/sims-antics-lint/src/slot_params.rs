@@ -400,6 +400,11 @@ impl Walk<'_> {
                 let state = self.after_expr_writes(lock_expr, state);
                 self.flow(body, state)
             }
+            // A guard is the `if` / block it means.
+            V2Stmt::Guard { .. } => match s.guard_view() {
+                Some(view) => self.flow(&view, state),
+                None => Some(state),
+            },
             V2Stmt::Break { .. } | V2Stmt::Continue { .. } => None,
             V2Stmt::Return { value, .. } => {
                 if let Some(v) = value {

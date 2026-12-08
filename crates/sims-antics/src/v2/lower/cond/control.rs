@@ -127,7 +127,7 @@ impl<'a> TreeLowerer<'a> {
                     self.emit_store(dst_local, ":=", &rv);
                     return Ok(());
                 }
-                Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
+                Err(crate::v2::lower::stmt::unknown_method(method, *span))
             }
             V2Expr::Call {
                 span,

@@ -332,6 +332,20 @@ impl<'a> Walker<'a, '_> {
                 self.block(body);
             }
             V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => self.block(body),
+            V2Stmt::Guard { init, body, .. } => {
+                // `try_lock` stores to its mutex word (and its glue again); the holder is read.
+                if let GuardInit::TryLock { place, holder, .. } = init {
+                    self.place(place, true);
+                    if let Some(h) = holder {
+                        self.expr(h);
+                    }
+                }
+                for b in init.bodies() {
+                    self.block(b);
+                }
+                self.block(body);
+            }
+            V2Stmt::Release { .. } => {}
             V2Stmt::While { cond, body, .. } => {
                 self.expr(cond);
                 self.block(body);
@@ -943,7 +957,8 @@ impl<'a> Walker<'a, '_> {
             }
             "has_bit" | "contains" | "intersects" | "is_empty" | "contains_all"
             | "contains_any" | "is_type" | "sims" | "objects" | "any" | "all" | "find" | "take"
-            | "count" | "filter" | "rev" | "abs" | "min" | "max" | "clamp" => {
+            | "count" | "filter" | "rev" | "abs" | "min" | "max" | "clamp" | "is_locked"
+            | "holder" => {
                 self.expr(receiver);
             }
             // `f(..).unwrap_or(d)` / `.is_some()`: the call reaches what its tree reaches;

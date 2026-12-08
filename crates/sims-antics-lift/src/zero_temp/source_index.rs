@@ -312,6 +312,8 @@ impl SourceIndex {
                 }
                 Some(start..self.tok_end(close)?)
             }
+            // Guards (Wave 6D-1) are not lifted yet: no exact range, so nothing is rewritten.
+            V2Stmt::Guard { .. } | V2Stmt::Release { .. } => None,
         }
     }
 

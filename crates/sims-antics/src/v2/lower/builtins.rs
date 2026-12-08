@@ -339,7 +339,15 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<Option<Call>> {
         if let Some(&(_, opcode)) = OP_BUILTINS.iter().find(|(n, _)| *n == fname) {
             if !args.is_empty() {
-                return Err(Error::at(span, format!("{fname}() takes no arguments")));
+                return Err(Error::at(
+                    span,
+                    if fname == "drop" {
+                        // The parser took `drop(g)` of a guard in scope as its release.
+                        "drop() (the Drop primitive) takes no arguments; 'drop(g)' releases a guard in scope ('let g = m.try_lock()?;', 'let g = on_drop(|| { .. });'), and this names none".to_owned()
+                    } else {
+                        format!("{fname}() takes no arguments")
+                    },
+                ));
             }
             self.check_prim_self_effect(fname, prim_self_effect(fname), span)?;
             if fname == "find_best_interaction" {

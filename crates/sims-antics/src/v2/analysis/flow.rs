@@ -41,6 +41,8 @@ pub fn stmt_leaves(s: &V2Stmt) -> bool {
         V2Stmt::Block { label, body, .. } => leaves(body) && !jumps_to(body, label),
         // `with lock` always runs its body (it sets the lock, and releases it on the way out).
         V2Stmt::WithLock { body, .. } => leaves(body),
+        // A guard is the `if` / block it means (`V2Stmt::guard_view`).
+        V2Stmt::Guard { .. } => s.guard_view().is_some_and(|view| leaves(&view)),
         _ => false,
     }
 }

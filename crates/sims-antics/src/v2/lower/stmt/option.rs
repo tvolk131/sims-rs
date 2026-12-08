@@ -130,6 +130,110 @@ impl<'a> TreeLowerer<'a> {
         self.bind_var(name.to_owned(), Binding::Local { air_name, ty });
     }
 
+    /// The word `m.holder()` reads on a `Mutex<ObjectId>` field `m` (0 while free), when
+    /// `init` is that call.
+    fn mutex_holder_word(&mut self, init: &V2Expr) -> Result<Option<String>> {
+        let Some((receiver, method, args, span, inner)) = self.mutex_method(init) else {
+            return Ok(None);
+        };
+        if method != "holder" {
+            return Ok(None);
+        }
+        if inner != MutexInner::ObjectId {
+            return Err(Error::at(
+                span,
+                "'holder()' is a 'Mutex<ObjectId>' method: a 'Mutex<()>' records no holder (test it with 'is_locked()')",
+            ));
+        }
+        if !args.is_empty() {
+            return Err(Error::at(span, "'holder()' takes no argument"));
+        }
+        let (lval, _) = self.resolve_mutex_place(receiver, "holder")?;
+        let (word, _) = self.read_lvalue(&lval)?;
+        Ok(Some(word))
+    }
+
+    /// `if let Some(h) = m.holder() { .. } else { .. }` on a `Mutex<ObjectId>` field `m`.
+    /// Out of line (as [`Self::lower_let_holder`]) to keep [`Self::lower_if_let_some`]'s
+    /// recursive frame small.
+    #[inline(never)]
+    fn lower_if_let_holder(
+        &mut self,
+        span: Span,
+        name: &str,
+        ty_ann: Option<&V2Type>,
+        init: &V2Expr,
+        then_body: &[V2Stmt],
+        else_body: &[V2Stmt],
+    ) -> Result<()> {
+        let word = self.mutex_holder_word(init)?.expect("a holder() call");
+        let ty = self.some_binding_type("if let", span, name, ty_ann, ValueType::ObjectId)?;
+        let air_name = self.fresh(&format!("v_{name}"));
+        self.emit_let(&air_name, word);
+        let before_stack_self = self.stack_obj_may_be_self;
+        let before_cursor_moved = self.cursor_moved_here;
+        self.open_if(mir::Cond::cmp(&air_name, "!=", mir::Opnd::Int(0)));
+        self.push_scope(ScopeFrame {
+            owner_defer_id: self.current_defer_id,
+            ..ScopeFrame::block()
+        });
+        self.bind_var(name.to_owned(), Binding::Local { air_name, ty });
+        let r1 = self.lower_stmts(then_body);
+        let p1 = self.pop_scope_and_run_cleanups();
+        let after_then_stack_self = self.stack_obj_may_be_self;
+        let after_then_cursor_moved = self.cursor_moved_here;
+        if else_body.is_empty() {
+            self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
+            self.cursor_moved_here = before_cursor_moved || after_then_cursor_moved;
+            self.close();
+            return r1.and(p1);
+        }
+        self.stack_obj_may_be_self = before_stack_self;
+        self.cursor_moved_here = before_cursor_moved;
+        self.open_else();
+        self.push_scope(ScopeFrame {
+            owner_defer_id: self.current_defer_id,
+            ..ScopeFrame::block()
+        });
+        let r2 = self.lower_stmts(else_body);
+        let p2 = self.pop_scope_and_run_cleanups();
+        self.close();
+        self.stack_obj_may_be_self |= after_then_stack_self;
+        self.cursor_moved_here |= after_then_cursor_moved;
+        r1.and(p1).and(r2).and(p2)
+    }
+
+    /// `let Some(h) = m.holder() else { .. };` on a `Mutex<ObjectId>` field `m`.
+    #[inline(never)]
+    fn lower_let_holder(
+        &mut self,
+        span: Span,
+        name: &str,
+        ty_ann: Option<&V2Type>,
+        init: &V2Expr,
+        else_body: &[V2Stmt],
+    ) -> Result<()> {
+        let word = self.mutex_holder_word(init)?.expect("a holder() call");
+        let ty = self.some_binding_type("let", span, name, ty_ann, ValueType::ObjectId)?;
+        let air_name = self.fresh(&format!("v_{name}"));
+        self.emit_let(&air_name, word);
+        let before_stack_self = self.stack_obj_may_be_self;
+        let before_cursor_moved = self.cursor_moved_here;
+        self.open_if(mir::Cond::cmp(&air_name, "==", mir::Opnd::Int(0)));
+        self.push_scope(ScopeFrame {
+            owner_defer_id: self.current_defer_id,
+            ..ScopeFrame::block()
+        });
+        let r = self.lower_stmts(else_body);
+        let p = self.pop_scope_and_run_cleanups();
+        self.close();
+        self.stack_obj_may_be_self = before_stack_self;
+        self.cursor_moved_here = before_cursor_moved;
+        r.and(p)?;
+        self.bind_var(name.to_owned(), Binding::Local { air_name, ty });
+        Ok(())
+    }
+
     pub(super) fn lower_tuple_let(
         &mut self,
         span: Span,
@@ -214,6 +318,13 @@ impl<'a> TreeLowerer<'a> {
         then_body: &[V2Stmt],
         else_body: &[V2Stmt],
     ) -> Result<()> {
+        if let OptionPattern::Single(name, ty_ann) = pattern
+            && self
+                .mutex_method(init)
+                .is_some_and(|(_, m, ..)| m == "holder")
+        {
+            return self.lower_if_let_holder(span, name, ty_ann, init, then_body, else_body);
+        }
         let Some((sig, cspan, args, wrap)) = self.binding_callable(init)? else {
             return Err(Error::at(
                 span,
@@ -302,6 +413,14 @@ impl<'a> TreeLowerer<'a> {
                     "'let Some({name}) = ... else {{ ... }}' else-block must diverge (end with return, break, or continue)"
                 ),
             ));
+        }
+        // `let Some(h) = m.holder() else { .. };` on a `Mutex<ObjectId>`: the holder's ID, or
+        // the `else` while the mutex is free.
+        if self
+            .mutex_method(init)
+            .is_some_and(|(_, m, ..)| m == "holder")
+        {
+            return self.lower_let_holder(span, name, ty_ann, init, else_body);
         }
         // Form 1: `let Some(val) = obj.run_functional[_with_icon](kind [, args...]) else { ... };`
         if let V2Expr::MethodCall {

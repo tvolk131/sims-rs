@@ -252,6 +252,9 @@ pub fn first_unassigned_read(
             }
             V2Stmt::Block { label, body, .. } => all_leave(body) && !jumps_to(body, label),
             V2Stmt::WithLock { body, .. } => all_leave(body),
+            V2Stmt::Guard { .. } => s
+                .guard_view()
+                .is_some_and(|view| view.iter().any(|st| stmt_leaves_any(st, enums))),
             _ => false,
         }
     }
@@ -265,6 +268,11 @@ pub fn first_unassigned_read(
             | V2Stmt::Break { .. }
             | V2Stmt::Continue { .. } => return true,
             V2Stmt::Defer { .. } => return false,
+            V2Stmt::Guard { .. } => {
+                return s
+                    .guard_view()
+                    .is_some_and(|view| view.iter().any(stmt_may_exit_scope));
+            }
             _ => {}
         }
         let mut has_try = false;
@@ -1555,6 +1563,23 @@ pub fn first_unassigned_read(
                                 out.push(Event::GuardWrite);
                             }
                         }
+                    }
+                    invalidate_mutated_flags(s, flags);
+                }
+                // A guard: the `if` / `unsafe { defer .. }` it means (`V2Stmt::guard_view`).
+                V2Stmt::Guard { .. } => {
+                    if let Some(view) = s.guard_view() {
+                        let mut sub_flags = flags.clone();
+                        let mut view_ev = Vec::new();
+                        stmt_events(
+                            &view,
+                            true,
+                            &step_cx,
+                            &mut sub_flags,
+                            &mut view_ev,
+                            active_breaks,
+                        );
+                        out.extend(view_ev);
                     }
                     invalidate_mutated_flags(s, flags);
                 }

@@ -206,6 +206,11 @@ impl MutFlow<'_> {
                 self.expr(lock_expr, state);
                 self.list(body, state)
             }
+            // A guard is the `if` / block it means.
+            V2Stmt::Guard { .. } => match s.guard_view() {
+                Some(view) => self.list(&view, state),
+                None => state,
+            },
             V2Stmt::Block { label, body, .. } => {
                 self.targets.push(Target {
                     label: Some(label.clone()),
