@@ -178,7 +178,8 @@ pub fn repair_with_effort(
     let novice = sim.skill[Skill::Mechanical] < NOVICE_MECHANICAL;
     let mut progress: i16 = 0;
     let mut cycles: i16 = 0;
-    while progress < goal cancel_on_abort {
+    #[cancel_on_abort]
+    while progress < goal {
         if !fit_to_repair(sim) {
             break;
         }
@@ -203,7 +204,8 @@ pub fn repair_with_effort(
 /// Returns `true` if all `target_cycles` completed without cancellation.
 pub fn run_timed_cycles(target_cycles: i16, ticks: i16 = 2) -> bool {
     let mut cycles: i16 = 0;
-    for _ in 0..target_cycles cancel_on_abort {
+    #[cancel_on_abort]
+    for _ in 0..target_cycles {
         sleep(ticks);
         cycles += 1;
     }

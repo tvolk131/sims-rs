@@ -174,7 +174,7 @@ impl Translator<'_> {
     }
 
     /// The rest of an `if` after its header line: the body, an `else if` (when the `else`
-    /// holds just a translatable `if`) or `else`, and the closing brace.
+    /// holds just a translatable `if` with no error arm) or `else`, and the closing brace.
     pub(super) fn if_rest(
         &mut self,
         id: usize,
@@ -202,6 +202,10 @@ impl Translator<'_> {
             && !(single_return(inner_then).is_some()
                 && single_return(inner_else).is_some_and(|f| Some(!f) == single_return(inner_then)))
             && !self.forced_raw(self.next_id)
+            // An `if` with an error arm is written `assert!(..)` inside the `else`.
+            && self
+                .assert_test(self.next_id, cond, inner_then, inner_else)
+                .is_none()
             && let Some(c) = self.cond(cond)
         {
             let inner_id = self.next_id;

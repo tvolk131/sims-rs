@@ -32,6 +32,7 @@ fn fit_to_dance(sim: &mut Sim, is_autonomous: bool = false) -> bool {
     fit_for_hobby(sim, is_autonomous) && sim.motive.hygiene - 1 > floor
 }
 
+#[derive(Default)]
 struct OpenCabinetStereo {
     occupied: bool,
     partner_joined: bool,
@@ -56,31 +57,13 @@ struct OpenCabinetStereo {
     partner_session: i16,
 }
 
-impl Default for OpenCabinetStereo {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-            partner_joined: false,
-            playing: false,
-            steps: 0,
-            dances: 0,
-            dances_together: 0,
-            dancer_present: false,
-            partner_present: false,
-            session: 0,
-            dancer: 0,
-            partner_session: 0,
-        }
-    }
-}
-
 impl Object for OpenCabinetStereo {
     const NAME: &str = "Open Cabinet Stereo";
     const GUID: u32 = 0x7F00_00A3;
     const PRICE: u16 = 350;
     const CATEGORY: Category = Category::Electronics;
     const DESCRIPTION: &str = "A clean-room teak record cabinet with twin speakers: put the music on to liven up the room, dance for Fun and Body, or dance along with a housemate (Social too).";
-    const SPRITE: Sprite = Sprite::procedural("box", #6E4A2E, #2A2A30, #C8A060);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Box, #6E4A2E, #2A2A30, #C8A060);
 
     fn init(&mut self) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -126,11 +109,11 @@ impl OpenCabinetStereo {
     /// The stereo's tallies stop here rather than wrap.
     const MAX_TALLY: i16 = 30000;
 
-    const SWITCH: Sound = Sound::preset("ui_click", "open_stereo_switch");
-    const BEAT: Sound = Sound::preset("soft_thud", "open_stereo_beat");
-    const FINALE: Sound = Sound::preset("chime", "open_stereo_finale");
+    const SWITCH: Sound = Sound::preset(SoundPreset::UiClick, "open_stereo_switch");
+    const BEAT: Sound = Sound::preset(SoundPreset::SoftThud, "open_stereo_beat");
+    const FINALE: Sound = Sound::preset(SoundPreset::Chime, "open_stereo_finale");
     /// A bar of music: two seconds, ending on silence.
-    const MUSIC: Sound = Sound::preset("stereo_music", "open_stereo_music");
+    const MUSIC: Sound = Sound::preset(SoundPreset::StereoMusic, "open_stereo_music");
 
     /// The ticks a bar of music lasts at normal speed: 48 ticks of 42 milliseconds, two seconds
     /// and a hair (the bar's silent tail covers the hair).
@@ -156,11 +139,12 @@ impl OpenCabinetStereo {
     }
 
     #[interaction("Turn On", autonomy = 0, guard = Self::can_turn_on)]
-    fn turn_on(&mut self, sim: &mut Sim) {
+    fn turn_on(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
         self.turn_on_here(sim);
+        true
     }
 
     /// Puts the music on, once the Sim stands at the stereo.
@@ -176,11 +160,12 @@ impl OpenCabinetStereo {
     }
 
     #[interaction("Turn Off", autonomy = 0, guard = Self::can_turn_off)]
-    fn turn_off(&mut self, sim: &mut Sim) {
+    fn turn_off(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
         self.turn_off_here(sim);
+        true
     }
 
     /// Stops the music, once the Sim stands at the stereo, unless a dance started meanwhile.
@@ -197,7 +182,7 @@ impl OpenCabinetStereo {
     }
 
     #[interaction("Dance", autonomy = 45, advertises = [fun +50 (min: 0)], lock = self.occupied, guard = Self::can_dance)]
-    fn dance(&mut self, sim: &mut Sim) {
+    fn dance(&mut self, sim: &mut Sim) -> bool {
         self.dancer_present = false;
         if !approach_near(sim) {
             return false;
@@ -207,6 +192,7 @@ impl OpenCabinetStereo {
             return false;
         }
         self.dance_here(sim);
+        true
     }
 
     /// Puts the music on if it is off, then dances step after step until the dance runs its
@@ -234,7 +220,8 @@ impl OpenCabinetStereo {
         // The dance's steps, shown on the stereo as each one ends.
         let mut steps: i16 = 0;
         self.steps = steps;
-        while steps < MAX_STEPS cancel_on_abort {
+        #[cancel_on_abort]
+        while steps < MAX_STEPS {
             if !fit_to_dance(sim) {
                 break;
             }
@@ -282,7 +269,7 @@ impl OpenCabinetStereo {
     }
 
     #[interaction("Join Dance", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], lock = self.partner_joined, guard = Self::can_join_dance)]
-    fn join_dance(&mut self, sim: &mut Sim) {
+    fn join_dance(&mut self, sim: &mut Sim) -> bool {
         self.partner_present = false;
         // The dance the Sim sets off to join: it joins that one or none.
         let session = self.session;
@@ -295,6 +282,7 @@ impl OpenCabinetStereo {
             return false;
         }
         self.join_here(sim);
+        true
     }
 
     /// Dances along with the dance at the stereo: each step trains Body and adds Fun and Social,
@@ -306,7 +294,8 @@ impl OpenCabinetStereo {
         let session = self.session;
         self.partner_present = true;
         self.partner_session = session;
-        for _ in 0..MAX_STEPS cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_STEPS {
             if !self.dance_on() || self.session != session || !fit_to_dance(sim) {
                 break;
             }

@@ -36,7 +36,7 @@ impl Object for OpenStreetMailbox {
     const PRICE: u16 = 50;
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room curbside mailbox for receiving and paying household bills via alter_budget.";
-    const SPRITE: Sprite = Sprite::procedural("mailbox", #486C94, #D0403A, #765638);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Mailbox, #486C94, #D0403A, #765638);
 
     fn init(&mut self) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -72,8 +72,8 @@ impl OpenStreetMailbox {
     const READ_TICKS: i16 = 6;
     const READ_FUN_STEP: i16 = 2;
 
-    const LATCH: Sound = Sound::preset("ui_click", "open_mailbox_latch");
-    const PAID_CHIME: Sound = Sound::preset("chime", "open_bills_paid");
+    const LATCH: Sound = Sound::preset(SoundPreset::UiClick, "open_mailbox_latch");
+    const PAID_CHIME: Sound = Sound::preset(SoundPreset::Chime, "open_bills_paid");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
@@ -106,7 +106,8 @@ impl OpenStreetMailbox {
     fn pay_bills_here(&mut self, sim: &mut Sim) -> bool {
         play_sound(LATCH);
         let mut paid: i16 = 0;
-        for _ in 0..MAX_BILLS cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_BILLS {
             if self.unpaid_bills <= 0 {
                 break;
             }
@@ -127,11 +128,12 @@ impl OpenStreetMailbox {
     }
 
     #[interaction("Get Mail", autonomy = 30, advertises = [fun +25 (min: 0)], lock = self.occupied, guard = Self::has_mail)]
-    fn get_mail(&mut self, sim: &mut Sim, world: &World) {
+    fn get_mail(&mut self, sim: &mut Sim, world: &World) -> bool {
         if !GoToRelative::in_front().facing(RelFacing::FaceTarget).run() {
             return false;
         }
         self.read_mail_here(sim, world);
+        true
     }
 
     /// The carrier has been since the mail was last fetched.
@@ -155,7 +157,8 @@ impl OpenStreetMailbox {
                 self.update_room_impact();
             }
         }
-        for _ in 0..READ_CYCLES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..READ_CYCLES {
             sleep(READ_TICKS);
             sim.motive.fun = min(sim.motive.fun + READ_FUN_STEP, 100);
         }

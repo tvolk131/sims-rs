@@ -5,6 +5,7 @@
 use crate::common::helpers::{approach, gain_skill, repair_by_progress, restore_motive_loop, run_timed_cycles};
 use crate::templates::plumbing::PlumbingFixture;
 
+#[derive(Default)]
 struct OpenPorcelainToilet {
     occupied: bool,
     wear: i16,
@@ -13,24 +14,12 @@ struct OpenPorcelainToilet {
     last_repair_cycles: i16,
 }
 
-impl Default for OpenPorcelainToilet {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-            wear: 0,
-            broken: false,
-            clogged: false,
-            last_repair_cycles: 0,
-        }
-    }
-}
-
 impl Object for OpenPorcelainToilet {
     const NAME: &str = "Open Porcelain Toilet";
     const GUID: u32 = 0x7F00_0050;
     const PRICE: u16 = 300;
     const DESCRIPTION: &str = "A clean-room porcelain toilet that flushes after every visit, clogs now and then, and wears out until a handy Sim repairs it.";
-    const SPRITE: Sprite = Sprite::procedural("toilet", #EAEEF0, #C6D4DC, #949CA4);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Toilet, #EAEEF0, #C6D4DC, #949CA4);
 
     fn init(&mut self) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -65,19 +54,20 @@ impl PlumbingFixture for OpenPorcelainToilet {
     /// The room impact (object data word 7) of a clogged or broken toilet.
     const MESS_ROOM_IMPACT: i16 = -12;
 
-    const FLUSH: Sound = Sound::preset("water_flush", "open_toilet_flush");
-    const PLUNGE: Sound = Sound::preset("wrench_clank", "open_toilet_plunge");
+    const FLUSH: Sound = Sound::preset(SoundPreset::WaterFlush, "open_toilet_flush");
+    const PLUNGE: Sound = Sound::preset(SoundPreset::WrenchClank, "open_toilet_plunge");
 
     const FRONT: Slot = Slot::routing([0.0, -0.70, 0.0]).sitting();
 
     #[interaction("Use Toilet", autonomy = 55, advertises = [bladder +90 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_use_toilet)]
-    fn use_toilet(&mut self, sim: &mut Sim) {
+    fn use_toilet(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         if self.use_toilet_here(sim) {
             play_sound(FLUSH);
         }
+        true
     }
 
     /// Sits until Bladder is relieved (a cycle every three ticks, at most eight). A visit that
@@ -128,11 +118,12 @@ impl PlumbingFixture for OpenPorcelainToilet {
     /// that needs it sees to it (with the starter house's rooms indoors, a Sim standing in a
     /// well-kept room thinks little of the Room a clog takes from the bathroom).
     #[interaction("Unclog Toilet", autonomy = 50, advertises = [room +45 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_unclog_toilet)]
-    fn unclog_toilet(&mut self, sim: &mut Sim) {
+    fn unclog_toilet(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.unclog_toilet_here(sim);
+        true
     }
 
     /// Plunges for four cycles; a plunging that is not cancelled clears the clog with a flush.
@@ -152,11 +143,12 @@ impl PlumbingFixture for OpenPorcelainToilet {
     }
 
     #[interaction("Repair Toilet", autonomy = 40, advertises = [room +35 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_toilet)]
-    fn repair_toilet(&mut self, sim: &mut Sim) {
+    fn repair_toilet(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.repair_toilet_here(sim);
+        true
     }
 
     /// Works on the worn-out toilet, faster with Mechanical skill; a finished repair resets the

@@ -165,13 +165,14 @@ fn raw_code_keeps_its_own_syntax() {
 "#,
     );
     for lifted in lift_both(source) {
-        // The raw block is `.air`, left as it is; the code around it takes the v2 forms.
+        // The raw block is `.air`, left as it is; the code around it takes the v2 forms
+        // (the error exit of a test is `assert!(..)` since v3.2).
         let raw = lifted.find("raw {").expect("a raw block");
         let end = raw + lifted[raw..].find('}').expect("its end");
         let body = &lifted[raw..end];
         has(body, &["scope(21, 3) :="]);
-        lacks(body, &["panic!", "let _ ="]);
-        has(&lifted[end..], &["panic!();"]);
+        lacks(body, &["panic!", "assert!", "let _ ="]);
+        has(&lifted[end..], &["assert!(temp[0] == 1);"]);
         same_bytes_as_older_spelling(&lifted);
     }
 }

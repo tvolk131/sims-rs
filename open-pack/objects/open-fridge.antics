@@ -34,7 +34,7 @@ impl Object for OpenFrostFridge {
     const PRICE: u16 = 550;
     const CATEGORY: Category = Category::Appliances;
     const DESCRIPTION: &str = "A clean-room kitchen refrigerator stocked with meal portions, plus a pantry shelf of snacks for a quick bite.";
-    const SPRITE: Sprite = Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Fridge, #E4EAEE, #B0BCC6, #5C6670);
 
     fn init(&mut self) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -64,15 +64,16 @@ impl OpenFrostFridge {
     const SNACK_STEP: i16 = 8;
     const SNACK_CAP: i16 = 70;
 
-    const DOOR: Sound = Sound::preset("soft_thud", "open_fridge_door");
+    const DOOR: Sound = Sound::preset(SoundPreset::SoftThud, "open_fridge_door");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[interaction("Cook Meal", autonomy = 55, advertises = [hunger +75 (min: 0), fun +0 (min: 0)], guard = Self::can_cook_meal)]
-    fn cook_meal(&mut self, sim: &mut Sim, lot: &Lot) {
+    fn cook_meal(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         if !approach(sim) || !self.cook_meal_here(sim, lot) {
             return false;
         }
+        true
     }
 
     fn can_cook_meal(&self, sim: &mut Sim, lot: &Lot) -> bool {
@@ -137,11 +138,12 @@ impl OpenFrostFridge {
     }
 
     #[interaction("Have Snack", autonomy = 50, advertises = [hunger +35 (min: 0), fun +5 (min: 0)], guard = Self::can_have_snack)]
-    fn have_snack(&mut self, sim: &mut Sim) {
+    fn have_snack(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.have_snack_here(sim);
+        true
     }
 
     fn can_have_snack(&self, sim: &Sim) -> bool {
@@ -154,7 +156,8 @@ impl OpenFrostFridge {
     fn have_snack_here(&mut self, sim: &mut Sim) {
         play_sound(DOOR);
         let mut nibbles: i16 = 0;
-        for _ in 0..SNACK_CYCLES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..SNACK_CYCLES {
             if sim.motive.hunger >= SNACK_CAP {
                 break;
             }

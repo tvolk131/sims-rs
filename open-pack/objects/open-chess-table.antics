@@ -11,6 +11,7 @@
 use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_stretch};
 use std::math::min;
 
+#[derive(Default)]
 struct OpenChessTable {
     occupied: bool,
     challenger_seated: bool,
@@ -31,29 +32,13 @@ struct OpenChessTable {
     host: i16,
 }
 
-impl Default for OpenChessTable {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-            challenger_seated: false,
-            moves: 0,
-            games_played: 0,
-            games_with_challenger: 0,
-            host_seated: false,
-            challenger_present: false,
-            game: 0,
-            host: 0,
-        }
-    }
-}
-
 impl Object for OpenChessTable {
     const NAME: &str = "Open Chess Table";
     const GUID: u32 = 0x7F00_00A1;
     const PRICE: u16 = 450;
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room walnut games table with an inlaid board: play for Fun and Logic, or sit across from a housemate for a friendly match (Social too).";
-    const SPRITE: Sprite = Sprite::procedural("table", #D8C8A4, #2E2620, #5A3A24);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Table, #D8C8A4, #2E2620, #5A3A24);
 
     fn init(&mut self) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -84,13 +69,13 @@ impl OpenChessTable {
     /// The table's tallies stop here rather than wrap.
     const MAX_TALLY: i16 = 30000;
 
-    const CLICK: Sound = Sound::preset("ui_click", "open_chess_move");
-    const CHECKMATE: Sound = Sound::preset("chime", "open_chess_mate");
+    const CLICK: Sound = Sound::preset(SoundPreset::UiClick, "open_chess_move");
+    const CHECKMATE: Sound = Sound::preset(SoundPreset::Chime, "open_chess_mate");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[interaction("Play Chess", autonomy = 40, advertises = [fun +45 (min: 0)], lock = self.occupied, guard = Self::can_play_chess)]
-    fn play_chess(&mut self, sim: &mut Sim) {
+    fn play_chess(&mut self, sim: &mut Sim) -> bool {
         self.host_seated = false;
         if !approach_near(sim) {
             return false;
@@ -100,6 +85,7 @@ impl OpenChessTable {
             return false;
         }
         self.play_here(sim);
+        true
     }
 
     /// Plays move after move until the game runs its course, the Sim is called away, or a need
@@ -116,7 +102,8 @@ impl OpenChessTable {
         let mut moves: i16 = 0;
         let mut challenged = false;
         self.moves = moves;
-        for _ in 0..MAX_MOVES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_MOVES {
             if !fit_for_hobby(sim) {
                 break;
             }
@@ -159,7 +146,7 @@ impl OpenChessTable {
     }
 
     #[interaction("Join Chess", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], lock = self.challenger_seated, guard = Self::can_join_chess)]
-    fn join_chess(&mut self, sim: &mut Sim) {
+    fn join_chess(&mut self, sim: &mut Sim) -> bool {
         self.challenger_present = false;
         if !approach_near(sim) {
             return false;
@@ -169,6 +156,7 @@ impl OpenChessTable {
             return false;
         }
         self.challenge_here(sim);
+        true
     }
 
     /// Plays the other side of the game on the table: each move trains Logic and adds Fun and
@@ -179,7 +167,8 @@ impl OpenChessTable {
         play_sound(CLICK);
         let game = self.game;
         self.challenger_present = true;
-        for _ in 0..MAX_MOVES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_MOVES {
             if !self.game_on() || self.game != game || !fit_for_hobby(sim) {
                 break;
             }
