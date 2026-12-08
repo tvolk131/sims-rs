@@ -347,7 +347,19 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let unflipped = text.clone();
     let (text, recompiled, checks) = model.flip_negations(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A flip may write a comparison a spelling names (`!(x.object_type != 2)` becomes
+    // `x.object_type == 2`, which is `is_person(x)`, Wave 5D-4): the spellings again, on the
+    // flipped build's bytes.
+    let text = if text == unflipped {
+        text
+    } else {
+        model.lint_spellings(text, &recompiled)
+    };
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -400,7 +412,12 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    let text = model.tail_expressions(text, &recompiled);
+    // Behavioral: final returns as tails before the passes that move a `let` (v2.34).
+    let text = if model.behavioral {
+        model.tail_expressions(text, &recompiled)
+    } else {
+        text
+    };
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -464,6 +481,12 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // An `if let` storing a tree's `Some` value over a default, as `.unwrap_or(d)`: after the
+    // passes that sink a `let` onto its default.
+    let text = model.option_defaults(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Last: every pass above may write or move a `let` or a write of its binding.
     let text = model.mut_bindings(text, &recompiled);
     if sims_antics::v2::trial_exhausted() {
@@ -505,6 +528,19 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Each pass-through call whose temps are all bindings in scope, naming them.
+    let text = model.bound_temp_calls(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Wave 6B-2's person words and `Expansions` bits, which the lint does not propose yet:
+    // after the temp bindings (the lint's `temp_binding` does not bind a temp across a
+    // `contains(Expansions::..)` test it would across `has_bit(N)`), before the quarantine
+    // (a named word needs no `unsafe { }`).
+    let text = model.engine_names(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // The argument words no parameter names, read by number, then each run of statements
     // naming a raw register, inside `unsafe { }`. A file whose words do not all end up
     // inside `unsafe { }` (which alone accepts a word by number) keeps its bindings.
@@ -535,6 +571,19 @@ pub(super) fn finish_finalize_lift(
     }
     // The callback table as `#[functional(..)]` / `#[callback(..)]` attributes on its trees.
     let (text, recompiled) = model.callback_entries(text, recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Final returns as tails (both modes), after the registers' quarantine and the tables:
+    // a strict body the quarantine wraps whole in `unsafe { }` keeps its `return`s (the
+    // parser refuses a tail there) and its one block.
+    let text = model.tail_expressions(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Each `Option` call a condition still tests bare, with `.is_some()` / `.is_none()`: last,
+    // after every pass that reads such a test's `Some` value as an `if let`.
+    let text = model.option_tests(text, &recompiled);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

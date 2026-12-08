@@ -165,8 +165,9 @@ fn lifts_literal_private_calls_and_names_library_calls() {
         "globals::pick_a_dial(-2, 3)",
         "globals::pick_a_dial_306()",
         "globals::global_307()",
-        "return self.compute(2, 0, 0, 0);",
-        "return self.compute(temps);",
+        // Final returns are tails (v3.2 Wave 6B-1).
+        "        self.compute(2, 0, 0, 0)\n    }",
+        "        self.compute(temps)\n    }",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -946,17 +947,18 @@ fn comparisons_returned_whole_lift_as_return() {
 "#,
     ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
-    // `return !(c);` is the `if` returning false then true: the same node and exits.
+    // `!(c)` is the `if` returning false then true: the same node and exits. Each final
+    // return is the body's tail (v3.2 Wave 6B-1).
     for spelling in [
-        "return self.attr_2 > 3;",
-        "return !(self.attr_2 == 0);",
-        "return !(self.attr_2 > 3);",
-        "return can_afford(5);",
+        "        self.attr_2 > 3\n    }",
+        "        !(self.attr_2 == 0)\n    }",
+        "        !(self.attr_2 > 3)\n    }",
+        "        can_afford(5)\n    }",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
     // A primitive's test in the other polarity keeps its `if`.
-    assert!(!lifted.contains("return !(can_afford"), "{lifted}");
+    assert!(!lifted.contains("!(can_afford"), "{lifted}");
 }
 
 #[test]

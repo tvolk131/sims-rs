@@ -41,6 +41,7 @@ use std::ops::Range;
 mod behavioral;
 mod behavioral_block;
 mod body_slots;
+mod bound_args;
 mod builtin_args;
 mod call_args;
 mod common;
@@ -58,6 +59,7 @@ use behavioral::{
     match_relationship_write_stmt,
 };
 use behavioral_block::collect_behavioral_block_edits;
+pub use bound_args::bound_temp_call_rewrites_with_cache;
 pub use builtin_args::builtin_temp_arg_rewrites_with_cache;
 pub use call_args::existing_param_call_arg_rewrites_with_cache;
 use call_args::{

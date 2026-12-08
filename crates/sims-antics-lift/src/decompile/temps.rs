@@ -3,6 +3,9 @@
 use super::idioms::same_standing;
 use super::*;
 
+/// The most builds [`Model::bound_temp_calls`] spends.
+const BOUND_TEMP_CALL_BUILDS: usize = 8;
+
 impl Model {
     /// Runs the Phase 1 byte-identical zero-`temp` polish passes (active in both strict and
     /// behavioral modes). Every rewrite/group is accepted only when the file compiles to the exact
@@ -326,6 +329,40 @@ impl Model {
         text = apply_rewrites_fast(text, rws);
 
         text
+    }
+
+    /// Each pass-through `f([contexts,] temps)` whose temps are all `#[temp(k)]` bindings in
+    /// scope, as `f([contexts,] b0, ..)` or `f([contexts,] temps(b0, ..))` (v3.2 Wave 6B-Lift,
+    /// [`crate::zero_temp::bound_temp_call_rewrites_with_cache`]), kept where the object
+    /// still builds `recompiled`'s bytes: tried together, then in halves (both modes; after
+    /// `temp_bindings`, which writes the bindings).
+    pub(super) fn bound_temp_calls(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::zero_temp::{ZeroTempCache, bound_temp_call_rewrites_with_cache};
+        let std_globals: BTreeMap<&'static str, usize> = std_global_table()
+            .values()
+            .map(|g| (g.name, g.params))
+            .collect();
+        let groups: Vec<Vec<Rewrite>> =
+            bound_temp_call_rewrites_with_cache(&text, &std_globals, &mut ZeroTempCache::default())
+                .into_iter()
+                .map(|r| {
+                    vec![Rewrite {
+                        range: r.range,
+                        text: r.text,
+                    }]
+                })
+                .collect();
+        if groups.is_empty() {
+            return text;
+        }
+        let ok =
+            |g: &[Vec<Rewrite>]| self.same_bytes(&apply_groups(&text, g), &recompiled.iff_bytes);
+        let kept = keep_joint(&groups, &ok, BOUND_TEMP_CALL_BUILDS);
+        if kept.is_empty() {
+            text
+        } else {
+            apply_groups(&text, &kept)
+        }
     }
 
     /// Behavioral-mode equivalence-verified dead-`temp` elimination (`random(n)`, dead single-use

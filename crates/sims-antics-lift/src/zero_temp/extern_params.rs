@@ -48,7 +48,11 @@ pub fn extern_temp_param_groups_with_cache(
     // - positional-only extern fns (`fn f(arg_0: i16, ...) -> bool;`) whose EVERY call site in the
     //   file uses `(temps)` (no inline-arg call sites), so converting them to `#[temp(k)]` folds
     //   all-literal, BCON, and subset-arity call sites byte-identically!
+    // An extern's context parameters (`me: &mut Actor`, `world: &World`, ..) take no word and
+    // stay ahead of the `#[temp(k)]` parameters written after them (v3.2 Wave 6B-2: a context
+    // with `#[temp(k)]` parameters stages each value as a context-free extern does).
     let mut candidates: BTreeMap<CallKey, (Span, String, bool)> = BTreeMap::new();
+    let mut contexts: BTreeMap<CallKey, Vec<String>> = BTreeMap::new();
     for em in collect_extern_mods(file) {
         for f in &em.fns {
             let has_pos_only =
@@ -59,13 +63,15 @@ pub fn extern_temp_param_groups_with_cache(
             if matches!(f.frame, Some(ExternFrame::Args(n)) if n > 8) {
                 continue;
             }
-            candidates.insert(
-                CallKey::Extern {
-                    module: em.name.clone(),
-                    name: f.name.clone(),
-                },
-                (f.span, f.name.clone(), has_pos_only),
+            let key = CallKey::Extern {
+                module: em.name.clone(),
+                name: f.name.clone(),
+            };
+            contexts.insert(
+                key.clone(),
+                f.ctx.contexts.iter().map(|c| c.declaration()).collect(),
             );
+            candidates.insert(key, (f.span, f.name.clone(), has_pos_only));
         }
     }
     if candidates.is_empty() {
@@ -253,9 +259,12 @@ pub fn extern_temp_param_groups_with_cache(
         let Some(rparen_start) = idx.tok_start(rparen) else {
             continue;
         };
-        let param_decl = best_ks
-            .iter()
-            .map(|k| format!("#[temp({k})] arg_{k}: i16"))
+        let param_decl = contexts
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(best_ks.iter().map(|k| format!("#[temp({k})] arg_{k}: i16")))
             .collect::<Vec<_>>()
             .join(", ");
         let build_group = |atomic_only: bool| -> Option<(Vec<TextRewrite>, usize, bool)> {
