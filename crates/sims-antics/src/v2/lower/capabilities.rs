@@ -946,6 +946,9 @@ impl<'a> Walker<'a, '_> {
             | "count" | "filter" | "rev" | "abs" | "min" | "max" | "clamp" => {
                 self.expr(receiver);
             }
+            // `f(..).unwrap_or(d)` / `.is_some()`: the call reaches what its tree reaches;
+            // the adapter itself reads only its value.
+            m if super::stmt::OPTION_ADAPTERS.contains(&m) => self.expr(receiver),
             _ => {
                 self.expr(receiver);
                 self.runner_write(span);

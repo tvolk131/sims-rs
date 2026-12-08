@@ -2112,7 +2112,7 @@ fn stmt_span(s: &V2Stmt) -> Span {
 }
 
 /// The expressions a statement holds directly, mutably.
-fn stmt_exprs_mut(s: &mut V2Stmt) -> Vec<&mut V2Expr> {
+pub(crate) fn stmt_exprs_mut(s: &mut V2Stmt) -> Vec<&mut V2Expr> {
     match s {
         V2Stmt::Let { init, .. }
         | V2Stmt::LetSome { init, .. }
@@ -2267,7 +2267,7 @@ impl Strip<'_> {
 }
 
 /// The direct subexpressions of `e` other than a call's arguments, mutably.
-fn children_mut(e: &mut V2Expr) -> Vec<&mut V2Expr> {
+pub(crate) fn children_mut(e: &mut V2Expr) -> Vec<&mut V2Expr> {
     match e {
         V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => items.iter_mut().collect(),
         V2Expr::Field { base, .. } => vec![base],

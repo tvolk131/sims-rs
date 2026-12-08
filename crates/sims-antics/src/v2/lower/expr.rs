@@ -560,6 +560,23 @@ impl<'a> TreeLowerer<'a> {
 
     /// Lowers a value-producing expression into an `.air` operand string + its [`ValueType`].
     pub(super) fn lower_value_expr(&mut self, expr: &V2Expr) -> Result<(String, ValueType)> {
+        if matches!(expr, V2Expr::Call { .. } | V2Expr::Ident(..))
+            && let Some(at) = self.option_literal_in(expr)
+        {
+            return Err(Error::at(
+                at,
+                "'Some(..)' / 'None' is an 'Option' return, not a value: a tree declaring '#[ret(temp = N)] -> Option<T>' returns one, and its caller binds the value ('if let Some(v) = f(..)', '.unwrap_or(d)')",
+            ));
+        }
+        if is_unwrap_adapter(expr) {
+            // A scratch local the `unwrap_or` writes, as `let` would.
+            let dest = self.fresh("__unwrap");
+            self.emit_decl(&dest);
+            let ty = self
+                .try_lower_unwrap_into_local(expr, &dest, true)?
+                .expect("an unwrap adapter");
+            return Ok((dest, ty));
+        }
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(res) = self.try_lower_builder_value_expr(expr)?
         {

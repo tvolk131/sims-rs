@@ -187,6 +187,10 @@ impl<'a> TreeLowerer<'a> {
                 if self.lower_direction_assign(target, *op, value)? {
                     return Ok(());
                 }
+                // `place op= f(..).unwrap_or(d);`: the call runs before the store's bookkeeping.
+                if is_unwrap_adapter(value) {
+                    return self.lower_unwrap_assign(*span, target, *op, value);
+                }
                 let value_aliases_self = *op == V2AssignOp::Set && self.expr_may_alias_self(value);
                 let value_restores_self =
                     *op == V2AssignOp::Set && self.expr_restores_self_cursor(value);
@@ -1585,7 +1589,33 @@ impl<'a> TreeLowerer<'a> {
                 // Value-returning `functional kind(...) -> T` tree / `#[bhav] fn .. -> T` with `#[ret(temp = N)]`:
                 // `return None;` / `return false;` (functionals, non-bool T) exits with `return false;`
                 // `return Some(expr);` / `return expr;` writes `temp[N] := val;` and exits `return true;`
+                // `Some(..)` / `None` outside a tree returning `Option`.
+                if self.tuple_return.is_none()
+                    && !self.value_return.as_ref().is_some_and(|a| a.allow_none)
+                    && let Some(v) = value
+                    && let Some(at) = self.option_literal_in(v)
+                {
+                    let what = self.tree_display.as_deref().unwrap_or("function");
+                    let ret = match (&self.value_return, self.return_mode) {
+                        (Some(abi), _) => {
+                            format!("returns '{}'", self.env.display_value_type(&abi.ty))
+                        }
+                        (None, TreeReturnMode::Void) => "returns nothing".to_owned(),
+                        (None, _) => "returns 'bool'".to_owned(),
+                    };
+                    return Err(Error::at(
+                        at,
+                        format!(
+                            "'Some(..)' / 'None' is an 'Option' return: {what} {ret}; declare '#[ret(temp = N)] -> Option<T>' to return one"
+                        ),
+                    ));
+                }
                 if let Some(fields) = self.tuple_return.clone() {
+                    if let Some(v) = value
+                        && self.try_lower_arm_returns(*span, v, true)?
+                    {
+                        return Ok(());
+                    }
                     return self.lower_tuple_return(*span, value.as_ref(), &fields);
                 }
                 if let Some(abi) = self.value_return.clone() {

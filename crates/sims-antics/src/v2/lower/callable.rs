@@ -1313,6 +1313,21 @@ impl<'a> TreeLowerer<'a> {
             self.emit(mir::Inst::ret(mir::Ret::False));
             return Ok(());
         }
+        // `return if c { Some(a) } else { None };` (or a `match`): each arm returns, as the
+        // same `if` in tail position does.
+        if abi.allow_none && self.try_lower_arm_returns(span, raw_expr, abi.option)? {
+            return Ok(());
+        }
+        if abi.option && !is_some_call(raw_expr) {
+            return Err(Error::at(
+                raw_expr.span(),
+                format!(
+                    "{} returning 'Option<{}>' returns 'Some(value)' or 'None', not a bare value: write 'Some(..)'",
+                    abi.what,
+                    self.env.display_value_type(&expected_ty)
+                ),
+            ));
+        }
         let inner_expr = match raw_expr {
             V2Expr::Call {
                 callee,
@@ -1453,4 +1468,136 @@ fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> R
         ));
     }
     Ok(())
+}
+
+/// `Some(x)`.
+fn is_some_call(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Call { callee, type_args, args, .. }
+        if type_args.is_empty()
+            && args.len() == 1
+            && matches!(callee.as_ref(), V2Expr::Ident(_, s) if s == "Some"))
+}
+
+/// `return <if/match>;` as one `return` per arm: `if c { return a; } else { return b; }`.
+fn arm_returns(span: Span, e: &V2Expr) -> V2Stmt {
+    let ret = |v: &V2Expr| match v {
+        V2Expr::Block { body, .. } => body.clone(),
+        V2Expr::If { .. } | V2Expr::Match { .. } => vec![arm_returns(span, v)],
+        v => vec![V2Stmt::Return {
+            span,
+            value: Some(v.clone()),
+            bare_error: false,
+        }],
+    };
+    match e {
+        V2Expr::If {
+            span: ispan,
+            cond,
+            then_value,
+            else_value,
+        } => V2Stmt::If {
+            span: *ispan,
+            cond: (**cond).clone(),
+            then_body: ret(then_value),
+            else_body: ret(else_value),
+        },
+        V2Expr::Match {
+            span: mspan,
+            scrutinee,
+            arms,
+        } => V2Stmt::Match {
+            span: *mspan,
+            scrutinee: (**scrutinee).clone(),
+            arms: arms
+                .iter()
+                .map(|a| MatchArm {
+                    span: a.span,
+                    pattern: a.pattern.clone(),
+                    body: ret(&a.value),
+                })
+                .collect(),
+        },
+        _ => unreachable!("an if or a match"),
+    }
+}
+
+/// Whether an arm of the `if` / `match` `e` (or of one nested in it) is a block.
+fn has_block_arm(e: &V2Expr) -> bool {
+    match e {
+        V2Expr::Block { .. } => true,
+        V2Expr::If {
+            then_value,
+            else_value,
+            ..
+        } => has_block_arm(then_value) || has_block_arm(else_value),
+        V2Expr::Match { arms, .. } => arms.iter().any(|a| has_block_arm(&a.value)),
+        _ => false,
+    }
+}
+
+impl TreeLowerer<'_> {
+    /// `return <if/match>;` in a tree returning `Option`, when an arm is `Some(..)` / `None`
+    /// (or, with `blocks`, a block): one `return` per arm, the statement the same `if` in
+    /// tail position is. Every arm must return, so a block arm must leave and a `match`
+    /// cover its scrutinee. `false` if `e` is no such `if` / `match`.
+    pub(super) fn try_lower_arm_returns(
+        &mut self,
+        span: Span,
+        e: &V2Expr,
+        blocks: bool,
+    ) -> Result<bool> {
+        if !matches!(e, V2Expr::If { .. } | V2Expr::Match { .. })
+            || (self.option_literal_in(e).is_none() && !(blocks && has_block_arm(e)))
+        {
+            return Ok(false);
+        }
+        let stmt = arm_returns(span, e);
+        if !stmts_unconditionally_diverge(
+            std::slice::from_ref(&stmt),
+            self.env,
+            &self.owner_module,
+            self.in_object_scope,
+        ) {
+            return Err(Error::at(
+                e.span(),
+                "every arm of a returned 'if' / 'match' returns a value: a block arm must leave ('return', 'break', 'continue' or 'panic!()') and a 'match' must cover its scrutinee (add a '_' arm)",
+            ));
+        }
+        self.lower_stmt(&stmt)?;
+        Ok(true)
+    }
+
+    /// The span of a `Some(..)` or `None` that `e` gives as its value (itself, or an arm of
+    /// an `if` / `match` it is), if any. `None` names a local or const of that name.
+    pub(super) fn option_literal_in(&self, e: &V2Expr) -> Option<Span> {
+        match e {
+            V2Expr::Call { span, callee, .. }
+                if matches!(callee.as_ref(), V2Expr::Ident(_, s) if s == "Some")
+                    && self.lookup_var("Some").is_none()
+                    && self
+                        .env
+                        .lookup_fn(&self.owner_module, "Some", self.in_object_scope)
+                        .is_none()
+                    && !self.env.trees.contains_key("Some") =>
+            {
+                Some(*span)
+            }
+            V2Expr::Ident(span, n)
+                if n == "None" && self.lookup_var(n).is_none() && self.const_item(n).is_none() =>
+            {
+                Some(*span)
+            }
+            V2Expr::If {
+                then_value,
+                else_value,
+                ..
+            } => self
+                .option_literal_in(then_value)
+                .or_else(|| self.option_literal_in(else_value)),
+            V2Expr::Match { arms, .. } => {
+                arms.iter().find_map(|a| self.option_literal_in(&a.value))
+            }
+            _ => None,
+        }
+    }
 }

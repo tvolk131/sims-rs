@@ -15,6 +15,8 @@ pub(in crate::v2::lower) use random_value::RANDOM_NEVER_FAILS;
 
 use combinators::iter_combinator;
 pub(in crate::v2::lower) use combinators::{is_object_search, iter_combinator_misuse};
+pub(in crate::v2) use option::OPTION_ADAPTERS;
+pub(in crate::v2::lower) use option::is_unwrap_adapter;
 
 impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_stmts(&mut self, stmts: &[V2Stmt]) -> Result<()> {
@@ -33,6 +35,10 @@ impl<'a> TreeLowerer<'a> {
 
     pub(super) fn lower_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {
         self.reject_ambient_params(stmt)?;
+        // `f(..).is_some()` / `.is_none()` lower as the conditions `f(..)` / `!f(..)`.
+        if let Some(rewritten) = self.rewrite_option_tests(stmt)? {
+            return self.lower_stmt(&rewritten);
+        }
         if let Some(split) = self.split_inline_specialization(stmt)? {
             return self.lower_stmt(&split);
         }

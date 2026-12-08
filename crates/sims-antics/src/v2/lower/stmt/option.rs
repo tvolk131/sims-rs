@@ -119,7 +119,12 @@ impl<'a> TreeLowerer<'a> {
     }
 
     fn bind_option_temp(&mut self, name: &str, ty: ValueType, temp: u8) {
-        let air_name = self.fresh(&format!("v_{name}"));
+        // A hidden binding (`unwrap_or`'s, spelled with `<`) names its local by its letters.
+        let letters: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let air_name = self.fresh(&format!("v_{letters}"));
         self.emit_let(&air_name, format!("temp[{temp}]"));
         self.record_option_alias(&air_name);
         self.bind_var(name.to_owned(), Binding::Local { air_name, ty });
@@ -651,6 +656,476 @@ impl<'a> TreeLowerer<'a> {
                 ty: final_ty,
             },
         );
+        Ok(())
+    }
+}
+
+/// The `Option` adapters a call returning `Option<T>` takes (`f(..).unwrap_or(0)`).
+pub(in crate::v2) const OPTION_ADAPTERS: [&str; 4] =
+    ["unwrap_or", "unwrap_or_else", "is_some", "is_none"];
+
+/// `recv.method(args)` when `method` is an `Option` adapter: its span, receiver, method and
+/// arguments (`None` if it has type arguments, which no adapter takes; the caller reports it).
+fn option_adapter(e: &V2Expr) -> Option<(Span, &V2Expr, &str, &[CallArg], bool)> {
+    let V2Expr::MethodCall {
+        span,
+        receiver,
+        method,
+        type_args,
+        args,
+    } = e
+    else {
+        return None;
+    };
+    // Only a call's result takes an adapter: `self.is_some(sim)` is the object's own method.
+    // A literal has no methods, so it keeps the adapter's diagnostic.
+    let receiver_ok = matches!(
+        receiver.without_unsafe(),
+        V2Expr::Call { .. } | V2Expr::MethodCall { .. }
+    ) || is_literal(receiver);
+    if !receiver_ok {
+        return None;
+    }
+    OPTION_ADAPTERS.contains(&method.as_str()).then_some((
+        *span,
+        &**receiver,
+        method.as_str(),
+        args.as_slice(),
+        !type_args.is_empty(),
+    ))
+}
+
+/// Whether `e` is `.unwrap_or(..)` or `.unwrap_or_else(..)` (well formed or not).
+pub(in crate::v2::lower) fn is_unwrap_adapter(e: &V2Expr) -> bool {
+    option_adapter(e).is_some_and(|(_, _, m, _, _)| m.starts_with("unwrap_or"))
+}
+
+/// The hidden name an `unwrap_or` binds its destination and its `Some` value to (no
+/// identifier is spelled with `<`).
+const UNWRAP_DEST: &str = "<unwrap_or dest>";
+const UNWRAP_SOME: &str = "<unwrap_or some>";
+const UNWRAP_VALUE: &str = "<unwrap_or value>";
+
+/// Whether `e` holds anything with an effect of its own that the lowered `unwrap_or`, whose
+/// default is evaluated only on `None`, would skip where Rust runs it (after the call, as
+/// here): a call, a `?`, a block, a closure, or a `/` or `%` that may trap.
+fn has_effects(e: &V2Expr) -> bool {
+    let mut found = false;
+    crate::v2::specialize::visit_expr(e, &mut |x| {
+        found |= matches!(
+            x,
+            V2Expr::Call { .. }
+                | V2Expr::MethodCall { .. }
+                | V2Expr::Try { .. }
+                | V2Expr::Block { .. }
+                | V2Expr::Closure { .. }
+                | V2Expr::Binary {
+                    op: V2BinOp::Div | V2BinOp::Mod,
+                    ..
+                }
+        );
+    });
+    found
+}
+
+/// A literal: an integer (negated or not) or a `bool`.
+fn is_literal(e: &V2Expr) -> bool {
+    match e {
+        V2Expr::Int(..) | V2Expr::Bool(..) => true,
+        V2Expr::Unary {
+            op: V2UnaryOp::Neg,
+            inner,
+            ..
+        } => matches!(**inner, V2Expr::Int(..)),
+        _ => false,
+    }
+}
+
+/// Whether the statement's own expressions (and its closures' tests) hold an `Option` test
+/// (`.is_some()` / `.is_none()`).
+fn holds_option_test(s: &V2Stmt) -> bool {
+    let mut found = false;
+    for e in crate::v2::specialize::stmt_exprs(s) {
+        crate::v2::specialize::visit_expr(e, &mut |x| {
+            if let Some((_, _, m, _, _)) = option_adapter(x) {
+                found |= m.starts_with("is_");
+            }
+            if let V2Expr::Closure { body, .. } = x {
+                found |= body.iter().any(holds_option_test);
+            }
+        });
+    }
+    found
+}
+
+impl TreeLowerer<'_> {
+    /// The call an `Option` adapter's receiver makes, checked: a call to a tree returning
+    /// `Option<..>` with no type arguments on the adapter. The `Option<T>` type for `T`
+    /// adapters (`unwrap_or`), any `Option` for the tests.
+    fn option_adapter_call<'b>(
+        &mut self,
+        span: Span,
+        receiver: &'b V2Expr,
+        method: &str,
+        has_type_args: bool,
+        value: bool,
+    ) -> Result<(BindingCall<'b>, Option<(ValueType, u8)>)> {
+        if has_type_args {
+            return Err(Error::at(
+                span,
+                format!("'.{method}()' takes no type arguments"),
+            ));
+        }
+        let parens = if value { "(..)" } else { "()" };
+        let needs = if value {
+            "'Option<T>' with '#[ret(temp = N)]'"
+        } else {
+            "'Option<..>'"
+        };
+        let Some(call) = self.binding_callable(receiver)? else {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'.{method}{parens}' needs a call to a tree returning {needs} (bind other values with 'if let' / 'let Some(v) = .. else {{ .. }}')"
+                ),
+            ));
+        };
+        let some = match &call.0.ret {
+            ResolvedReturnAbi::OptionValue { ty, temp } => Some((ty.clone(), *temp)),
+            ResolvedReturnAbi::OptionTuple { .. } if !value => None,
+            _ => {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'.{method}{parens}' needs a call returning {needs}, but {} does not",
+                        call.0.display
+                    ),
+                ));
+            }
+        };
+        Ok((call, some))
+    }
+
+    /// The default an `unwrap_or(d)` / `unwrap_or_else(|| d)` gives on `None`.
+    fn unwrap_default<'b>(
+        &self,
+        span: Span,
+        method: &str,
+        args: &'b [CallArg],
+    ) -> Result<&'b V2Expr> {
+        let [arg] = args else {
+            return Err(Error::at(
+                span,
+                format!("'.{method}(..)' takes one argument"),
+            ));
+        };
+        if method == "unwrap_or" {
+            if has_effects(&arg.value) {
+                return Err(Error::at(
+                    arg.span,
+                    "'.unwrap_or(..)' always evaluates its default: one that calls, divides (it may trap) or holds '?', a block or a closure is spelled '.unwrap_or_else(|| ..)', which runs it only on 'None'",
+                ));
+            }
+            return Ok(&arg.value);
+        }
+        match &arg.value {
+            V2Expr::Closure { param, body, .. } if param.is_empty() => match body.as_slice() {
+                [V2Stmt::Expr { expr, .. }] => Ok(expr),
+                _ => Err(Error::at(
+                    arg.span,
+                    "'.unwrap_or_else(|| ..)' takes a closure whose body is one value expression",
+                )),
+            },
+            _ => Err(Error::at(
+                arg.span,
+                "'.unwrap_or_else(..)' takes a closure with no parameters ('|| value')",
+            )),
+        }
+    }
+
+    /// `f(..).unwrap_or(d)` / `.unwrap_or_else(|| d)` written into `target` with `op`: exactly
+    /// `if let Some(v) = f(..) { target op= v; } else { target op= d; }`. `fresh`: `target` is
+    /// a local nothing has read yet (a new `let` or scratch), so a literal `unwrap_or` default
+    /// may be stored before the call. `None` if `e` is no `unwrap_or`; else the `Some` type.
+    pub(in crate::v2::lower) fn try_lower_unwrap_into(
+        &mut self,
+        e: &V2Expr,
+        target: &V2Expr,
+        op: V2AssignOp,
+        fresh: bool,
+    ) -> Result<Option<ValueType>> {
+        let Some((span, receiver, method, args, has_type_args)) = option_adapter(e) else {
+            return Ok(None);
+        };
+        if !method.starts_with("unwrap_or") {
+            return Ok(None);
+        }
+        let (_, some) = self.option_adapter_call(span, receiver, method, has_type_args, true)?;
+        let (ty, _) = some.expect("checked a value Option");
+        let default = self.unwrap_default(span, method, args)?;
+        let assign = |value: V2Expr| {
+            vec![V2Stmt::Assign {
+                span,
+                target: target.clone(),
+                op,
+                value,
+                pad4: None,
+            }]
+        };
+        let some = assign(V2Expr::Ident(span, UNWRAP_SOME.to_owned()));
+        if fresh && method == "unwrap_or" && op == V2AssignOp::Set && is_literal(default) {
+            // A literal default stored in a new local, which the call cannot read, is stored
+            // first: `let mut x = d; if let Some(v) = f(..) { x = v; }`, as one writes it.
+            self.lower_stmts(&assign(default.clone()))?;
+            self.lower_if_let_some(
+                span,
+                OptionPattern::Single(UNWRAP_SOME, None),
+                receiver,
+                &some,
+                &[],
+            )?;
+        } else {
+            self.lower_if_let_some(
+                span,
+                OptionPattern::Single(UNWRAP_SOME, None),
+                receiver,
+                &some,
+                &assign(default.clone()),
+            )?;
+        }
+        Ok(Some(ty))
+    }
+
+    /// `f(..).unwrap_or(d)` written into the local `dest` (declared already; `fresh` as for
+    /// [`Self::try_lower_unwrap_into`]). `None` if `e` is no `unwrap_or`; else the `Some` type.
+    pub(in crate::v2::lower) fn try_lower_unwrap_into_local(
+        &mut self,
+        e: &V2Expr,
+        dest: &str,
+        fresh: bool,
+    ) -> Result<Option<ValueType>> {
+        if !is_unwrap_adapter(e) {
+            return Ok(None);
+        }
+        let Some((span, receiver, method, _, has_type_args)) = option_adapter(e) else {
+            return Ok(None);
+        };
+        let (_, some) = self.option_adapter_call(span, receiver, method, has_type_args, true)?;
+        let (ty, _) = some.expect("checked a value Option");
+        self.push_scope(ScopeFrame::block());
+        self.bind_var(
+            UNWRAP_DEST.to_owned(),
+            Binding::Local {
+                air_name: dest.to_owned(),
+                ty: ty.clone(),
+            },
+        );
+        let r = self.try_lower_unwrap_into(
+            e,
+            &V2Expr::Ident(span, UNWRAP_DEST.to_owned()),
+            V2AssignOp::Set,
+            fresh,
+        );
+        let p = self.pop_scope_and_run_cleanups();
+        let ty = r?;
+        p?;
+        Ok(ty)
+    }
+
+    /// `place op= f(..).unwrap_or(d);`. A plain `i16` local is written in each branch, as
+    /// `if let Some(v) = f(..) { x = v; } else { x = d; }` writes it. Any other place takes
+    /// the value computed first, as `let v = f(..).unwrap_or(d); place op= v;` does, so the
+    /// call runs before the store (and its cursor bookkeeping).
+    pub(in crate::v2::lower) fn lower_unwrap_assign(
+        &mut self,
+        span: Span,
+        target: &V2Expr,
+        op: V2AssignOp,
+        value: &V2Expr,
+    ) -> Result<()> {
+        let plain_i16_local = matches!(target, V2Expr::Ident(_, name)
+            if matches!(self.lookup_var(name), Some(Binding::Local { air_name, ty: ValueType::I16 })
+                if !air_name.contains(['.', '[', '('])));
+        if op == V2AssignOp::Set && plain_i16_local {
+            let val_ty = self
+                .try_lower_unwrap_into(value, target, op, false)?
+                .expect("an unwrap adapter");
+            if !types_compatible_for_assign(&ValueType::I16, &val_ty) {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "cannot assign '{}' expression to 'i16' target",
+                        self.env.display_value_type(&val_ty)
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        let dest = self.fresh("__unwrap");
+        self.emit_decl(&dest);
+        let ty = self
+            .try_lower_unwrap_into_local(value, &dest, true)?
+            .expect("an unwrap adapter");
+        self.push_scope(ScopeFrame::block());
+        self.bind_var(
+            UNWRAP_VALUE.to_owned(),
+            Binding::Local { air_name: dest, ty },
+        );
+        let r = self.lower_stmt(&V2Stmt::Assign {
+            span,
+            target: target.clone(),
+            op,
+            value: V2Expr::Ident(span, UNWRAP_VALUE.to_owned()),
+            pad4: None,
+        });
+        let p = self.pop_scope_and_run_cleanups();
+        r.and(p)
+    }
+
+    /// `stmt` with each `f(..).is_some()` in its own expressions (and its closures' tests)
+    /// tested as the condition `f(..)` and each `f(..).is_none()` as `!f(..)`: a call
+    /// returning `Option` tests its `Some` exit. Where a value is wanted (`let b = ..`, an
+    /// argument, a comparison) the test is `if f(..) { true } else { false }`. `None` if the
+    /// statement holds none.
+    pub(in crate::v2::lower) fn rewrite_option_tests(
+        &mut self,
+        stmt: &V2Stmt,
+    ) -> Result<Option<V2Stmt>> {
+        if !holds_option_test(stmt) {
+            return Ok(None);
+        }
+        let mut out = stmt.clone();
+        self.rewrite_option_test_stmt(&mut out)?;
+        Ok(Some(out))
+    }
+
+    fn rewrite_option_test_stmt(&mut self, s: &mut V2Stmt) -> Result<()> {
+        // A condition, a `return` (of a `bool`; any other type refuses one) and an
+        // expression statement (`assert!`) test; the rest want a value.
+        let cond = matches!(
+            s,
+            V2Stmt::If { .. } | V2Stmt::While { .. } | V2Stmt::Return { .. } | V2Stmt::Expr { .. }
+        );
+        for e in crate::v2::cursor::stmt_exprs_mut(s) {
+            self.rewrite_option_test_expr(e, cond)?;
+        }
+        // `f(..).is_none();` alone runs the call, as `f(..).is_some();` does.
+        if let V2Stmt::Expr { expr, .. } = s
+            && let V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } = expr
+        {
+            let call = std::mem::replace(&mut **inner, V2Expr::Int(Span::default(), 0));
+            *expr = call;
+        }
+        Ok(())
+    }
+
+    /// `cond`: whether `e` is tested (a condition, or an operand of `&&`, `||` or `!` in one).
+    fn rewrite_option_test_expr(&mut self, e: &mut V2Expr, cond: bool) -> Result<()> {
+        if let Some((span, receiver, method, args, has_type_args)) = option_adapter(e)
+            && method.starts_with("is_")
+        {
+            if !args.is_empty() {
+                return Err(Error::at(span, format!("'.{method}()' takes no arguments")));
+            }
+            self.option_adapter_call(span, receiver, method, has_type_args, false)?;
+            let none = method == "is_none";
+            let V2Expr::MethodCall { receiver, .. } = std::mem::replace(e, V2Expr::Int(span, 0))
+            else {
+                unreachable!("an adapter is a method call");
+            };
+            let mut call = *receiver;
+            self.rewrite_option_test_expr(&mut call, false)?;
+            *e = if !cond {
+                V2Expr::If {
+                    span,
+                    cond: Box::new(call),
+                    then_value: Box::new(V2Expr::Bool(span, !none)),
+                    else_value: Box::new(V2Expr::Bool(span, none)),
+                }
+            } else if none {
+                V2Expr::Unary {
+                    span,
+                    op: V2UnaryOp::Not,
+                    inner: Box::new(call),
+                }
+            } else {
+                call
+            };
+            return Ok(());
+        }
+        match e {
+            V2Expr::Try {
+                span,
+                inner,
+                assert,
+            } => {
+                if !*assert
+                    && option_adapter(inner).is_some_and(|(_, _, m, _, _)| m.starts_with("is_"))
+                {
+                    return Err(Error::at(
+                        *span,
+                        "'?' takes a call returning 'Option' or 'bool', not a test of one: write 'f(..)?'",
+                    ));
+                }
+                // `assert!(f(..).is_some())` asserts the call, as `assert!(f(..))` does.
+                self.rewrite_option_test_expr(inner, *assert)?;
+            }
+            V2Expr::Call { callee, args, .. } => {
+                self.rewrite_option_test_expr(callee, false)?;
+                for a in args {
+                    self.rewrite_option_test_expr(&mut a.value, false)?;
+                }
+            }
+            V2Expr::MethodCall { receiver, args, .. } => {
+                self.rewrite_option_test_expr(receiver, false)?;
+                for a in args {
+                    self.rewrite_option_test_expr(&mut a.value, false)?;
+                }
+            }
+            V2Expr::Closure { param, body, .. } => {
+                // An iterator combinator's test, or `unwrap_or_else(|| value)`'s value.
+                let test = !param.is_empty();
+                for s in body {
+                    for x in crate::v2::cursor::stmt_exprs_mut(s) {
+                        self.rewrite_option_test_expr(x, test)?;
+                    }
+                }
+            }
+            V2Expr::Binary {
+                op: V2BinOp::And | V2BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.rewrite_option_test_expr(lhs, true)?;
+                self.rewrite_option_test_expr(rhs, true)?;
+            }
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } => self.rewrite_option_test_expr(inner, true)?,
+            V2Expr::If {
+                cond: c,
+                then_value,
+                else_value,
+                ..
+            } => {
+                // The arms are values, whatever the `if` is.
+                self.rewrite_option_test_expr(c, true)?;
+                self.rewrite_option_test_expr(then_value, false)?;
+                self.rewrite_option_test_expr(else_value, false)?;
+            }
+            other => {
+                for c in crate::v2::cursor::children_mut(other) {
+                    self.rewrite_option_test_expr(c, false)?;
+                }
+            }
+        }
         Ok(())
     }
 }
