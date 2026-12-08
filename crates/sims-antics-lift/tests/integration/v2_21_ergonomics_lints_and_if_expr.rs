@@ -437,8 +437,9 @@ fn a_condition_with_a_block_of_its_own_is_not_scanned() {
 /// A tree whose test node `test` sends both exits to the same return, as the lift writes it
 /// (`if <cond> { return; } else { return; }`), after a node nothing reaches. The dead node
 /// leaves the behavioral lift's tree `Equivalent`, not `Identical`, so a collapse keeps its
-/// verdict. A test ending the tree leaves its result as the tree's last result, which a
-/// caller may read: only a test that is always true collapses there.
+/// verdict. A test ending the tree leaves its result as the tree's last result, which only
+/// the strict relation observes (a caller's pop copies it into a person's last-action
+/// flags, which no gameplay path reads): the strict lift keeps any such twin branch.
 fn twin_returns(test: &str) -> String {
     object(
         "",
@@ -464,9 +465,17 @@ fn the_behavioral_lift_collapses_a_proven_twin_branch_and_the_strict_lift_keeps_
 }
 
 #[test]
-fn the_behavioral_lift_keeps_a_twin_branch_whose_test_ends_the_tree_with_its_result() {
-    let behavioral = lift(&twin_returns("expr(my.attr[0] > 0)"), true, false);
-    assert!(tree(&behavioral, 4301).contains("} else {"), "{behavioral}");
+fn the_behavioral_lift_collapses_a_twin_branch_whose_test_ends_the_tree_with_its_result() {
+    let src = twin_returns("expr(my.attr[0] > 0)");
+    let strict = lift(&src, false, false);
+    assert!(tree(&strict, 4301).contains("} else {"), "{strict}");
+    let behavioral = lift(&src, true, false);
+    let check = tree(&behavioral, 4301);
+    assert!(!check.contains("if "), "{behavioral}");
+    assert!(
+        check.trim_end().ends_with("self.attr_1 = 1;"),
+        "{behavioral}"
+    );
 }
 
 /// The call still runs. Since v2.33 the behavioral lift writes a call into the argless 4300

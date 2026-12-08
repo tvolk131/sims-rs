@@ -1,6 +1,7 @@
-//! Lean-TCB frame wins of the behavioral live checker (`docs/decisions/
-//! 20261207-antics-v3-1-wave5d1-lean-tcb-frame.md`): the stack object as a tracked frame
-//! cell, and a private helper's last branch result at a normal return.
+//! Lean-TCB frame wins of the behavioral live checker: the stack object as a tracked frame
+//! cell (`docs/decisions/20261207-antics-v3-1-wave5d1-lean-tcb-frame.md`), and the
+//! thread's last branch result, which the behavioral relation does not observe at all
+//! (`docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`).
 //!
 //! Each relaxation is shown two ways: the checker proves a rewritten tree equivalent to
 //! its original, and both run in `sims-vm` from randomized states, as a callee and as the
@@ -16,7 +17,8 @@ use sims_antics::encode::encode_bhav;
 use sims_antics::ir::BhavChunk;
 use sims_antics_verify::verify::{LibraryPrivateCallers, library_private_callers_from_iff};
 use sims_antics_verify::{
-    IffEquivOptions, IffEquivReport, LiveOptions, ResourceVerdict, check_iff_equivalent,
+    EquivResult, IffEquivOptions, IffEquivReport, LiveOptions, ResourceVerdict,
+    check_iff_equivalent,
 };
 use sims_formats::behavior::Instruction;
 use sims_formats::iff::{ChunkData, Iff, write as write_iff};
@@ -34,10 +36,10 @@ const STACK_OBJ: u8 = 10;
 const MY_MOTIVE: u8 = 14;
 
 // Expression operators.
-const LT: u8 = 1;
 const EQ: u8 = 2;
 const SET: u8 = 5;
 const DIV: u8 = 7;
+const NE: u8 = 16;
 
 /// Play Sound (23): a primitive the checker models only as an event.
 fn play_sound(on_true: u8) -> Instruction {
@@ -248,25 +250,8 @@ fn stack_obj_difference_before_a_stack_read_shows_in_the_vm() {
 }
 
 // ---------------------------------------------------------------------------------
-// A private helper's last branch result at a normal return
+// Whole-file probes
 // ---------------------------------------------------------------------------------
-
-/// A helper that returns true from a test of `temp[0]`, leaving that test's result as
-/// the last branch result.
-fn helper_testing_temp() -> BhavChunk {
-    labelled(
-        tree(4100, 0, 0, vec![expr((TEMP, 0), LT, (LIT, 5), T, T)]),
-        "Helper",
-    )
-}
-
-/// The same helper rewritten as a plain `return true`.
-fn helper_returning_true() -> BhavChunk {
-    labelled(
-        tree(4100, 0, 0, vec![expr((LIT, 0), EQ, (LIT, 0), T, T)]),
-        "Helper",
-    )
-}
 
 fn labelled(mut bhav: BhavChunk, label: &str) -> BhavChunk {
     bhav.label = label.to_owned();
@@ -353,57 +338,155 @@ fn verdict(report: &IffEquivReport, id: u16) -> &ResourceVerdict {
         .verdict
 }
 
-#[test]
-fn a_private_helpers_last_result_at_return_is_dead() {
-    let obj = compiled("Action");
-    let main = main_calling_helper();
-    let a = with_trees(&obj, &[main.clone(), helper_testing_temp()]);
-    let b = with_trees(&obj, &[main, helper_returning_true()]);
-    let report = check_files(&a, &b, behavioral());
-    assert!(
-        matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
-        "{report:#?}"
-    );
-    assert!(
-        report
-            .assumptions
-            .iter()
-            .any(|a| a.contains("BHAV #4100 is a private helper")
-                && a.contains("saved queued action")),
-        "{:#?}",
-        report.assumptions
-    );
-    // The strict relation compares it.
-    let report = check_files(&a, &b, strict());
-    assert!(
-        !matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
-        "{report:#?}"
-    );
-    // In sims-vm, `Main`'s run ends the same, and `run_tree` leaves the helper's own
-    // return value as the last result (`interpreter/step.rs:431`).
-    vm::differential(
-        "helper last result",
-        &helper_testing_temp(),
-        &helper_returning_true(),
-    );
+// ---------------------------------------------------------------------------------
+// The last branch result is outside the behavioral relation
+// ---------------------------------------------------------------------------------
+
+/// `if !(temp[2] == 0) { return false; }` (`negated`) or its flip
+/// `if temp[2] != 0 { return false; }`, then `tail` from node 1. The two leave opposite
+/// last branch results on every path: at the guard's return and wherever the tail reads
+/// or keeps it.
+fn guarded(id: u16, negated: bool, tail: &[Instruction]) -> BhavChunk {
+    let guard = if negated {
+        expr((TEMP, 2), EQ, (LIT, 0), 1, F)
+    } else {
+        expr((TEMP, 2), NE, (LIT, 0), F, 1)
+    };
+    tree(id, 0, 0, [vec![guard], tail.to_vec()].concat())
 }
 
+/// `temp[2] == 0` (`negated`) or `temp[2] != 0`, both ways on to `tail` at node 1: the
+/// only place the two differ is the last branch result the tail starts with.
+fn tested(id: u16, negated: bool, tail: &[Instruction]) -> BhavChunk {
+    let op = if negated { EQ } else { NE };
+    tree(
+        id,
+        0,
+        0,
+        [vec![expr((TEMP, 2), op, (LIT, 0), 1, 1)], tail.to_vec()].concat(),
+    )
+}
+
+/// What follows the test: an opaque primitive (Play Sound), the two primitives that
+/// read the last result before overwriting it (Idle, `idle.rs:188`, and Gosub Found
+/// Action, `found_action.rs:107`), a call (the callee starts with it), and a division
+/// that faults when `temp[1]` is 0 (recovery keeps it, `visits.rs:347`, and a reset
+/// person's last-action flags take it, `people.rs:1616`).
+fn last_result_tails() -> Vec<(&'static str, Instruction)> {
+    vec![
+        ("play sound", play_sound(T)),
+        ("idle", prim(17, [0; 8], T, T)),
+        ("gosub found action", prim(30, [0; 8], T, F)),
+        ("call", prim(4100, [0; 8], T, F)),
+        ("division", expr((TEMP, 0), DIV, (TEMP, 1), T, F)),
+    ]
+}
+
+/// `docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`: the
+/// behavioral relation observes the thread's last branch result nowhere (normal exit,
+/// event or fault), so a negated guard flips before any tail. The strict relation still
+/// observes it at each of those places.
 #[test]
-fn a_root_trees_last_result_at_return_is_still_observed() {
+fn behavioral_mode_ignores_the_last_result_a_negated_test_leaves() {
+    // Behavioral mode ignores both knobs, which stay on (their defaults).
+    let opts = behavioral();
+    assert!(opts.observe_last_result && opts.observe_fault_last_result);
+    assert!(!opts.observes_last_result() && !opts.observes_fault_last_result());
+    for (name, tail) in last_result_tails() {
+        let tail = [tail];
+        for (shape, a, b) in [
+            (
+                "guard",
+                guarded(4097, true, &tail),
+                guarded(4097, false, &tail),
+            ),
+            (
+                "test",
+                tested(4097, true, &tail),
+                tested(4097, false, &tail),
+            ),
+        ] {
+            let result = live_with(&a, &b, &behavioral());
+            assert!(
+                matches!(result, EquivResult::Equivalent { .. }),
+                "{name} ({shape}): behavioral mode proves the flip: {result:?}"
+            );
+        }
+        // Strict mode observes it at the guard's return and at the tail's start, wherever
+        // something may read it first, so it never proves the flip. (Where the difference
+        // reaches a primitive that may overwrite it unread first, the verdict is left
+        // open rather than refuted, and a difference no sims-vm replay confirms is too.)
+        // With both knobs off, below, the strict relation proves every pair: the last
+        // branch result is all that keeps them apart.
+        for (shape, a, b) in [
+            (
+                "guard",
+                guarded(4097, true, &tail),
+                guarded(4097, false, &tail),
+            ),
+            (
+                "test",
+                tested(4097, true, &tail),
+                tested(4097, false, &tail),
+            ),
+        ] {
+            let result = live_with(&a, &b, &strict());
+            assert!(
+                !matches!(result, EquivResult::Equivalent { .. }),
+                "{name} ({shape}): strict mode does not prove the flip: {result:?}"
+            );
+        }
+        let (a, b) = (tested(4097, true, &tail), tested(4097, false, &tail));
+        // With only a fault's result observed, every tail stays apart: each may fault
+        // (a primitive or call can fail) with the result its test left.
+        let faults_only = LiveOptions {
+            observe_last_result: false,
+            ..strict()
+        };
+        assert!(faults_only.observes_fault_last_result() && !faults_only.observes_last_result());
+        let result = live_with(&a, &b, &faults_only);
+        assert!(
+            !matches!(result, EquivResult::Equivalent { .. }),
+            "{name}: a fault's last result stays observed: {result:?}"
+        );
+        // And with neither, the strict relation proves the flip too.
+        let neither = LiveOptions {
+            observe_last_result: false,
+            observe_fault_last_result: false,
+            ..strict()
+        };
+        for (shape, a, b) in [
+            (
+                "guard",
+                guarded(4097, true, &tail),
+                guarded(4097, false, &tail),
+            ),
+            (
+                "test",
+                tested(4097, true, &tail),
+                tested(4097, false, &tail),
+            ),
+        ] {
+            let result = live_with(&a, &b, &neither);
+            assert!(
+                matches!(result, EquivResult::Equivalent { .. }),
+                "{name} ({shape}): {result:?}"
+            );
+        }
+    }
+}
+
+/// The flip on whole files, for every kind of tree a VM path enters: an interaction's
+/// action, `Main`, a tree a global Run Tree By Name may name, a tree with no caller, and
+/// a private helper. Each is proven under the behavioral relation, with no assumption
+/// about who enters it, and each is rejected under the strict one.
+#[test]
+fn every_entry_tree_flips_a_negated_guard_under_the_behavioral_relation() {
+    let tails = last_result_tails();
     let main = main_calling_helper();
-    // The helper is also the interaction's action: an object use ends with its result.
-    let obj = compiled("Helper");
-    let a = with_trees(&obj, &[main.clone(), helper_testing_temp()]);
-    let b = with_trees(&obj, &[main.clone(), helper_returning_true()]);
-    let report = check_files(&a, &b, behavioral());
-    assert!(
-        !matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
-        "a TTAB action root: {report:#?}"
-    );
     // `Main` runs Run Tree By Name on the global string table: any labelled tree may
     // be run as an object use (`named_tree.rs:184`).
-    let obj = compiled("Action");
-    let named = labelled(
+    let named_main = labelled(
         tree(
             4097,
             0,
@@ -415,29 +498,130 @@ fn a_root_trees_last_result_at_return_is_still_observed() {
         ),
         "Main",
     );
-    let a = with_trees(&obj, &[named.clone(), helper_testing_temp()]);
-    let b = with_trees(&obj, &[named, helper_returning_true()]);
-    let report = check_files(&a, &b, behavioral());
-    assert!(
-        !matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
-        "a tree global Run Tree By Name may name: {report:#?}"
+    let callee = labelled(
+        tree(4101, 0, 0, vec![expr((LIT, 0), EQ, (LIT, 0), T, T)]),
+        "Callee",
     );
-    // No local caller: whatever enters it is not known.
-    let a = with_trees(&obj, &[helper_testing_temp()]);
-    let b = with_trees(&obj, &[helper_returning_true()]);
-    let report = check_files(&a, &b, behavioral());
-    assert!(
-        !matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
-        "an uncalled tree: {report:#?}"
-    );
+    for (name, tail) in &tails {
+        // The tail's call goes to tree 4101, which both files have.
+        let tail = match tail.opcode {
+            4100 => [prim(4101, [0; 8], T, F)],
+            _ => [tail.clone()],
+        };
+        let flip =
+            |id: u16, label: &str, negated: bool| labelled(guarded(id, negated, &tail), label);
+        let cases: Vec<(&str, &str, u16, Vec<BhavChunk>)> = vec![
+            (
+                "an interaction's action",
+                "Helper",
+                4100,
+                vec![main.clone()],
+            ),
+            ("Main", "Action", 4097, vec![]),
+            (
+                "a globally named tree",
+                "Action",
+                4100,
+                vec![named_main.clone()],
+            ),
+            ("an uncalled tree", "Action", 4100, vec![]),
+            ("a private helper", "Action", 4100, vec![main.clone()]),
+        ];
+        for (kind, action, id, others) in cases {
+            let label = if id == 4097 { "Main" } else { "Helper" };
+            let obj = compiled(action);
+            let side = |negated: bool| {
+                let mut trees = others.clone();
+                trees.push(flip(id, label, negated));
+                trees.push(callee.clone());
+                with_trees(&obj, &trees)
+            };
+            let (a, b) = (side(true), side(false));
+            let report = check_files(&a, &b, behavioral());
+            assert!(
+                matches!(verdict(&report, id), ResourceVerdict::Equivalent { .. }),
+                "{name}, {kind}: {report:#?}"
+            );
+            assert!(
+                !report
+                    .assumptions
+                    .iter()
+                    .any(|a| a.contains("last branch result")),
+                "{name}, {kind}: no last-result assumption: {:#?}",
+                report.assumptions
+            );
+            let report = check_files(&a, &b, strict());
+            assert!(
+                matches!(
+                    verdict(&report, id),
+                    ResourceVerdict::Inconclusive { why } | ResourceVerdict::Different { why }
+                        if why.contains("last branch result")
+                ),
+                "{name}, {kind}: strict: {report:#?}"
+            );
+        }
+    }
 }
 
-/// An object whose definition names an interaction table its own file lacks uses the
-/// semi-global file's (`program/lookup.rs:233`), whose actions run from the object's file:
-/// a tree such a table names is an action root, even when the object's own file has only
-/// a local caller for it.
+/// In sims-vm the flip changes nothing but the last branch result, and that only where
+/// the run faults: a return overwrites it with the returned value
+/// (`interpreter/step.rs:431`). What a fault leaves is the trade the behavioral relation
+/// makes (recovery copies it into bit `0x20` of a person's last-action flags, which only
+/// the developer log writer at `0x46bf82` reads).
 #[test]
-fn a_semi_global_interaction_tables_action_is_a_root() {
+fn the_flip_changes_only_a_faulted_runs_last_result_in_the_vm() {
+    let tail = [expr((TEMP, 0), DIV, (TEMP, 1), T, F)];
+    for (shape, a, b) in [
+        (
+            "guard",
+            guarded(4100, true, &tail),
+            guarded(4100, false, &tail),
+        ),
+        (
+            "test",
+            tested(4100, true, &tail),
+            tested(4100, false, &tail),
+        ),
+    ] {
+        let (mut faults, mut returns) = (0, 0);
+        for seed in 1..=200u64 {
+            let mut state = vm::State::new(seed);
+            // Half the runs divide by zero.
+            if seed % 2 == 0 {
+                state.temps[1] = 0;
+            }
+            let (ra, rb) = (
+                vm::run(std::slice::from_ref(&a), 4100, 1, &[], &state),
+                vm::run(std::slice::from_ref(&b), 4100, 1, &[], &state),
+            );
+            assert_eq!(ra.faulted(), rb.faulted(), "{shape}, seed {seed}");
+            if ra.faulted() {
+                faults += 1;
+                // The guard returned on neither side, so `temp[2] == 0`: the results
+                // are opposite, and nothing else differs.
+                assert_ne!(ra.last_result(), rb.last_result(), "{shape}, seed {seed}");
+            } else {
+                returns += 1;
+                assert_eq!(ra.last_result(), rb.last_result(), "{shape}, seed {seed}");
+            }
+            assert_eq!(
+                ra.without_last_result(),
+                rb.without_last_result(),
+                "{shape}, seed {seed}"
+            );
+        }
+        assert!(
+            faults > 0 && returns > 0,
+            "{shape}: {faults} faults, {returns} returns"
+        );
+    }
+}
+
+/// An inherited semi-global interaction table naming a private tree makes it a root of
+/// the temps analysis (`library_private_callers_from_iff` counts its actions and guards),
+/// so its temps stay live at return, as for any other entry tree.
+#[test]
+fn a_semi_global_interaction_tables_action_pins_its_temps() {
     // The semi-global file: one interaction table naming tree #4100 as its action.
     let with_action = compiled("Helper");
     let iff = Iff::parse(with_action.iff_bytes.clone()).expect("parse");
@@ -457,11 +641,24 @@ fn a_semi_global_interaction_tables_action_is_a_root() {
     let callers = library_private_callers_from_iff(&semi_global, false).expect("audit");
     assert!(callers.called_private_ids.contains(&4100), "{callers:?}");
 
-    // With that audit, the helper pair is no longer equivalent.
+    // A helper that leaves `temp[5]` set: dead at its return to `Main`, which reads no
+    // temp, unless something else enters it.
+    let setting = |value: i16| {
+        labelled(
+            tree(4100, 0, 0, vec![expr((TEMP, 5), SET, (LIT, value), T, F)]),
+            "Helper",
+        )
+    };
     let obj = compiled("Action");
     let main = main_calling_helper();
-    let a = with_trees(&obj, &[main.clone(), helper_testing_temp()]);
-    let b = with_trees(&obj, &[main, helper_returning_true()]);
+    let a = with_trees(&obj, &[main.clone(), setting(1)]);
+    let b = with_trees(&obj, &[main, setting(2)]);
+    let report = check_files(&a, &b, behavioral());
+    assert!(
+        matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
+        "without the audit: {report:#?}"
+    );
+    // With that audit, the helper pair is no longer equivalent.
     let mut library_private_callers = callers;
     library_private_callers.globals_audited = true;
     let opts = IffEquivOptions {
@@ -530,6 +727,42 @@ fn a_fault_exit_observes_every_temp() {
         matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
         "{report:#?}"
     );
+}
+
+/// The pair a review found `sims-vm`'s both-ways step (`both_ways.rs:395`) tells apart:
+/// Animate Sim (44) sends both outcomes straight to `return true`, or on to an
+/// Expression that is always true. While a person's animator refresh is pending, the
+/// step runs on two copies of the lot. Where the two copies take different outcomes,
+/// the first tree returns in that step on both copies, but the second leaves each copy's
+/// own last branch result, and the port refuses the step. That is a port refusal, not
+/// game behavior. The behavioral relation proves the pair, and the strict one does not.
+/// See §2 C and §5 of
+/// `docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`.
+#[test]
+fn an_animation_whose_outcomes_join_is_proved_only_by_the_behavioral_relation() {
+    let animate = |next: u8| prim(44, [0; 8], next, next);
+    let a = tree(4097, 0, 0, vec![animate(T)]);
+    let b = tree(
+        4097,
+        0,
+        0,
+        vec![animate(1), expr((LIT, 1), EQ, (LIT, 1), T, F)],
+    );
+    // The Expression leaves its own scratch-pointer state, which this pair is not about.
+    let behavioral = LiveOptions {
+        observe_scratch_pointer: false,
+        ..behavioral()
+    };
+    let result = live_with(&a, &b, &behavioral);
+    assert!(
+        matches!(result, EquivResult::Equivalent { .. }),
+        "behavioral mode proves the pair: {result:?}"
+    );
+    let strict = LiveOptions {
+        observe_scratch_pointer: false,
+        ..strict()
+    };
+    assert_not_equivalent(&live_with(&a, &b, &strict));
 }
 
 #[test]
@@ -724,6 +957,18 @@ mod vm {
     impl Outcome {
         pub(super) fn faulted(&self) -> bool {
             self.result.is_err()
+        }
+
+        pub(super) fn last_result(&self) -> bool {
+            self.last_result
+        }
+
+        /// The outcome with the last branch result left out.
+        pub(super) fn without_last_result(self) -> Self {
+            Self {
+                last_result: false,
+                ..self
+            }
         }
     }
 

@@ -282,8 +282,8 @@ impl<'a> Explorer<'a> {
             // result before anything reads it hides the value it had. Each side
             // records the value unless its own node hides it, so two values are
             // equated only when both sides hide them.
-            (self.opts.observe_last_result
-                && (self.opts.observe_fault_last_result
+            (self.opts.observes_last_result()
+                && (self.opts.observes_fault_last_result()
                     || !self.ctx.overwrites_last_result(self.bhav.id, ins)))
             .then_some(state.last_result),
             scratch_effect.is_none(),

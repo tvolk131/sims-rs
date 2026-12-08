@@ -88,8 +88,8 @@ impl<'a> Explorer<'a> {
             };
         // `random.rs:22` sets the scratch pointer before resolving destination or range.
         state.scratch = Scratch::ArgSlot;
-        let last_result = (self.opts.observe_last_result
-            && (self.opts.observe_fault_last_result
+        let last_result = (self.opts.observes_last_result()
+            && (self.opts.observes_fault_last_result()
                 || !self.ctx.overwrites_last_result(self.bhav.id, ins)))
         .then_some(state.last_result);
         let prefix = self.record_with_temps(
@@ -175,8 +175,8 @@ impl<'a> Explorer<'a> {
         let stack_object = self
             .tracked(&state, Loc::Tracked(Cell::StackObj), interner)
             .expect("the stack object is tracked");
-        let last_result = (self.opts.observe_last_result
-            && (self.opts.observe_fault_last_result
+        let last_result = (self.opts.observes_last_result()
+            && (self.opts.observes_fault_last_result()
                 || !self.ctx.overwrites_last_result(self.bhav.id, ins)))
         .then_some(state.last_result);
         let prefix = self.record_with_temps(
@@ -279,8 +279,9 @@ impl<'a> Explorer<'a> {
                 Some(dst),
             )
         };
-        let last_result = (self.opts.observe_last_result && self.opts.observe_fault_last_result)
-            .then_some(state.last_result);
+        let last_result = (self.opts.observes_last_result()
+            && self.opts.observes_fault_last_result())
+        .then_some(state.last_result);
         // `relationship.rs` never reads `scratch_ptr` (our operand is never Global 34)
         // and never reads `me.temps` beyond the already-evaluated `value` above.
         let prefix =

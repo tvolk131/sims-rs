@@ -128,7 +128,8 @@ pub(super) fn lift_all(iff: &Iff) -> BTreeMap<u16, BhavChunk> {
 /// object use (Run Tree By Name in mode 2, `count_use`). Its return then releases the
 /// use, may end the running action with the returning node's result
 /// (`Machine::end_action`), and can fault after its frame is written to the frame
-/// storage, so both are observable there.
+/// storage, so both are observable there. (Behavioral mode observes neither, whatever
+/// these say: [`LiveOptions::observes_last_result`], [`LiveOptions::observes_residue`].)
 pub(super) fn dependency_options(live: &LiveOptions) -> LiveOptions {
     LiveOptions {
         observe_last_result: true,

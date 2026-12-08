@@ -95,26 +95,29 @@ fn compare_then(lhs: i16, next: Instruction) -> BhavChunk {
 
 /// Refresh (7) never yields, runs no tree and sets the last result when it branches:
 /// the comparison's result before it is dead once faults are assumed not to expose it.
+/// The behavioral relation observes no last result at all.
 #[test]
 fn last_result_before_a_node_that_sets_it_is_dead_when_faults_hide_it() {
     let a = compare_then(1, prim(7, [0; 8], T, F));
     let b = compare_then(2, prim(7, [0; 8], T, F));
-    for base in [LiveOptions::default(), behavioral()] {
-        // A fault keeps the last result, so by default it is compared.
-        assert_not_equivalent(&live_with(&a, &b, &base));
-        assert_equivalent(&live_with(&a, &b, &fault_last_result_unread(base)));
-    }
+    let base = LiveOptions::default();
+    // A fault keeps the last result, so by default it is compared.
+    assert_not_equivalent(&live_with(&a, &b, &base));
+    assert_equivalent(&live_with(&a, &b, &fault_last_result_unread(base)));
+    assert_equivalent(&live_with(&a, &b, &behavioral()));
 }
 
 /// Idle (17) and Gosub Found Action (30) may yield or run a tree that reads the last
-/// result, and Push Interaction (13) may run one: none of them hides it.
+/// result, and Push Interaction (13) may run one: none of them hides it from the strict
+/// relation. The behavioral relation does not observe it.
 #[test]
 fn last_result_before_a_node_that_may_read_it_stays_observed() {
     for opcode in [13, 17, 30] {
         let a = compare_then(1, prim(opcode, [0; 8], T, F));
         let b = compare_then(2, prim(opcode, [0; 8], T, F));
-        let result = live_with(&a, &b, &fault_last_result_unread(behavioral()));
+        let result = live_with(&a, &b, &fault_last_result_unread(LiveOptions::default()));
         assert_not_equivalent(&result);
+        assert_equivalent(&live_with(&a, &b, &behavioral()));
     }
 }
 
@@ -122,13 +125,19 @@ fn last_result_before_a_node_that_may_read_it_stays_observed() {
 /// selection and run a tree; one writing a temporary sets the result first.
 #[test]
 fn last_result_before_a_global_write_stays_observed() {
-    let opts = fault_last_result_unread(behavioral());
+    let opts = fault_last_result_unread(LiveOptions::default());
     let temp_write = |lhs| compare_then(lhs, expr((TEMP, 1), SET, (LIT, 4), T, T));
     // The temporary write is no event, so the last result flows on to the exit, where
     // both sides hold `true` from the second `Expression`.
     assert_equivalent(&live_with(&temp_write(1), &temp_write(2), &opts));
     let global_write = |lhs| compare_then(lhs, expr((GLOBAL, 3), SET, (LIT, 4), T, T));
     assert_not_equivalent(&live_with(&global_write(1), &global_write(2), &opts));
+    // The behavioral relation does not observe it.
+    assert_equivalent(&live_with(
+        &global_write(1),
+        &global_write(2),
+        &behavioral(),
+    ));
 }
 
 /// A call to a private tree of the same file whose first node sets the last result
@@ -149,17 +158,20 @@ fn a_callee_that_sets_the_last_result_first_hides_it() {
         };
         (side(1), side(2))
     };
-    let opts = fault_last_result_unread(behavioral());
+    let opts = fault_last_result_unread(LiveOptions::default());
     let (a, b) = files(&callee_first(prim(7, [0; 8], T, F), 0));
     assert_tree_equivalent(&check(&a, &b, opts), 4096);
     // By default the fault inside the callee may expose it.
-    assert_tree_not_equivalent(&check(&a, &b, behavioral()), 4096);
+    assert_tree_not_equivalent(&check(&a, &b, LiveOptions::default()), 4096);
+    // The behavioral relation does not observe it.
+    assert_tree_equivalent(&check(&a, &b, behavioral()), 4096);
     for callee in [
         callee_first(prim(7, [0; 8], T, F), 4),
         callee_first(prim(17, [0; 8], T, F), 0),
     ] {
         let (a, b) = files(&callee);
         assert_tree_not_equivalent(&check(&a, &b, opts), 4096);
+        assert_tree_equivalent(&check(&a, &b, behavioral()), 4096);
     }
 }
 

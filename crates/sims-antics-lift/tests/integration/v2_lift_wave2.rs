@@ -197,7 +197,13 @@ fn definition_and_job_cells_lift_by_name() {
                 "if is_person(stack_obj) {",
                 "temp[2] = stack_obj.sub_index;",
                 "if stack_obj.has_function[3] {",
-                "job_field(5) > 2",
+                // The behavioral lift flips the last test into a guard: only the strict
+                // relation observes the last result it leaves.
+                if behavioral {
+                    "if job_field(5) <= 2 {"
+                } else {
+                    "job_field(5) > 2"
+                },
             ],
         );
         lacks(&lifted, &["scope("]);

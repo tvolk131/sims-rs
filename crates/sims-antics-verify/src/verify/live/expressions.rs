@@ -124,7 +124,7 @@ impl<'a> Explorer<'a> {
                 // the checker does not refuse is global 3, which in co-op mode selects a
                 // person and runs PLACED on them (`memory.rs:846`,
                 // `overwrites_last_result_first`). So it records the last result.
-                (self.opts.observe_last_result && lhs_scope == 6).then_some(state.last_result),
+                (self.opts.observes_last_result() && lhs_scope == 6).then_some(state.last_result),
                 true,
                 write_temp_mask,
                 interner,

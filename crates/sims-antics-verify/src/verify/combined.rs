@@ -206,7 +206,7 @@ fn lockstep_suffices(
             return false;
         }
     }
-    if live.observe_last_result && trace.last_differs_mid_run {
+    if live.observes_last_result() && trace.last_differs_mid_run {
         return false;
     }
     if live::frame_dims(a) != live::frame_dims(b) {
@@ -294,7 +294,7 @@ pub fn check_bhav_equivalent_combined(
     let arities = merge_arities(ctx_a.callee_arities.as_ref(), ctx_b.callee_arities.as_ref());
     let strict = EquivOptions {
         max_silent_steps: 0,
-        observe_last_result: live.observe_last_result,
+        observe_last_result: live.observes_last_result(),
         ..*lockstep
     };
     let mut trace = LockstepTrace::default();
