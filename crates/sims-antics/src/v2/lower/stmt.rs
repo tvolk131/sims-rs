@@ -7,6 +7,8 @@ mod analysis;
 mod combinators;
 mod dispatch;
 mod expr_stmt;
+mod guard;
+pub(in crate::v2::lower) use guard::unknown_method;
 mod lets;
 mod loops;
 mod option;
@@ -21,16 +23,51 @@ pub(in crate::v2::lower) use option::is_unwrap_adapter;
 impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_stmts(&mut self, stmts: &[V2Stmt]) -> Result<()> {
         let after_block = self.next_ignores_last_result;
+        // Guards a release below the top level of their scope consumed: the rest of this block
+        // returns on every path, so they are live again where the lowering goes on.
+        let mut released: Vec<&str> = Vec::new();
+        let mut res = Ok(());
         for (i, stmt) in stmts.iter().enumerate() {
             self.next_ignores_last_result =
                 self.stmts_ignore_last_result(&stmts[i + 1..], after_block);
+            if let V2Stmt::Release {
+                span,
+                name,
+                defuse,
+                nested: true,
+            } = stmt
+            {
+                if !stmts_always_return(
+                    &stmts[i + 1..],
+                    self.env,
+                    &self.owner_module,
+                    self.in_object_scope,
+                ) {
+                    let how = if *defuse {
+                        format!("{name}.defuse()")
+                    } else {
+                        format!("drop({name})")
+                    };
+                    res = Err(Error::at(
+                        *span,
+                        format!(
+                            "'{how}' inside a branch, loop or block of '{name}''s scope must be followed by a return on every path: elsewhere '{name}' would be released on one path and live on another (release it at the top level of its scope, or return after it)"
+                        ),
+                    ));
+                    break;
+                }
+                released.push(name);
+            }
             if let Err(e) = self.lower_stmt(stmt) {
-                self.next_ignores_last_result = after_block;
-                return Err(e);
+                res = Err(e);
+                break;
             }
         }
+        for name in released.into_iter().rev() {
+            self.restore_released(name);
+        }
         self.next_ignores_last_result = after_block;
-        Ok(())
+        res
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {

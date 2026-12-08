@@ -9,6 +9,9 @@ impl<'a> TreeLowerer<'a> {
         expr: &V2Expr,
     ) -> Result<Option<mir::Cond>> {
         let expr = expr.without_unsafe();
+        if let Some(test) = self.try_lower_mutex_test(expr)? {
+            return Ok(Some(test));
+        }
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {
@@ -344,6 +347,9 @@ impl<'a> TreeLowerer<'a> {
         expr: &V2Expr,
     ) -> Result<Option<mir::Cond>> {
         let expr = expr.without_unsafe();
+        if let Some(test) = self.try_lower_mutex_test(expr)? {
+            return Ok(Some(mir::Cond::negate(test)));
+        }
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {

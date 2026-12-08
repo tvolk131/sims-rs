@@ -375,6 +375,7 @@ pub(super) fn value_reads(list: &[V2Stmt], temp: u8) -> Vec<&V2Expr> {
                 | V2Stmt::ForEach { .. }
                 | V2Stmt::Block { .. }
                 | V2Stmt::WithLock { .. }
+                | V2Stmt::Guard { .. }
                 | V2Stmt::Defer { .. }
                 | V2Stmt::LetSome { .. }
                 | V2Stmt::IfLetSome { .. }

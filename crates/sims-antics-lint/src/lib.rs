@@ -26,9 +26,9 @@
 
 use sims_antics::error::{Error, Result, Span};
 use sims_antics::v2::ast::{
-    ErrorExit, ExternFnDecl, FnDecl, ForEachIter, GuardBody, GuardDecl, MatchPattern, ObjectDecl,
-    ObjectMember, ReturnAbi, StateType, TreeFrame, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item,
-    V2Stmt, V2Type, V2UnaryOp,
+    ErrorExit, ExternFnDecl, FnDecl, ForEachIter, GuardBody, GuardDecl, GuardInit, MatchPattern,
+    ObjectDecl, ObjectMember, OnLocked, ReturnAbi, StateType, TreeFrame, V2AssignOp, V2BinOp,
+    V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp,
 };
 use sims_antics::v2::lexer::{TokenKind, tokenize};
 use sims_antics::v2::parser::parse_v2_file;
@@ -855,12 +855,12 @@ struct FileLinter<'a> {
     /// Where the body being linted names a `#[temp(k)]` binding in its range, by line and
     /// column, with `k`: each is `temp[k]` itself.
     temp_places: BTreeMap<(usize, usize), u8>,
-    /// The body being linted holds a `defer`.
+    /// The body being linted holds a `defer` or a guard (`try_lock`, `on_drop`).
     body_has_defer: bool,
     /// The `if` ending a void body, whose twin `return;` branches collapse to nothing
     /// ([`Self::if_same_then_else`]): a `return;` there would be a `needless_return`.
     void_tail: Option<Span>,
-    /// How many `with lock`, `defer` or `animate` blocks the list being linted is in:
+    /// How many `with lock`, `defer`, guard or `animate` blocks the list being linted is in:
     /// a `return` there lowers through the block's own exit.
     in_block: usize,
     /// How many `unsafe { }` blocks the list being linted is in: the purity rules are quiet

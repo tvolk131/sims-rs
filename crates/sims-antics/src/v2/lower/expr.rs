@@ -568,6 +568,9 @@ impl<'a> TreeLowerer<'a> {
                 "'Some(..)' / 'None' is an 'Option' return, not a value: a tree declaring '#[ret(temp = N)] -> Option<T>' returns one, and its caller binds the value ('if let Some(v) = f(..)', '.unwrap_or(d)')",
             ));
         }
+        if let Some(res) = self.try_lower_mutex_value(expr)? {
+            return Ok(res);
+        }
         if is_unwrap_adapter(expr) {
             // A scratch local the `unwrap_or` writes, as `let` would.
             let dest = self.fresh("__unwrap");
@@ -1222,7 +1225,7 @@ impl<'a> TreeLowerer<'a> {
                     })?;
                     return Ok((rv, vty));
                 }
-                Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
+                Err(crate::v2::lower::stmt::unknown_method(method, *span))
             }
             V2Expr::Try { span, inner, .. } => {
                 if let V2Expr::Call {
@@ -1765,6 +1768,13 @@ impl<'a> TreeLowerer<'a> {
             ValueType::I16 | ValueType::Bool | ValueType::Enum(_) | ValueType::Bitflags(_) => {
                 Ok(())
             }
+            ValueType::Mutex(_) => Err(Error::at(
+                span,
+                format!(
+                    "'as i16' does not apply to '{}' (read it with 'is_locked()' or 'holder()')",
+                    self.env.display_value_type(ty)
+                ),
+            )),
             ValueType::ObjectId | ValueType::ObjectRef(_) => Err(Error::at(
                 span,
                 format!(

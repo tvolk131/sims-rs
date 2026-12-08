@@ -103,6 +103,14 @@ fn stmts_break_to_label(stmts: &[V2Stmt], label: &str) -> bool {
         V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
             stmts_break_to_label(body, label)
         }
+        V2Stmt::Guard { init, .. } => {
+            init.exprs()
+                .into_iter()
+                .any(|e| expr_breaks_to_label(e, label))
+                || super::super::specialize::stmt_bodies(s)
+                    .into_iter()
+                    .any(|b| stmts_break_to_label(b, label))
+        }
         V2Stmt::Let { init, .. } | V2Stmt::Assign { value: init, .. } => {
             expr_breaks_to_label(init, label)
         }
@@ -231,6 +239,16 @@ impl TreeLowerer<'_> {
                 self.stmts_always_leave(body) && !stmts_break_to_label(body, label)
             }
             V2Stmt::WithLock { body, .. } => self.stmts_always_leave(body),
+            V2Stmt::Guard { init, body, .. } => {
+                self.stmts_always_leave(body)
+                    && match init {
+                        GuardInit::TryLock {
+                            on_locked: OnLocked::Else(alt) | OnLocked::IfLet(alt),
+                            ..
+                        } => self.stmts_always_leave(alt),
+                        GuardInit::TryLock { .. } | GuardInit::OnDrop { .. } => true,
+                    }
+            }
             _ => false,
         })
     }

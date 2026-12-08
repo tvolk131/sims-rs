@@ -14,12 +14,12 @@ use crate::parser::{motive_by_name, person_field_by_name, skill_by_name};
 use crate::v2::ast::{
     AbiParam, AbiParamSlot, BconTableDecl, BitflagsDecl, CallArg, CapSet, Capability, ConstIntExpr,
     ContextParam, ContextSig, EnumDecl, ErrorExit, ExternBconDecl, ExternModDecl,
-    FLAG_LIST_METHODS, FnDecl, ForEachIter, FunctionalDecl, GuardBody, GuardDecl, GuidValue,
-    InteractionDecl, LifecycleKind, MatchArm, MatchExprArm, MatchPattern, MetaField, MetaFieldKind,
-    ObjectDecl, ObjectMember, ParamType, ParamValue, RangeEnd, ReturnAbi, SelfReceiver, SimAccess,
-    SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl,
-    TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2Item, V2Stmt,
-    V2Type, V2UnaryOp, VariantDecl, object_type_ident,
+    FLAG_LIST_METHODS, FnDecl, ForEachIter, FunctionalDecl, GuardBody, GuardDecl, GuardInit,
+    GuidValue, InteractionDecl, LifecycleKind, MatchArm, MatchExprArm, MatchPattern, MetaField,
+    MetaFieldKind, MutexInner, ObjectDecl, ObjectMember, OnLocked, ParamType, ParamValue, RangeEnd,
+    ReturnAbi, SelfReceiver, SimAccess, SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue,
+    StateType, StringsDecl, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp,
+    V2Expr, V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl, object_type_ident,
 };
 use crate::v2::loader::{ModuleScope, ResolvedModule};
 use crate::v2::mir::{Call, Event, Inst, Opnd, Pad};
@@ -688,6 +688,9 @@ enum ValueType {
     Enum(String),
     Bitflags(String),
     ObjectRef(String),
+    /// A `Mutex<T>` field: one word, 0 while free (1, or the holder's ID, while held). No
+    /// value: only `try_lock`, `is_locked` and `holder` read or write it.
+    Mutex(MutexInner),
 }
 
 impl ValueType {
@@ -910,9 +913,23 @@ enum CleanupAction {
     },
 }
 
+/// The guard (`try_lock`'s `MutexGuard`, `on_drop`'s `ScopeGuard`) whose scope a
+/// [`ScopeFrame`] is: its frame's one cleanup is the guard's drop glue.
+#[derive(Debug, Clone)]
+struct GuardFrame {
+    name: String,
+    /// The mutex word a `MutexGuard` holds (`None` for a `ScopeGuard`).
+    mutex: Option<LValue>,
+    /// The glue `drop(g)` / `g.defuse()` took out of the frame, while the lowering is on a
+    /// path where the guard is consumed (`Some`): the frame's exits then run nothing for it.
+    released: Option<Vec<CleanupAction>>,
+}
+
 #[derive(Debug, Clone)]
 struct ScopeFrame {
     cleanups: Vec<CleanupAction>,
+    /// Set when this frame is a guard's scope ([`V2Stmt::Guard`]).
+    guard: Option<GuardFrame>,
     is_loop_body: bool,
     /// `true` when this frame is the root lexical scope of an inlined helper function.
     is_fn_root: bool,
@@ -986,6 +1003,7 @@ impl ScopeFrame {
     fn block() -> Self {
         Self {
             cleanups: Vec::new(),
+            guard: None,
             is_loop_body: false,
             is_fn_root: false,
             is_air_while: false,
@@ -1210,6 +1228,14 @@ struct TreeLowerer<'a> {
     /// Locks currently held at this point in lowering (including during `defer` execution
     /// until the lock's own `Unlock` cleanup executes).
     held_locks: Vec<LValue>,
+    /// While set, [`TreeLowerer::resolve_lvalue`] gives a `Mutex<T>` field's word (for
+    /// `try_lock`, `is_locked` and `holder`); otherwise naming one as a value is refused.
+    mutex_place: bool,
+    /// The first guard this tree takes, and the first `raw` block with an edge out of itself (a
+    /// numbered edge, `-> true: 4`, or one to a label it does not define): such an edge may land
+    /// past a guard's acquire or its drop glue, so a tree may not hold both.
+    guard_span: Option<Span>,
+    raw_edge_span: Option<Span>,
     /// The snapshots of `stack_obj` that borrowed stack cells were rebased on (see
     /// `bind_helper_arg_value`): such a cell is still the stack cell for `with lock`.
     stack_cell_refs: Vec<String>,

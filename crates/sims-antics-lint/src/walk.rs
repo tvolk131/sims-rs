@@ -44,7 +44,8 @@ impl FileLinter<'_> {
         self.raw_declared.clear();
         self.raw_edges = false;
         walk_stmts(body, &mut |s| {
-            self.body_has_defer |= matches!(s, V2Stmt::Defer { .. });
+            // A guard's glue runs before each exit, as a `defer` does.
+            self.body_has_defer |= matches!(s, V2Stmt::Defer { .. } | V2Stmt::Guard { .. });
             if let V2Stmt::RawAir { code, .. } = s {
                 self.raw_declared.extend(raw_locals(code));
                 let clean = air_code_only(code);
@@ -490,8 +491,10 @@ impl FileLinter<'_> {
                         V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
                             if !sims_antics::v2::specialize::closure_bodies(expr).is_empty()
                     );
-                    let block = matches!(other, V2Stmt::WithLock { .. } | V2Stmt::Defer { .. })
-                        || has_closure;
+                    let block = matches!(
+                        other,
+                        V2Stmt::WithLock { .. } | V2Stmt::Defer { .. } | V2Stmt::Guard { .. }
+                    ) || has_closure;
                     let cancel_loop = matches!(
                         other,
                         V2Stmt::While {

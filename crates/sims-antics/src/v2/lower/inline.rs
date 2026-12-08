@@ -980,7 +980,10 @@ impl<'a> TreeLowerer<'a> {
             || stmts_return_through_loop(&decl.body)
             || super::specialize::stmts_any(&decl.body, &|s| {
                 // Every statement that registers a cleanup (`CleanupAction`).
-                matches!(s, V2Stmt::Defer { .. } | V2Stmt::WithLock { .. })
+                matches!(
+                    s,
+                    V2Stmt::Defer { .. } | V2Stmt::WithLock { .. } | V2Stmt::Guard { .. }
+                )
             })
         {
             return Ok(false);

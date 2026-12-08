@@ -67,16 +67,42 @@ impl Parser {
         self.block_consts.truncate(consts_in_scope);
         self.bound_vars = vars_in_scope;
         res?;
-        if !binds {
-            return Ok(items
+        let flat = if binds {
+            specialize::expand_block(items)?
+        } else {
+            items
                 .into_iter()
                 .map(|i| match i {
                     BlockItem::Stmt(s) => s,
                     BlockItem::Bind(_) => unreachable!("no bindings"),
                 })
-                .collect());
+                .collect()
+        };
+        nest_guards(flat)
+    }
+
+    /// `on_drop(|| {` opening a `let` value.
+    pub(super) fn at_on_drop(&self) -> bool {
+        self.is_ident("on_drop")
+            && self.peek_at(1).kind == TokenKind::LParen
+            && self.peek_at(2).kind == TokenKind::OrOr
+    }
+
+    /// `on_drop(|| { body })`: the closure's body (a block: the glue is statements).
+    pub(super) fn parse_on_drop(&mut self) -> Result<Vec<V2Stmt>> {
+        self.bump(); // 'on_drop'
+        self.bump(); // '('
+        let bar = self.bump().span; // '||'
+        if self.peek().kind != TokenKind::LBrace {
+            return Err(Error::at(
+                bar,
+                "'on_drop' takes a closure with a block body ('on_drop(|| { .. })')",
+            ));
         }
-        specialize::expand_block(items)
+        let body = self.parse_block()?;
+        self.expect(&TokenKind::RParen, "')'")?;
+        check_on_drop_glue(&body, 0, &mut Vec::new())?;
+        Ok(body)
     }
 
     /// `unsafe { expr }` ending its block (a tail value, as in Rust: `fn f(&self) -> bool {
@@ -524,6 +550,19 @@ impl Parser {
             }
             let else_body = self.parse_block()?;
             self.eat(&TokenKind::Semicolon);
+            if let Some((place, holder)) = try_lock_call(&init)? {
+                let name = guard_binding(span, &name, tuple.as_ref(), ty.as_ref())?;
+                return Ok(V2Stmt::Guard {
+                    span,
+                    name,
+                    init: GuardInit::TryLock {
+                        place,
+                        holder,
+                        on_locked: OnLocked::Else(else_body),
+                    },
+                    body: Vec::new(),
+                });
+            }
             return Ok(V2Stmt::LetSome {
                 span,
                 name,
@@ -574,8 +613,14 @@ impl Parser {
                 ));
             }
             self.bump();
+            if self.at_on_drop() {
+                return Err(Error::at(wild, GUARD_UNDERSCORE));
+            }
             let init = self.parse_expr()?;
             self.expect(&TokenKind::Semicolon, "';'")?;
+            if is_try_lock(&init) {
+                return Err(Error::at(wild, GUARD_UNDERSCORE));
+            }
             return Ok(V2Stmt::Let {
                 span,
                 name: "_".to_owned(),
@@ -611,8 +656,46 @@ impl Parser {
             });
         }
         self.expect(&TokenKind::Assign, "'='")?;
+        if self.at_on_drop() {
+            let body = self.parse_on_drop()?;
+            self.expect(&TokenKind::Semicolon, "';'")?;
+            reject_guard_mut_or_type(span, is_mut, ty.as_ref())?;
+            return Ok(V2Stmt::Guard {
+                span,
+                name,
+                init: GuardInit::OnDrop { body },
+                body: Vec::new(),
+            });
+        }
         let init = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "';'")?;
+        if let V2Expr::Try {
+            inner,
+            assert: false,
+            ..
+        } = &init
+            && let Some((place, holder)) = try_lock_call(inner)?
+        {
+            reject_guard_mut_or_type(span, is_mut, ty.as_ref())?;
+            return Ok(V2Stmt::Guard {
+                span,
+                name,
+                init: GuardInit::TryLock {
+                    place,
+                    holder,
+                    on_locked: OnLocked::Try,
+                },
+                body: Vec::new(),
+            });
+        }
+        if is_try_lock(&init) {
+            return Err(Error::at(
+                init.span(),
+                format!(
+                    "'try_lock()' returns 'Option<MutexGuard<T>>': bind the guard with 'let Some({name}) = ...try_lock() else {{ .. }};', 'let {name} = ...try_lock()?;' or 'if let Some({name}) = ...try_lock() {{ .. }}'"
+                ),
+            ));
+        }
         // Only a cursor handle's `mut` is recorded (see `V2Stmt::Let::mut_handle`).
         let mut_handle = is_mut && ty == Some(V2Type::Object);
         Ok(V2Stmt::Let {
@@ -628,7 +711,8 @@ impl Parser {
     }
 }
 
-/// Whether `body` binds a name for the rest of its list or runs a `defer` at its end.
+/// Whether `body` binds a name for the rest of its list or runs a `defer` (or a guard's glue)
+/// at its end.
 fn declares(body: &[V2Stmt]) -> bool {
     body.iter().any(|s| {
         matches!(
@@ -637,6 +721,354 @@ fn declares(body: &[V2Stmt]) -> bool {
                 | V2Stmt::LetSome { .. }
                 | V2Stmt::LetUninit { .. }
                 | V2Stmt::Defer { .. }
+                | V2Stmt::Guard { .. }
         )
     })
+}
+
+/// `let _ = ...try_lock()..` / `let _ = on_drop(..)`: Rust drops a value bound to `_` at once.
+const GUARD_UNDERSCORE: &str = "'_' binds no guard, so it would be dropped at once (the lock released, the closure run): name it ('_g') to keep it to the end of its block";
+
+/// Whether `e` is a `....try_lock(..)` call (with or without `?`).
+fn is_try_lock(e: &V2Expr) -> bool {
+    match e {
+        V2Expr::Try { inner, .. } => is_try_lock(inner),
+        V2Expr::MethodCall { method, .. } => method == "try_lock",
+        _ => false,
+    }
+}
+
+/// `place.try_lock()` / `place.try_lock(holder)`: the mutex place and the holder.
+pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<(V2Expr, Option<V2Expr>)>> {
+    let V2Expr::MethodCall {
+        span,
+        receiver,
+        method,
+        type_args,
+        args,
+    } = e
+    else {
+        return Ok(None);
+    };
+    if method != "try_lock" {
+        return Ok(None);
+    }
+    if !type_args.is_empty() || args.len() > 1 {
+        return Err(Error::at(
+            *span,
+            "'try_lock' takes no argument on a 'Mutex<()>' and the holder's ID on a 'Mutex<ObjectId>' ('try_lock(sim.id)')",
+        ));
+    }
+    Ok(Some((
+        receiver.as_ref().clone(),
+        args.first().map(|a| a.value.clone()),
+    )))
+}
+
+/// The one name a `let Some(name) = ...try_lock() else { .. }` binds.
+pub(super) fn guard_binding(
+    span: Span,
+    name: &str,
+    tuple: Option<&Vec<String>>,
+    ty: Option<&V2Type>,
+) -> Result<String> {
+    if tuple.is_some() || ty.is_some() {
+        return Err(Error::at(
+            span,
+            "a guard binds one name and takes no type ('let Some(_g) = self.occupied.try_lock() else { .. };')",
+        ));
+    }
+    if name == "_" {
+        return Err(Error::at(span, GUARD_UNDERSCORE));
+    }
+    Ok(name.to_owned())
+}
+
+/// A guard is never assigned and is typed by its init.
+fn reject_guard_mut_or_type(span: Span, is_mut: bool, ty: Option<&V2Type>) -> Result<()> {
+    if is_mut {
+        return Err(Error::at(
+            span,
+            "a guard is never assigned, so it takes no 'mut' ('drop(g)' and 'g.defuse()' consume it)",
+        ));
+    }
+    if ty.is_some() {
+        return Err(Error::at(
+            span,
+            "a guard takes no type: its init gives it ('MutexGuard' from 'try_lock', 'ScopeGuard' from 'on_drop')",
+        ));
+    }
+    Ok(())
+}
+
+/// Nests the statements after each `let` guard in `stmts` into that guard's scope
+/// ([`V2Stmt::Guard::body`]), then marks each guard's `drop(g)` / `g.defuse()`
+/// ([`V2Stmt::Release`]) and refuses any other use of its name.
+fn nest_guards(stmts: Vec<V2Stmt>) -> Result<Vec<V2Stmt>> {
+    if !stmts.iter().any(|s| matches!(s, V2Stmt::Guard { .. })) {
+        return Ok(stmts);
+    }
+    let mut rest: Vec<V2Stmt> = Vec::new();
+    for s in stmts.into_iter().rev() {
+        match s {
+            V2Stmt::Guard {
+                span,
+                name,
+                init,
+                body,
+            } if scopes_rest(&init) => {
+                debug_assert!(body.is_empty());
+                rest.reverse();
+                let mut body = rest;
+                mark_guard_uses(&mut body, &name, false)?;
+                rest = vec![V2Stmt::Guard {
+                    span,
+                    name,
+                    init,
+                    body,
+                }];
+            }
+            V2Stmt::Guard {
+                span,
+                name,
+                init,
+                mut body,
+            } => {
+                // `if let Some(g) = place.try_lock() { body }` scopes its own block.
+                mark_guard_uses(&mut body, &name, false)?;
+                rest.push(V2Stmt::Guard {
+                    span,
+                    name,
+                    init,
+                    body,
+                });
+            }
+            other => rest.push(other),
+        }
+    }
+    rest.reverse();
+    Ok(rest)
+}
+
+/// Whether a guard's scope is the rest of its block (every `let` form), not a block of its own
+/// (`if let`).
+fn scopes_rest(init: &GuardInit) -> bool {
+    !matches!(
+        init,
+        GuardInit::TryLock {
+            on_locked: OnLocked::IfLet(_),
+            ..
+        }
+    )
+}
+
+/// Turns the guard `name`'s `drop(name);` / `name.defuse();` statements in `body` into
+/// [`V2Stmt::Release`] (`nested` below the top level of its scope), and refuses any other
+/// mention of the name: a guard is no value, so it is never read, assigned, passed, returned or
+/// bound again in its scope.
+fn mark_guard_uses(body: &mut [V2Stmt], name: &str, nested: bool) -> Result<()> {
+    for s in body.iter_mut() {
+        if let V2Stmt::Expr { span, expr } = s
+            && let Some(defuse) = release_of(expr, name)?
+        {
+            *s = V2Stmt::Release {
+                span: *span,
+                name: name.to_owned(),
+                defuse,
+                nested,
+            };
+            continue;
+        }
+        let rebinds = match &*s {
+            V2Stmt::Let { name: n, tuple, .. }
+            | V2Stmt::LetSome { name: n, tuple, .. }
+            | V2Stmt::IfLetSome { name: n, tuple, .. } => {
+                n == name || tuple.as_ref().is_some_and(|t| t.iter().any(|x| x == name))
+            }
+            V2Stmt::LetUninit { name: n, .. } | V2Stmt::Guard { name: n, .. } => n == name,
+            V2Stmt::ForEach { binding, .. } => binding == name,
+            _ => false,
+        };
+        if rebinds {
+            return Err(Error::at(
+                specialize::stmt_span(s),
+                format!(
+                    "'{name}' names a guard for the rest of its block: bind another name (a guard's name is not reused in its scope)"
+                ),
+            ));
+        }
+        for e in specialize::stmt_exprs(s) {
+            reject_guard_mention(e, name)?;
+        }
+        match s {
+            // The statements after a `let` guard are still the top level of this scope.
+            V2Stmt::Guard {
+                init, body: inner, ..
+            } => {
+                match init {
+                    GuardInit::TryLock {
+                        on_locked: OnLocked::Else(b) | OnLocked::IfLet(b),
+                        ..
+                    } => mark_guard_uses(b, name, true)?,
+                    GuardInit::TryLock { .. } => {}
+                    // An `on_drop` body runs at its own guard's exits: no outer guard is
+                    // released (or named) there.
+                    GuardInit::OnDrop { body } => reject_in_stmts(body, name)?,
+                }
+                let inner_nested = nested || !scopes_rest(init);
+                mark_guard_uses(inner, name, inner_nested)?;
+            }
+            other => {
+                for b in other.bodies_mut() {
+                    mark_guard_uses(b, name, true)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An `on_drop` closure's body runs as its guard's scope ends, on whichever exit: nothing in
+/// it may leave it (`return`, `?`, `assert!`, `panic!()`, a `break` / `continue` to a loop
+/// or block outside it), jump by a raw edge, or open a scope with exits of its own (`defer`,
+/// a guard). Checked here so a glue no exit emits (one `defuse`d on every path) is checked
+/// too. `loops`: the closure's loops around `list`; `labels`: its labels in scope.
+fn check_on_drop_glue(list: &[V2Stmt], loops: usize, labels: &mut Vec<String>) -> Result<()> {
+    const WHY: &str = "an 'on_drop' closure runs as its scope ends";
+    for s in list {
+        let refused = match s {
+            V2Stmt::Return { .. } => Some("'return' cannot leave".to_owned()),
+            V2Stmt::ReturnError { via, .. } => Some(format!("'{}' cannot leave", via.spelling())),
+            V2Stmt::Break { label: None, .. } if loops == 0 => {
+                Some("'break' cannot leave".to_owned())
+            }
+            V2Stmt::Continue { label: None, .. } if loops == 0 => {
+                Some("'continue' cannot leave".to_owned())
+            }
+            V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. }
+                if !labels.contains(l) =>
+            {
+                Some(format!("a jump to '{l} cannot leave"))
+            }
+            V2Stmt::RawAir { .. } => Some("'raw { .. }' is not allowed in".to_owned()),
+            V2Stmt::Defer { .. } => Some("'defer' is not allowed in".to_owned()),
+            V2Stmt::Guard { .. } => Some("a guard cannot be taken in".to_owned()),
+            _ => None,
+        };
+        if let Some(what) = refused {
+            return Err(Error::at(
+                specialize::stmt_span(s),
+                format!("{what} an 'on_drop' closure: {WHY}"),
+            ));
+        }
+        let mut err = None;
+        for e in specialize::stmt_exprs(s) {
+            crate::v2::analysis::walk_expr(e, &mut |x| match x {
+                V2Expr::Try { span, assert, .. } if err.is_none() => {
+                    let what = if *assert { "assert!" } else { "?" };
+                    err = Some(Error::at(
+                        *span,
+                        format!("'{what}' cannot leave an 'on_drop' closure: {WHY}"),
+                    ));
+                }
+                _ => {}
+            });
+        }
+        if let Some(err) = err {
+            return Err(err);
+        }
+        let (inner_loops, label) = match s {
+            V2Stmt::While { label, .. } | V2Stmt::ForEach { label, .. } => {
+                (loops + 1, label.clone())
+            }
+            V2Stmt::Block { label, .. } if !label.is_empty() => (loops, Some(label.clone())),
+            _ => (loops, None),
+        };
+        labels.extend(label.iter().cloned());
+        for b in crate::v2::analysis::flow::nested_lists(s) {
+            // A `for` loop's `else` block runs after the loop, outside it.
+            let is_for_else = matches!(s, V2Stmt::ForEach { else_body: Some(e), .. }
+                if std::ptr::eq(e.as_slice(), b));
+            let depth = if is_for_else { loops } else { inner_loops };
+            check_on_drop_glue(b, depth, labels)?;
+        }
+        labels.truncate(labels.len() - usize::from(label.is_some()));
+    }
+    Ok(())
+}
+
+/// `drop(name)` (`Some(false)`) or `name.defuse()` (`Some(true)`).
+fn release_of(expr: &V2Expr, name: &str) -> Result<Option<bool>> {
+    let is_name = |e: &V2Expr| matches!(e, V2Expr::Ident(_, n) if n == name);
+    match expr {
+        V2Expr::Call { callee, args, .. }
+            if matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "drop")
+                && args.len() == 1
+                && is_name(&args[0].value) =>
+        {
+            Ok(Some(false))
+        }
+        V2Expr::MethodCall {
+            span,
+            receiver,
+            method,
+            args,
+            ..
+        } if is_name(receiver) && method == "defuse" => {
+            if !args.is_empty() {
+                return Err(Error::at(*span, "'defuse()' takes no argument"));
+            }
+            Ok(Some(true))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Refuses a mention of the guard `name` inside `e` (or a closure in it).
+fn reject_guard_mention(e: &V2Expr, name: &str) -> Result<()> {
+    let mut found: Option<Span> = None;
+    specialize::visit_expr(e, &mut |x| {
+        if let V2Expr::Ident(at, n) = x
+            && n == name
+        {
+            found.get_or_insert(*at);
+        }
+    });
+    if let Some(at) = found {
+        return Err(Error::at(
+            at,
+            format!(
+                "'{name}' is a guard, not a value: it stays in its block until the block ends, 'drop({name});' or '{name}.defuse();' (a guard cannot be read, assigned, passed or returned)"
+            ),
+        ));
+    }
+    for body in specialize::closure_bodies(e)
+        .into_iter()
+        .chain(specialize::init_blocks(e))
+    {
+        reject_in_stmts(body, name)?;
+    }
+    Ok(())
+}
+
+/// Refuses every mention of the guard `name` in `stmts`, at any depth (a closure's or a
+/// diverging expression block's statements, where no release is taken).
+fn reject_in_stmts(stmts: &[V2Stmt], name: &str) -> Result<()> {
+    for s in stmts {
+        if let V2Stmt::Release { span, name: n, .. } = s
+            && n == name
+        {
+            return Err(Error::at(
+                *span,
+                format!("'{name}' cannot be released inside a closure or an expression block"),
+            ));
+        }
+        for e in specialize::stmt_exprs(s) {
+            reject_guard_mention(e, name)?;
+        }
+        for b in specialize::stmt_bodies(s) {
+            reject_in_stmts(b, name)?;
+        }
+    }
+    Ok(())
 }

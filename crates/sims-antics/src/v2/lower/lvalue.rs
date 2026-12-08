@@ -77,6 +77,49 @@ impl<'a> TreeLowerer<'a> {
     }
 
     pub(super) fn resolve_lvalue(&mut self, expr: &V2Expr) -> Result<LValue> {
+        let lval = self.resolve_lvalue_any(expr)?;
+        if let ValueType::Mutex(inner) = lval.value_type()
+            && !self.mutex_place
+        {
+            return Err(Error::at(
+                expr.span(),
+                format!(
+                    "a '{}' field is no value: lock it with 'try_lock(..)' and test it with 'is_locked()'{}",
+                    inner.display_name(),
+                    if *inner == MutexInner::ObjectId {
+                        " or 'holder()'"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+        Ok(lval)
+    }
+
+    /// The word a `Mutex<T>` field `place` names, and its `T`.
+    pub(super) fn resolve_mutex_place(
+        &mut self,
+        place: &V2Expr,
+        method: &str,
+    ) -> Result<(LValue, MutexInner)> {
+        let prev = std::mem::replace(&mut self.mutex_place, true);
+        let lval = self.resolve_lvalue(place);
+        self.mutex_place = prev;
+        let lval = lval?;
+        let ValueType::Mutex(inner) = *lval.value_type() else {
+            return Err(Error::at(
+                place.span(),
+                format!(
+                    "'.{method}()' needs a 'Mutex<()>' or 'Mutex<ObjectId>' field, found '{}'",
+                    self.env.display_value_type(lval.value_type())
+                ),
+            ));
+        };
+        Ok((lval, inner))
+    }
+
+    fn resolve_lvalue_any(&mut self, expr: &V2Expr) -> Result<LValue> {
         Ok(match self.resolve_lvalue_inner(expr)? {
             LValue::ForeignAttr {
                 obj_air,

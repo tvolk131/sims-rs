@@ -342,7 +342,23 @@ pub(in crate::v2::lower) fn validate_helper_self_usage(
                         return Some(s);
                     }
                 }
+                V2Stmt::Guard { init, body, .. } => {
+                    let hit = init
+                        .exprs()
+                        .into_iter()
+                        .find_map(|e| find_self_in_expr(e, shadowed))
+                        .or_else(|| {
+                            init.bodies()
+                                .into_iter()
+                                .chain(std::iter::once(body.as_slice()))
+                                .find_map(|b| find_self_in_stmts(b, shadowed))
+                        });
+                    if let Some(s) = hit {
+                        return Some(s);
+                    }
+                }
                 V2Stmt::Return { value: None, .. }
+                | V2Stmt::Release { .. }
                 | V2Stmt::ReturnError { .. }
                 | V2Stmt::Break { .. }
                 | V2Stmt::Continue { .. }

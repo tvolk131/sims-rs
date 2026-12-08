@@ -482,7 +482,7 @@ pub fn let_source_name(air: &str) -> Option<&str> {
 /// Handles `@label`, bare `label:` / `-> true: label`, `raw(N)`, and numeric node targets;
 /// falls back conservatively to `has_unresolved_jump = true` if parsing fails on raw code that
 /// contains `->` or `goto`.
-pub(super) fn analyze_raw_air_jumps(
+pub(crate) fn analyze_raw_air_jumps(
     code: &crate::v2::ast::RawCode,
 ) -> (Vec<String>, Vec<String>, bool) {
     use crate::ast::{Stmt as AirStmt, Target as AirTarget};

@@ -104,7 +104,10 @@ impl FileLinter<'_> {
         let message = format!("label `'{label}` is never used");
         let Some(kw) = keyword else {
             let at = stmt_span(s);
-            let defers = body.iter().any(|s| matches!(s, V2Stmt::Defer { .. }));
+            // A guard drops at the block's `}` as a `defer` runs there.
+            let defers = body
+                .iter()
+                .any(|s| matches!(s, V2Stmt::Defer { .. } | V2Stmt::Guard { .. }));
             let declares = body.iter().any(|s| {
                 matches!(
                     s,

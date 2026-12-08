@@ -265,7 +265,10 @@ fn body_refused(list: &[V2Stmt], counter: &Counter) -> bool {
         Counter::Temp(n) => may_be_temp(e, *n),
     };
     // A `defer` at the top of the body runs after the hand-written step, but before `for`'s.
-    let mut refused = list.iter().any(|s| matches!(s, V2Stmt::Defer { .. }));
+    // A guard's drop at the end of the body does too.
+    let mut refused = list
+        .iter()
+        .any(|s| matches!(s, V2Stmt::Defer { .. } | V2Stmt::Guard { .. }));
     walk_stmts(list, &mut |s| match s {
         V2Stmt::Continue { .. } | V2Stmt::RawAir { .. } => refused = true,
         V2Stmt::Assign { target, .. } if is_counter(target) => refused = true,
@@ -344,7 +347,7 @@ fn temp_read_after(f: &Found<'_>, n: i64) -> bool {
     // A `defer` registered before the loop, in its list or one around it, runs after it.
     let deferred_read = |before: &[V2Stmt]| {
         before.iter().any(|s| {
-            matches!(s, V2Stmt::Defer { .. })
+            matches!(s, V2Stmt::Defer { .. } | V2Stmt::Guard { .. })
                 && (any_expr(std::slice::from_ref(s), &mut |x| may_be_temp(x, n)) || {
                     let mut raw = false;
                     walk_stmts(std::slice::from_ref(s), &mut |x| {
@@ -369,7 +372,12 @@ fn temp_read_after(f: &Found<'_>, n: i64) -> bool {
     for &(list, at) in f.outer.iter().rev() {
         let s = &list[at];
         match s {
-            V2Stmt::Defer { .. } => return true,
+            // An `on_drop` closure runs as its scope ends, as a `defer` does.
+            V2Stmt::Defer { .. }
+            | V2Stmt::Guard {
+                init: GuardInit::OnDrop { .. },
+                ..
+            } => return true,
             V2Stmt::While { cond, body, .. } => {
                 if expr_any(cond, &mut |x| may_be_temp(x, n)) {
                     return true;

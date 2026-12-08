@@ -445,7 +445,7 @@ impl<'a> TreeLowerer<'a> {
                                 "compound assignment is not allowed on a bool target",
                             ));
                         }
-                        ValueType::Enum(_) | ValueType::ObjectRef(_) => {
+                        ValueType::Enum(_) | ValueType::ObjectRef(_) | ValueType::Mutex(_) => {
                             return Err(Error::at(
                                 *span,
                                 format!(
@@ -562,25 +562,21 @@ impl<'a> TreeLowerer<'a> {
                         "nested 'defer' inside another 'defer' block is not allowed",
                     ));
                 }
-                let saved_bindings = self.var_scopes.clone();
-                let owner_module = self.owner_module.clone();
-                let in_object_scope = self.in_object_scope;
-                let self_receiver = self.self_receiver;
-                let readonly_self_context = self.readonly_self_context;
-                let current_fn_label = self.current_fn_label.clone();
+                let action = self.defer_action(body.clone());
                 if let Some(frame) = self.cleanup_scopes.last_mut() {
-                    frame.cleanups.push(CleanupAction::Defer {
-                        owner_module,
-                        in_object_scope,
-                        self_receiver,
-                        readonly_self_context,
-                        current_fn_label,
-                        body: body.clone(),
-                        saved_bindings,
-                    });
+                    frame.cleanups.push(action);
                 }
                 Ok(())
             }
+            V2Stmt::Guard {
+                span,
+                name,
+                init,
+                body,
+            } => self.lower_guard(*span, name, init, body),
+            V2Stmt::Release {
+                span, name, defuse, ..
+            } => self.lower_release(*span, name, *defuse),
             V2Stmt::While {
                 span,
                 cond,
@@ -1760,6 +1756,15 @@ impl<'a> TreeLowerer<'a> {
                 }
                 let prelude = self.collect_raw_consts(code, *span)?;
                 let facts = super::raw_facts::raw_facts(code, Some(&prelude));
+                // A numbered edge, or one to a label the block does not define, may land
+                // anywhere in the tree (`note_raw_edge`).
+                if facts.positional_target || {
+                    let (_, external, unresolved) =
+                        crate::v2::analysis::analyze_raw_air_jumps(code);
+                    unresolved || !external.is_empty()
+                } {
+                    self.note_raw_edge(*span)?;
+                }
                 if facts.jumps_to_outer_label {
                     return Err(Error::at(
                         *span,

@@ -347,6 +347,7 @@ pub(super) fn build_object_schema(
             StateType::Bool => ValueType::Bool,
             StateType::I16 => ValueType::I16,
             StateType::ObjectId => ValueType::ObjectId,
+            StateType::Mutex(inner) => ValueType::Mutex(*inner),
             StateType::Named(tname) => {
                 resolve_ty(&V2Type::Named(tname.clone()), &m_owner, sdecl.span)?
             }

@@ -120,6 +120,16 @@ impl Rename<'_> {
                 self.stmts(body);
             }
             V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => self.stmts(body),
+            V2Stmt::Guard { init, body, .. } => {
+                for e in init.exprs_mut() {
+                    self.expr(e);
+                }
+                for b in init.bodies_mut() {
+                    self.stmts(b);
+                }
+                self.stmts(body);
+            }
+            V2Stmt::Release { .. } => {}
             V2Stmt::While { cond, body, .. } => {
                 self.expr(cond);
                 self.stmts(body);

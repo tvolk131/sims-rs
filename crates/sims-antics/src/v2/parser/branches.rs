@@ -44,6 +44,19 @@ impl Parser {
             Vec::new()
         };
         if let Some((name, tuple, ty)) = let_some {
+            if let Some((place, holder)) = stmts::try_lock_call(&cond)? {
+                let name = stmts::guard_binding(span, &name, tuple.as_ref(), ty.as_ref())?;
+                return Ok(V2Stmt::Guard {
+                    span,
+                    name,
+                    init: GuardInit::TryLock {
+                        place,
+                        holder,
+                        on_locked: OnLocked::IfLet(else_body),
+                    },
+                    body: then_body,
+                });
+            }
             return Ok(V2Stmt::IfLetSome {
                 span,
                 name,

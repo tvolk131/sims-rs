@@ -195,6 +195,8 @@ pub fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::IfLetSome { span, .. }
         | V2Stmt::Assign { span, .. }
         | V2Stmt::WithLock { span, .. }
+        | V2Stmt::Guard { span, .. }
+        | V2Stmt::Release { span, .. }
         | V2Stmt::Defer { span, .. }
         | V2Stmt::While { span, .. }
         | V2Stmt::ForEach { span, .. }
@@ -223,12 +225,14 @@ pub fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         | V2Stmt::IfLetSome { init, .. } => vec![init],
         V2Stmt::Assign { target, value, .. } => vec![target, value],
         V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
+        V2Stmt::Guard { init, .. } => init.exprs(),
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
         V2Stmt::ForEach { iter, .. } => iter.exprs(),
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value, .. } => value.iter().collect(),
         V2Stmt::Expr { expr, .. } => vec![expr],
-        V2Stmt::Defer { .. }
+        V2Stmt::Release { .. }
+        | V2Stmt::Defer { .. }
         | V2Stmt::Block { .. }
         | V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
@@ -329,6 +333,11 @@ pub fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             ..
         } => vec![then_body, else_body],
         V2Stmt::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
+        V2Stmt::Guard { init, body, .. } => {
+            let mut out = init.bodies();
+            out.push(body);
+            out
+        }
         V2Stmt::Let { init, .. } => {
             let mut out = init_blocks(init);
             out.extend(closure_bodies(init));
@@ -629,6 +638,15 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             subst_stmts(body, pairs)?;
         }
         V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => subst_stmts(body, pairs)?,
+        V2Stmt::Guard { init, body, .. } => {
+            for e in init.exprs_mut() {
+                subst_expr(e, pairs)?;
+            }
+            for b in init.bodies_mut() {
+                subst_stmts(b, pairs)?;
+            }
+            subst_stmts(body, pairs)?;
+        }
         V2Stmt::While { cond, body, .. } => {
             subst_expr(cond, pairs)?;
             subst_stmts(body, pairs)?;
@@ -682,6 +700,7 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
         | V2Stmt::Continue { .. }
         | V2Stmt::ReturnError { .. }
         | V2Stmt::RawAir { .. }
+        | V2Stmt::Release { .. }
         | V2Stmt::LetUninit { .. } => {}
     }
     Ok(())

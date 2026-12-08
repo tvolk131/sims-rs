@@ -20,6 +20,7 @@ pub mod definite_init;
 pub mod engine;
 pub mod flow;
 
+pub(crate) use air_text::analyze_raw_air_jumps;
 pub use ast_walk::{
     flipped as flipped_comparison, print_expr as print_lint_expr, stmt_exprs, walk_expr, walk_stmts,
 };

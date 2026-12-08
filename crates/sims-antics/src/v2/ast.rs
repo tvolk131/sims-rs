@@ -750,6 +750,8 @@ pub enum StateType {
     I16,
     ObjectId,
     Named(String),
+    /// `Mutex<()>` / `Mutex<ObjectId>`: one word, 0 while free.
+    Mutex(MutexInner),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1152,6 +1154,31 @@ pub enum V2Stmt {
         lock_expr: V2Expr,
         body: Vec<V2Stmt>,
     },
+    /// A value with drop glue (a `MutexGuard` from `try_lock`, or a `ScopeGuard` from
+    /// `on_drop`) and its lexical scope `body`. The glue runs on every exit from `body`, last
+    /// guard first (`v2::lower::scope`). For a `let` form the parser nests the statements that
+    /// follow it in its block into `body`; for `if let Some(g) = place.try_lock() { .. }`,
+    /// `body` is the `if`'s block. A guard is no value: its name appears only in
+    /// [`V2Stmt::Release`], so it never leaves its scope.
+    Guard {
+        span: Span,
+        /// The guard's binding (`_g`, `g`): no other statement in `body` may bind it again.
+        name: String,
+        init: GuardInit,
+        body: Vec<V2Stmt>,
+    },
+    /// `drop(g);` (or `g.defuse();` when `defuse`) on the guard `g` of an enclosing
+    /// [`V2Stmt::Guard`]: `drop` runs the glue now, `defuse` forgets it (a `ScopeGuard`
+    /// only). Either consumes the guard, so its scope's exits skip the glue.
+    Release {
+        span: Span,
+        name: String,
+        defuse: bool,
+        /// Written in a block nested inside the guard's scope (an `if` arm, a loop, a block)
+        /// rather than at its top level: the statements after it in its block must leave the
+        /// tree, so no path where the guard is consumed joins one where it is not.
+        nested: bool,
+    },
     Defer {
         span: Span,
         body: Vec<V2Stmt>,
@@ -1248,6 +1275,146 @@ pub enum V2Stmt {
         /// block, set by a later assignment; nothing is emitted.
         temp: Option<u8>,
     },
+}
+
+/// [`V2Stmt::guard_view`]'s releases: each `drop(name)` / `name.defuse()` in `list` (not
+/// under a nested guard of the same name, which the parser refuses) becomes `glue` in place
+/// for a `drop` of an `on_drop` guard, and nothing otherwise.
+/// Returns whether any of them was a `defuse`.
+fn desugar_releases(list: &mut Vec<V2Stmt>, name: &str, glue: Option<&[V2Stmt]>) -> bool {
+    let mut defused = false;
+    let mut out = Vec::with_capacity(list.len());
+    for mut s in std::mem::take(list) {
+        match &s {
+            V2Stmt::Release {
+                span,
+                name: n,
+                defuse,
+                ..
+            } if n == name => {
+                defused |= *defuse;
+                if let (Some(glue), false) = (glue, *defuse) {
+                    out.push(V2Stmt::Block {
+                        span: *span,
+                        label: String::new(),
+                        body: glue.to_vec(),
+                        is_unsafe: true,
+                    });
+                }
+            }
+            _ => {
+                for b in s.bodies_mut() {
+                    defused |= desugar_releases(b, name, glue);
+                }
+                out.push(s);
+            }
+        }
+    }
+    *list = out;
+    defused
+}
+
+/// What a [`V2Stmt::Guard`] acquires.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GuardInit {
+    /// `place.try_lock()` (a `Mutex<()>` field) or `place.try_lock(holder)` (a
+    /// `Mutex<ObjectId>` field): when the word is 0 it is set to 1 (or to `holder`) and the
+    /// guard's glue sets it back to 0; otherwise `on_locked` says what runs instead.
+    TryLock {
+        place: V2Expr,
+        holder: Option<V2Expr>,
+        on_locked: OnLocked,
+    },
+    /// `on_drop(|| { body })`: `body` is the guard's glue.
+    OnDrop { body: Vec<V2Stmt> },
+}
+
+/// What runs when a [`GuardInit::TryLock`] finds its mutex held.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OnLocked {
+    /// `let Some(g) = place.try_lock() else { body };`: `body` must leave the block.
+    Else(Vec<V2Stmt>),
+    /// `let g = place.try_lock()?;`: the error exit, as `?` on any other call.
+    Try,
+    /// `if let Some(g) = place.try_lock() { .. } else { body }`: `body` (possibly empty) runs
+    /// instead of the guard's scope, and control continues after the `if`.
+    IfLet(Vec<V2Stmt>),
+}
+
+impl OnLocked {
+    /// The statements that run when the mutex is held, if any.
+    #[must_use]
+    pub fn body(&self) -> Option<&[V2Stmt]> {
+        match self {
+            Self::Else(b) | Self::IfLet(b) => Some(b),
+            Self::Try => None,
+        }
+    }
+}
+
+impl GuardInit {
+    /// The statement lists a guard's init holds: the `else` / `if let` alternative of a
+    /// `try_lock`, or an `on_drop` closure's body.
+    #[must_use]
+    pub fn bodies(&self) -> Vec<&[V2Stmt]> {
+        match self {
+            Self::TryLock { on_locked, .. } => on_locked.body().into_iter().collect(),
+            Self::OnDrop { body } => vec![body],
+        }
+    }
+
+    /// The expressions a guard's init evaluates: the mutex place and the holder.
+    #[must_use]
+    pub fn exprs(&self) -> Vec<&V2Expr> {
+        match self {
+            Self::TryLock { place, holder, .. } => {
+                std::iter::once(place).chain(holder.as_ref()).collect()
+            }
+            Self::OnDrop { .. } => Vec::new(),
+        }
+    }
+
+    /// [`Self::bodies`], mutably.
+    pub fn bodies_mut(&mut self) -> Vec<&mut Vec<V2Stmt>> {
+        match self {
+            Self::TryLock {
+                on_locked: OnLocked::Else(b) | OnLocked::IfLet(b),
+                ..
+            }
+            | Self::OnDrop { body: b } => vec![b],
+            Self::TryLock { .. } => Vec::new(),
+        }
+    }
+
+    /// [`Self::exprs`], mutably.
+    pub fn exprs_mut(&mut self) -> Vec<&mut V2Expr> {
+        match self {
+            Self::TryLock { place, holder, .. } => {
+                std::iter::once(place).chain(holder.as_mut()).collect()
+            }
+            Self::OnDrop { .. } => Vec::new(),
+        }
+    }
+}
+
+/// The value type `T` of a `Mutex<T>` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MutexInner {
+    /// `Mutex<()>`: the word is 0 (free) or 1 (held).
+    Unit,
+    /// `Mutex<ObjectId>`: the word is 0 (free) or the holder's object ID.
+    ObjectId,
+}
+
+impl MutexInner {
+    /// The type as written (`Mutex<()>`, `Mutex<ObjectId>`).
+    #[must_use]
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Unit => "Mutex<()>",
+            Self::ObjectId => "Mutex<ObjectId>",
+        }
+    }
 }
 
 /// One arm of a `match` statement (`Pattern => { ... }`).
@@ -1409,6 +1576,132 @@ impl V2Stmt {
 
     pub fn binds(&self, name: &str) -> bool {
         self.binding_names().any(|bound| bound == name)
+    }
+
+    /// The statement lists nested in a statement, mutably (as `specialize::stmt_bodies`,
+    /// less the closure bodies in expressions).
+    pub(crate) fn bodies_mut(&mut self) -> Vec<&mut Vec<V2Stmt>> {
+        match self {
+            Self::LetSome { else_body, .. } => vec![else_body],
+            Self::ForEach {
+                body, else_body, ..
+            } => std::iter::once(body).chain(else_body.as_mut()).collect(),
+            Self::WithLock { body, .. }
+            | Self::Defer { body, .. }
+            | Self::Block { body, .. }
+            | Self::While { body, .. } => vec![body],
+            Self::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | Self::IfLetSome {
+                then_body,
+                else_body,
+                ..
+            } => vec![then_body, else_body],
+            Self::Match { arms, .. } => arms.iter_mut().map(|a| &mut a.body).collect(),
+            Self::Guard { init, body, .. } => {
+                let mut out = init.bodies_mut();
+                out.push(body);
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A [`Self::Guard`] spelled with the statements it means, for the analyses that walk
+    /// control flow without knowing guards (definite initialization):
+    /// - `try_lock` with `else { alt }` / `?` / `if let .. else { alt }` is
+    ///   `if place.try_lock(holder) { alt / error exit } else { body }` (the test reads the
+    ///   place and the holder; only one arm runs);
+    /// - `on_drop(|| glue)` is `unsafe { defer { glue } body }`, a `drop(g)` of it in `body`
+    ///   being `unsafe { glue }` in place (the glue runs there too, so the deferred copy
+    ///   only adds reads); with a `g.defuse()` anywhere the deferred glue runs under an opaque
+    ///   test.
+    ///
+    /// A `MutexGuard`'s glue writes only its mutex word, which no analysis tracks, so its
+    /// releases vanish. `None` for any other statement.
+    #[must_use]
+    pub fn guard_view(&self) -> Option<Vec<V2Stmt>> {
+        let Self::Guard {
+            span,
+            name,
+            init,
+            body,
+        } = self
+        else {
+            return None;
+        };
+        let glue = match init {
+            GuardInit::OnDrop { body } => Some(body.as_slice()),
+            GuardInit::TryLock { .. } => None,
+        };
+        let mut body = body.clone();
+        let defused = desugar_releases(&mut body, name, glue);
+        let unsafe_block = |body: Vec<V2Stmt>| Self::Block {
+            span: *span,
+            label: String::new(),
+            body,
+            is_unsafe: true,
+        };
+        Some(vec![match init {
+            GuardInit::TryLock {
+                place,
+                holder,
+                on_locked,
+            } => {
+                let cond = V2Expr::MethodCall {
+                    span: *span,
+                    receiver: Box::new(place.clone()),
+                    method: "try_lock".to_owned(),
+                    type_args: Vec::new(),
+                    args: holder
+                        .iter()
+                        .map(|h| CallArg {
+                            span: h.span(),
+                            value: h.clone(),
+                        })
+                        .collect(),
+                };
+                let (then_body, else_body) = match on_locked {
+                    OnLocked::Else(alt) => (alt.clone(), body),
+                    OnLocked::Try => (
+                        vec![Self::ReturnError {
+                            span: *span,
+                            via: ErrorExit::Try,
+                        }],
+                        body,
+                    ),
+                    OnLocked::IfLet(alt) => (alt.clone(), body),
+                };
+                Self::If {
+                    span: *span,
+                    cond,
+                    then_body,
+                    else_body,
+                }
+            }
+            GuardInit::OnDrop { body: glue } => unsafe_block(
+                std::iter::once(Self::Defer {
+                    span: *span,
+                    // A `defuse` on some path skips the glue there: its writes are not
+                    // definite (an `if` on an opaque test), its reads still count.
+                    body: if defused {
+                        vec![Self::If {
+                            span: *span,
+                            cond: V2Expr::Ident(*span, String::new()),
+                            then_body: glue.clone(),
+                            else_body: Vec::new(),
+                        }]
+                    } else {
+                        glue.clone()
+                    },
+                })
+                .chain(body)
+                .collect(),
+            ),
+        }])
     }
 }
 

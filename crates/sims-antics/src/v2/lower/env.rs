@@ -788,6 +788,7 @@ impl<'a> ObjectEnv<'a> {
                 .object_schemas
                 .get(k)
                 .map_or_else(|| k.clone(), |o| o.display_name.clone()),
+            ValueType::Mutex(inner) => inner.display_name().to_owned(),
         }
     }
 }
@@ -800,7 +801,7 @@ pub(super) fn takes_any_word(ty: &ValueType) -> bool {
     match ty {
         ValueType::I16 | ValueType::ObjectId | ValueType::Bitflags(_) => true,
         ValueType::Enum(key) => is_engine_enum_key(key),
-        ValueType::Bool | ValueType::ObjectRef(_) => false,
+        ValueType::Bool | ValueType::ObjectRef(_) | ValueType::Mutex(_) => false,
     }
 }
 

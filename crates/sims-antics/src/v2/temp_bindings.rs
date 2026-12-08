@@ -49,7 +49,8 @@
 use crate::error::{Error, Result, Span};
 use crate::v2::analysis::ast_walk::{stmt_blocks, stmt_exprs, subexprs, walk_expr, walk_stmts};
 use crate::v2::ast::{
-    CallArg, ForEachIter, V2AssignOp, V2BinOp, V2Expr, V2Stmt, V2Type, V2UnaryOp,
+    CallArg, ForEachIter, GuardInit, OnLocked, V2AssignOp, V2BinOp, V2Expr, V2Stmt, V2Type,
+    V2UnaryOp,
 };
 use crate::v2::temp_args;
 
@@ -561,6 +562,18 @@ fn refuse_in_range(s: &V2Stmt, name: &str, k: u8, last: bool) -> Result<()> {
                     ),
                 ));
             }
+            V2Stmt::Guard {
+                span,
+                init: GuardInit::OnDrop { .. },
+                ..
+            } => {
+                err = Some(Error::at(
+                    *span,
+                    format!(
+                        "an 'on_drop' guard cannot sit in the range of the '#[temp({k})]' binding '{name}': its closure runs on every path leaving its scope, where it may write the register"
+                    ),
+                ));
+            }
             _ => {}
         }
         for e in stmt_exprs(st) {
@@ -915,6 +928,31 @@ impl Flow<'_> {
                 Ok(true)
             }
             V2Stmt::RawAir { .. } | V2Stmt::Defer { .. } => Ok(false),
+            // A `MutexGuard`'s glue writes only its mutex word; an `on_drop` guard is refused
+            // in the range up front. `drop(g)` may run an `on_drop` closure here, whose calls
+            // may write the register.
+            V2Stmt::Guard {
+                init: init @ GuardInit::TryLock { on_locked, .. },
+                body,
+                ..
+            } => {
+                let fx = Effect::of(&init.exprs(), name);
+                let at = self.head(&fx, holds)?;
+                let scope = self.block(body, at)?;
+                match on_locked {
+                    OnLocked::Else(alt) => {
+                        self.block(alt, at)?;
+                        Ok(scope)
+                    }
+                    OnLocked::Try => Ok(scope),
+                    OnLocked::IfLet(alt) => {
+                        let other = self.block(alt, at)?;
+                        Ok(scope && other)
+                    }
+                }
+            }
+            V2Stmt::Guard { .. } => Ok(false),
+            V2Stmt::Release { defuse, .. } => Ok(holds && *defuse),
             V2Stmt::WithLock {
                 lock_expr, body, ..
             } => {

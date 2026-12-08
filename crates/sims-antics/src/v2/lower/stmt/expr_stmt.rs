@@ -4,6 +4,19 @@ use super::*;
 
 impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn lower_expr_stmt(&mut self, expr: &V2Expr) -> Result<()> {
+        if let Some((_, method, _, span, _)) = self.mutex_method(expr) {
+            return Err(match method {
+                "is_locked" => Error::at(
+                    span,
+                    "unused 'is_locked()': test it ('if self.occupied.is_locked() { .. }')",
+                ),
+                "try_lock" => Error::at(
+                    span,
+                    "a 'try_lock()' whose guard is not bound would unlock at once: bind it ('let Some(_g) = m.try_lock() else { .. };', 'let _g = m.try_lock()?;')",
+                ),
+                other => guard::mutex_method_misuse(other, span),
+            });
+        }
         match expr {
             V2Expr::Try {
                 span,
@@ -371,7 +384,7 @@ impl<'a> TreeLowerer<'a> {
                                 return Ok(());
                             }
                         }
-                        Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
+                        Err(crate::v2::lower::stmt::unknown_method(method, *span))
                     }
                 }
             }
