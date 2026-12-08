@@ -104,20 +104,69 @@ caller of `parse_module` remains in `sims-antics-lift/src`.
 
 A check build added an assertion to `ordered_lift` (not committed). It aborted the process
 if the typed body differed from `parse_module` of the text. That build lifted all 1,191
-objects in both modes:
+objects in both modes. Every structured lift of every tree passed through it, about 120,000
+typed-lift calls per mode:
 
-PARITY_CHECK_TABLE
+| Mode | Objects | Typed ≠ parsed | Exit | Output vs base |
+|---|---|---|---|---|
+| strict | 1,191 | **0** | 0 | 1,191 files identical |
+| behavioral | 1,191 | **0** | 0 | 1,191 files identical |
+
+The batch summaries match base too:
+
+- strict: 24,278 identical, 1,917 equivalent, 10 inconclusive, 1 omitted, 0 different;
+- behavioral: 2,803 identical, 23,403 equivalent, 0 different.
 
 ### 4.2 Byte-identical lift output
 
 The before build is `95ece27b8`, main after #890. The after build is this branch. The
 compared output is every file `lift --v2 --batch m1191.tsv --jobs 4 --overlay` writes:
 
-BYTE_TABLE
+| Mode | Before files | After files | Different | Batch summary |
+|---|---|---|---|---|
+| strict | 1,191 | 1,191 | **0** | same |
+| behavioral | 1,191 | 1,191 | **0** | same |
+
+The after build here is the final one, including the Sol fix (§7). Every comparison is
+`diff -rq` of the two output trees. The check build (§4.1) and the instrumented build (§4.3)
+match base byte for byte too.
 
 ### 4.3 Speed (release, `--jobs 4`)
 
-BENCH_TABLE
+**The replaced step.** An instrumented build, not committed, timed each typed lift. On the same
+call it also timed the untyped lift plus `parse_module` of its text, which is the old path.
+The figures are thread CPU summed over the 4 jobs, strict mode, 119,800 structured-lift calls:
+
+| Path | Lift | `parse_module` | Total |
+|---|---|---|---|
+| old: text, then parse | 8.03 s | 1.69 s | 9.72 s |
+| new: typed lift | 8.38 s | — | 8.38 s |
+| **change** | +4.3% | −100% | **−1.35 s (−13.8%)** |
+
+The typed lift ran before the untyped one each time, so its cache was colder. The +4.3% is
+an upper bound.
+
+**The whole batch.** `lift --v2 --batch`, wall clock and user CPU. Track 8 ran its own lift
+batches on the machine throughout, so run-to-run noise is about ±8%:
+
+| Mode | Build | Wall | User |
+|---|---|---|---|
+| strict | base (first run) | 11:15 | 2,086.6 s |
+| strict | base (A/B run) | 10:43 | 2,084.0 s |
+| strict | after (A/B run) | 11:49 | 2,075.6 s |
+| strict | check build (after + a parse per lift) | 9:13 | 1,951.6 s |
+| behavioral | base (first run) | 12:14 | 2,627.8 s |
+| behavioral | base (A/B run) | 11:25 | 2,561.7 s |
+| behavioral | after, before the Sol fix (A/B run) | 10:51 | 2,526.4 s |
+| behavioral | after (final) | 12:19 | 2,682.8 s |
+| behavioral | check build | 13:56 | 2,734.4 s |
+
+The step was 9.7 s of the strict batch's ~2,084 s user time (0.5%), and the saving is 0.07%.
+The batch is dominated by the equivalence checker, compiling, and the v2 passes, so the
+saving does not show in end-to-end time. The check build does a parse per lift on top of
+the typed lift. It ran both the fastest and the slowest batches, which shows the noise is
+larger than the step. The gain is structural: the decompiler no longer goes through `.air`
+text for its statements.
 
 ### 4.4 Gates
 
@@ -127,7 +176,7 @@ With +1.99.0 and `-j4`:
 - `clippy -p sims-antics -p sims-antics-lift --all-targets -D warnings` passes.
 - `rustdoc -D warnings` passes with and without `--document-private-items`, and for
   `-p sims-antics-lift --bins`.
-- `cargo test -p sims-antics -p sims-antics-lift`: TEST_COUNT passed, 0 failed.
+- `cargo test -p sims-antics -p sims-antics-lift`: 1,824 passed, 0 failed.
 - `check_repository.py --history HEAD`: 0 violations.
 
 ## 5. Consequences
@@ -140,9 +189,24 @@ With +1.99.0 and `-j4`:
 What would reopen this: a typed body that differs from the parse of its text, or a lift
 byte that depends on the typed path.
 
-## 6. Remaining
+## 6. Remaining (no change needed now)
 
 - The labeled-CFG lift (`format_bhav_labeled_air_with_arities`) is still text only. The
   decompiler writes it raw, so it needs no typed body.
 - `TypedLift` still carries the text: `decompile/model.rs` keeps the lines for raw fallback,
   line ranges and the two-order comparison.
+
+## 7. Review
+
+One Sol round (`gpt-6.2-sol`, high).
+
+- **P2, fixed.** An empty tree that no structurer takes, such as an indexed (kind 4) one,
+  fell back to labeled text with no `@nN:` nodes. The old parse gave it an empty body, but
+  the first commit gave `None`. `labeled_lift` (`model.rs`) keeps the empty body. The
+  regression test `labeled_fallback_body_matches_the_parse` pins it to `parse_module`. It
+  covers 5 formats × 2 kinds × 3 argument and trailing-byte headers × 0, 1 and 2 nodes. No
+  corpus tree hit this case, and §4.2's output is identical with and without the fix.
+- **Test coverage, addressed.** The typed-vs-untyped text check uses the same emitter on
+  both sides, so it cannot catch a text regression. The corpus byte comparison (§4.2) covers
+  that. The random test now also requires at least 40 `PrimitiveCall` forms (44 reached)
+  and both pad forms (`Fill`, `Bytes`).
