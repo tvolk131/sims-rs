@@ -33,10 +33,21 @@
 //!   not move the cursor may now sit anywhere, not only at the last use: it opens a stretch whose
 //!   save goes right before it.
 //!
-//! A save of a handle holds the same object for the handle's whole scope (a handle is
-//! immutable), so a later restore may read any save that dominates it: placement reuses a save
-//! rather than taking another one where a stretch starts at a use that was itself restored, and
-//! inside regions.
+//! A save of an immutable handle holds the same object for the handle's whole scope, so a later
+//! restore may read any save that dominates it: placement reuses a save rather than taking
+//! another one where a stretch starts at a use that was itself restored, and inside regions.
+//!
+//! **Mutable handles** (v3.2 Wave 6C: `let mut o: Object`, `#[stack_obj] mut o: Object`) are
+//! also assigned (`o = E;`, which [`Effects::defines`] the handle: the cursor holds its new object
+//! after it, whatever it held before) and stepped (`SetToNext::..step(&mut o)`, which reads the
+//! handle and leaves its next object in the cursor). Either one [`Effects::redefines`] it: a save
+//! taken before is *stale* after it. The analysis carries a second fact, "a save taken at the
+//! region's entry may be stale" (`stale`, joined with *or*); a restore where it holds is refused
+//! (the source saves the object itself, or assigns the handle again after the move). In the
+//! handle's own list, an assignment ends the stretch, so the next move takes a fresh save. A
+//! `while` whose condition reads a mutable handle (`while SetToNext::..step(&mut o) { .. }`) is a
+//! region too: its body must leave the cursor holding the handle's object wherever it goes round
+//! (a restore cannot go before a later evaluation of the condition).
 //!
 //! **Verification.** Every plan is checked before it is applied ([`verify`]): a second pass of
 //! the same analysis that places nothing, reads the plan's restores, and refuses a use the
@@ -60,6 +71,12 @@ pub(crate) struct Effects {
     /// It reads the handle and then moves the cursor, with no read of the cursor after the move:
     /// `stack_obj = v;` whose `v` reads the handle and does not move the cursor.
     pub(crate) reads_then_moves: bool,
+    /// It assigns a mutable handle last (`o = E;`): the cursor holds the handle's new object
+    /// after it, whatever `E` moved. (`uses` says whether `E` reads the old one.)
+    pub(crate) defines: bool,
+    /// It assigns or steps a mutable handle somewhere (on some path): a save taken before it
+    /// may hold the handle's old object.
+    pub(crate) redefines: bool,
 }
 
 impl Effects {
@@ -67,6 +84,13 @@ impl Effects {
     /// see: it refuses such a statement unless it can look inside it.
     fn mixed(self) -> bool {
         self.uses && self.moves && !self.reads_then_moves
+    }
+
+    /// Whether allocation looks into the statement when it is a region: it uses the handle and
+    /// moves the cursor ([`Self::mixed`]), or it moves the cursor and writes a mutable handle,
+    /// whose paths may each leave a different object in the cursor.
+    pub(crate) fn looked_into(self) -> bool {
+        self.mixed() || (self.moves && self.redefines)
     }
 }
 
@@ -104,8 +128,9 @@ pub(crate) enum Kind {
     },
     /// `let Some(..) = P else { E };`: `head`, then `E` (which diverges) or on.
     Guard { head: Effects, else_body: Vec<Node> },
-    /// A loop: `head` before each iteration (it never names the handle), then `body`. `break
-    /// 'label` / `continue 'label` (or unlabelled, from no loop inside) leave or repeat it.
+    /// A loop: `head` before each iteration, then `body`. `break 'label` / `continue 'label` (or
+    /// unlabelled, from no loop inside) leave or repeat it. A head that names the handle (only a
+    /// `while` of a mutable handle's) needs every path that goes round to hold the object.
     Loop {
         label: Option<String>,
         head: Effects,
@@ -176,14 +201,54 @@ fn moves_while_using(span: Span, name: &str) -> Error {
     )
 }
 
-/// The state of the fact "the cursor holds the handle's object": `None` where no path reaches.
-type State = Option<bool>;
+/// The error for a use of mutable handle `name` that would need a restore, where the object
+/// the handle names may have been assigned since the compiler last saved it.
+fn reassigned(span: Span, name: &str) -> Error {
+    Error::at(
+        span,
+        format!(
+            "'{name}' is assigned or stepped and then the cursor moves before this use, so no saved copy of its new object is left to restore: save it yourself ('let s = {name};' .. '{name} = s;'), or assign '{name}' again after the move"
+        ),
+    )
+}
 
-/// `a` and `b` joined: the fact holds where it holds on every path that reaches.
+/// What the analysis knows at a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fact {
+    /// The cursor holds the handle's object (a must-fact).
+    holds: bool,
+    /// The handle may have been assigned or stepped since the region was entered, so a save
+    /// taken before the region may hold an old object (a may-fact).
+    stale: bool,
+}
+
+impl Fact {
+    const HELD: Self = Self {
+        holds: true,
+        stale: false,
+    };
+
+    /// The facts after a statement (or head) with effects `fx` runs from these. A move ends
+    /// the first; an assignment of the handle, which comes after its value's moves, makes it.
+    fn after(self, fx: Effects) -> Self {
+        Self {
+            holds: (self.holds && !fx.moves) || fx.defines,
+            stale: self.stale || fx.redefines,
+        }
+    }
+}
+
+/// The facts at a point: `None` where no path reaches.
+type State = Option<Fact>;
+
+/// `a` and `b` joined: what holds on every path that reaches.
 fn join(a: State, b: State) -> State {
     match (a, b) {
         (None, x) | (x, None) => x,
-        (Some(x), Some(y)) => Some(x && y),
+        (Some(x), Some(y)) => Some(Fact {
+            holds: x.holds && y.holds,
+            stale: x.stale || y.stale,
+        }),
     }
 }
 
@@ -215,23 +280,24 @@ impl Analysis<'_> {
     ) -> Result<State> {
         for (j, n) in nodes.iter().enumerate() {
             // What follows a jump runs on no path: it needs nothing.
-            let Some(holds) = st else { break };
+            let Some(at) = st else { break };
             path.push(j);
-            st = self.node(n, holds, path, targets)?;
+            st = self.node(n, at, path, targets)?;
             path.pop();
         }
         Ok(st)
     }
 
     /// Makes the fact hold before a use at `path`: a restore placed or read there.
-    fn need(&mut self, holds: bool, span: Span, path: &Path) -> Result<bool> {
-        if holds {
-            return Ok(true);
+    fn need(&mut self, at: Fact, span: Span, path: &Path) -> Result<Fact> {
+        if at.holds {
+            return Ok(at);
         }
         match self.mode {
+            Mode::Place if at.stale => Err(reassigned(span, self.name)),
             Mode::Place => {
                 self.restores.push(path.clone());
-                Ok(true)
+                Ok(Fact { holds: true, ..at })
             }
             Mode::Check(_) => Err(Error::at(
                 span,
@@ -243,29 +309,38 @@ impl Analysis<'_> {
         }
     }
 
-    /// The state after statement `n` at `path`, entered with `holds`.
+    /// The state after statement `n` at `path`, entered with `at`.
     fn node(
         &mut self,
         n: &Node,
-        mut holds: bool,
+        mut at: Fact,
         path: &mut Path,
         targets: &mut Vec<Target<State>>,
     ) -> Result<State> {
         if let Mode::Check(restores) = self.mode
             && restores.contains(path.as_slice())
         {
-            holds = true;
+            if at.stale {
+                return Err(Error::at(
+                    n.span,
+                    format!(
+                        "internal error: cursor allocation restores '{}' from a save taken before it was assigned",
+                        self.name
+                    ),
+                ));
+            }
+            at.holds = true;
         }
         match &n.kind {
             Kind::Step { exits, diverges } => {
                 if n.fx.uses {
-                    holds = self.need(holds, n.span, path)?;
+                    at = self.need(at, n.span, path)?;
                     if n.fx.mixed() {
                         return Err(moves_while_using(n.span, self.name));
                     }
                 }
                 // A jump out may follow any of the statement's moves.
-                let after = holds && !n.fx.moves;
+                let after = at.after(n.fx);
                 for e in exits {
                     carry(targets, e, after);
                 }
@@ -274,34 +349,33 @@ impl Analysis<'_> {
             kind => {
                 let head = kind.head();
                 if head.uses {
-                    holds = self.need(holds, n.span, path)?;
+                    at = self.need(at, n.span, path)?;
                     if head.mixed() {
                         return Err(moves_while_using(n.span, self.name));
                     }
                 }
-                if head.moves {
-                    holds = false;
-                }
-                self.region(kind, holds, path, targets)
+                self.region(kind, at.after(head), n.span, path, targets)
             }
         }
     }
 
-    /// The state after the nested lists of a region whose head has run (`holds` after it).
+    /// The state after the nested lists of a region (at `span`) whose head has run (`at` after
+    /// it).
     fn region(
         &mut self,
         kind: &Kind,
-        holds: bool,
+        at: Fact,
+        span: Span,
         path: &mut Path,
         targets: &mut Vec<Target<State>>,
     ) -> Result<State> {
         match kind {
-            Kind::Step { .. } => Ok(Some(holds)),
+            Kind::Step { .. } => Ok(Some(at)),
             Kind::Branch { arms, skips, .. } => {
-                let mut out = skips.then_some(holds);
+                let mut out = skips.then_some(at);
                 for (i, arm) in arms.iter().enumerate() {
                     path.push(i);
-                    let st = self.list(arm, Some(holds), path, targets)?;
+                    let st = self.list(arm, Some(at), path, targets)?;
                     path.pop();
                     out = join(out, st);
                 }
@@ -310,9 +384,9 @@ impl Analysis<'_> {
             Kind::Guard { else_body, .. } => {
                 path.push(0);
                 // The `else` diverges; a path that falls out of it joins what follows anyway.
-                let st = self.list(else_body, Some(holds), path, targets)?;
+                let st = self.list(else_body, Some(at), path, targets)?;
                 path.pop();
-                Ok(join(Some(holds), st))
+                Ok(join(Some(at), st))
             }
             Kind::Block { label, body } => {
                 targets.push(Target {
@@ -322,19 +396,19 @@ impl Analysis<'_> {
                     cont: None,
                 });
                 path.push(0);
-                let st = self.list(body, Some(holds), path, targets);
+                let st = self.list(body, Some(at), path, targets);
                 path.pop();
                 let t = targets.pop().expect("the block's own target");
                 Ok(join(st?, t.brk))
             }
             Kind::Loop { label, head, body } => {
-                // `holds` is the state after the head on entry; each later iteration runs the
-                // head again from the end of the body and from each `continue`.
+                // `entry` is the state after the head, for the first iteration and (joined)
+                // for each later one, whose head runs again from the end of the body and from
+                // each `continue`.
                 let start = self.restores.len();
-                let mut at_head = holds;
+                let mut entry = at;
                 loop {
                     self.restores.truncate(start);
-                    let after_head = at_head && !head.moves;
                     targets.push(Target {
                         label: label.clone(),
                         is_loop: true,
@@ -342,25 +416,34 @@ impl Analysis<'_> {
                         cont: None,
                     });
                     path.push(0);
-                    let fall = self.list(body, Some(after_head), path, targets);
+                    let fall = self.list(body, Some(entry), path, targets);
                     path.pop();
                     let t = targets.pop().expect("the loop's own target");
-                    let back = join(fall?, t.cont);
-                    let next = at_head && back.unwrap_or(true);
-                    if next == at_head {
+                    let next = match join(fall?, t.cont) {
+                        // Nothing goes round.
+                        None => entry,
+                        Some(back) => {
+                            // No restore can go before a later evaluation of the head.
+                            if head.uses && !back.holds {
+                                return Err(moves_while_using(span, self.name));
+                            }
+                            join(Some(entry), Some(back.after(*head))).expect("both reach")
+                        }
+                    };
+                    if next == entry {
                         // The loop ends where its head finds nothing more, or at a `break`.
-                        return Ok(join(Some(after_head), t.brk));
+                        return Ok(join(Some(entry), t.brk));
                     }
-                    at_head = next;
+                    entry = next;
                 }
             }
         }
     }
 }
 
-/// Carries the state `holds` of a jump `e` to the loop or block it leaves, when that is one of
+/// Carries the state `at` of a jump `e` to the loop or block it leaves, when that is one of
 /// `targets`; a jump to anything else leaves the handle's scope.
-fn carry(targets: &mut [Target<State>], e: &Exit, holds: bool) {
+fn carry(targets: &mut [Target<State>], e: &Exit, at: Fact) {
     if let Some(i) = jump_target(targets, e.label.as_deref(), e.is_continue) {
         let t = &mut targets[i];
         let slot = if e.is_continue {
@@ -368,7 +451,7 @@ fn carry(targets: &mut [Target<State>], e: &Exit, holds: bool) {
         } else {
             &mut t.brk
         };
-        *slot = join(*slot, Some(holds));
+        *slot = join(*slot, Some(at));
     }
 }
 
@@ -382,43 +465,59 @@ enum Stretch {
     From(usize),
     /// It moved, and save `id` holds the object.
     Saved(usize),
+    /// It moved after a mutable handle was assigned on some path, and no save holds its new
+    /// object: a use before the next assignment is refused.
+    Lost,
 }
 
 /// The saves and restores for the handle `name` bound right before `nodes`, the statements of its
 /// list up to and including its last use. Refuses a statement that uses the handle and moves the
-/// cursor in an order allocation cannot follow.
+/// cursor in an order allocation cannot follow, and a use of a mutable handle that would need a
+/// save of an object it was assigned after the save.
 pub(crate) fn allocate(nodes: &[Node], name: &str) -> Result<Plan> {
     let mut plan = Plan::default();
     let mut holds = true;
     let mut stretch = Stretch::Held;
     // The save the stretch's first restore reads: a fresh one before its first move.
-    let save_for = |plan: &mut Plan, stretch: &mut Stretch| -> usize {
+    let save_for = |plan: &mut Plan, stretch: &mut Stretch, span: Span| -> Result<usize> {
         match *stretch {
             Stretch::From(k) => {
                 plan.saves.push(k);
                 let id = plan.saves.len() - 1;
                 *stretch = Stretch::Saved(id);
-                id
+                Ok(id)
             }
-            Stretch::Saved(id) => id,
+            Stretch::Saved(id) => Ok(id),
+            Stretch::Lost => Err(reassigned(span, name)),
             Stretch::Held => unreachable!("a stretch moved the cursor before the fact failed"),
         }
     };
     let last = nodes.len().saturating_sub(1);
     for (k, n) in nodes.iter().enumerate() {
-        if !n.fx.uses {
-            if holds && n.fx.moves {
+        // A statement allocation looks into: a region that uses the handle and moves the
+        // cursor, or that moves it and writes the handle.
+        let region = n.fx.looked_into() && !matches!(n.kind, Kind::Step { .. });
+        if !n.fx.uses && !region {
+            if n.fx.defines {
+                // `o = E;` (`E` not reading `o`): the cursor holds the new object whatever it
+                // held, and a later move takes a fresh save.
+                holds = true;
+                stretch = Stretch::Held;
+            } else if n.fx.redefines {
+                // It assigns or steps the handle on some path only (`if c { o = E; }`): a save
+                // taken before holds the old object where the cursor moved.
+                holds &= !n.fx.moves;
+                stretch = if holds { Stretch::Held } else { Stretch::Lost };
+            } else if holds && n.fx.moves {
                 holds = false;
                 stretch = Stretch::From(k);
             }
             continue;
         }
-        // A statement allocation looks into: one that uses the handle and moves the cursor.
-        let region = n.fx.mixed() && !matches!(n.kind, Kind::Step { .. });
         // A restore right before the statement (for its use, or its head's), and its save.
         let mut restored = None;
         if (!region || n.kind.head().uses) && !holds {
-            let id = save_for(&mut plan, &mut stretch);
+            let id = save_for(&mut plan, &mut stretch, n.span)?;
             plan.restores.push((vec![k], id));
             restored = Some(id);
             holds = true;
@@ -427,7 +526,16 @@ pub(crate) fn allocate(nodes: &[Node], name: &str) -> Result<Plan> {
             if n.fx.mixed() {
                 return Err(moves_while_using(n.span, name));
             }
-            if n.fx.moves {
+            if n.fx.defines {
+                // `o = E;` with `E` reading `o`: as above, after the read.
+                stretch = Stretch::Held;
+            } else if n.fx.moves && n.fx.redefines {
+                // It steps the handle and moves the cursor
+                // (`stack_obj = if SetToNext..step(&mut o) { .. }`): no save holds the
+                // object the step left.
+                holds = false;
+                stretch = Stretch::Lost;
+            } else if n.fx.moves {
                 // `stack_obj = <value reading the handle>;`: the save of the stretch it opens
                 // goes before it (or is the save its own restore read).
                 holds = false;
@@ -444,24 +552,33 @@ pub(crate) fn allocate(nodes: &[Node], name: &str) -> Result<Plan> {
             restores: Vec::new(),
         };
         let mut path = vec![k];
-        let st = a.node(n, holds, &mut path, &mut Vec::new())?;
-        let out = st.unwrap_or(true);
-        if !a.restores.is_empty() || (!out && k < last) {
+        let entry = Fact {
+            holds,
+            stale: false,
+        };
+        let st = a.node(n, entry, &mut path, &mut Vec::new())?;
+        let out = st.unwrap_or(Fact::HELD);
+        // A save taken before the region holds the object a use after it needs only when no
+        // path through the region assigned the handle.
+        let later = !out.holds && !out.stale && k < last;
+        if !a.restores.is_empty() || later {
             let id = if holds {
                 restored.unwrap_or_else(|| {
                     plan.saves.push(k);
                     plan.saves.len() - 1
                 })
             } else {
-                save_for(&mut plan, &mut stretch)
+                save_for(&mut plan, &mut stretch, n.span)?
             };
             plan.restores
                 .extend(a.restores.into_iter().map(|p| (p, id)));
             stretch = Stretch::Saved(id);
         }
-        holds = out;
+        holds = out.holds;
         if holds {
             stretch = Stretch::Held;
+        } else if out.stale {
+            stretch = Stretch::Lost;
         }
     }
     verify(nodes, &plan, name)?;
@@ -469,8 +586,8 @@ pub(crate) fn allocate(nodes: &[Node], name: &str) -> Result<Plan> {
 }
 
 /// Checks `plan` for the handle `name` bound right before `nodes`: every use reads the cursor
-/// where it holds the object, every save is taken where it does, and every restore's save comes
-/// before it.
+/// where it holds the object, every save is taken where it does, every restore's save comes
+/// before it, and no restore reads a save taken before the handle was last assigned.
 pub(crate) fn verify(nodes: &[Node], plan: &Plan, name: &str) -> Result<()> {
     let internal = |span: Span, what: &str| {
         Error::at(
@@ -500,20 +617,52 @@ pub(crate) fn verify(nodes: &[Node], plan: &Plan, name: &str) -> Result<()> {
         restores: Vec::new(),
     };
     let mut holds = true;
+    // The saves taken since the handle was last assigned (each holds its object).
+    let mut fresh: BTreeSet<usize> = BTreeSet::new();
     for (k, n) in nodes.iter().enumerate() {
+        // Each restore at or inside statement `k` reads a save that holds the object as `k`
+        // starts (the analysis checks the paths inside it); one right before `k` runs before
+        // `k`'s own saves.
+        let stale_read = |fresh: &BTreeSet<usize>, inside: bool| {
+            plan.restores
+                .iter()
+                .any(|(p, id)| p[0] == k && (p.len() > 1) == inside && !fresh.contains(id))
+        };
+        if stale_read(&fresh, false) {
+            return Err(internal(
+                n.span,
+                "restores a save taken before it was assigned",
+            ));
+        }
         if restores.contains(&vec![k]) {
             holds = true;
         }
-        if saves_at.contains_key(&k) && !holds {
+        if let Some(ids) = saves_at.get(&k) {
+            if !holds {
+                return Err(internal(
+                    n.span,
+                    "saves the cursor where it may hold another object",
+                ));
+            }
+            fresh.extend(ids.iter().copied());
+        }
+        if stale_read(&fresh, true) {
             return Err(internal(
                 n.span,
-                "saves the cursor where it may hold another object",
+                "restores a save taken before it was assigned",
             ));
         }
         let mut path = vec![k];
-        match a.node(n, holds, &mut path, &mut Vec::new())? {
-            Some(h) => holds = h,
+        let entry = Fact {
+            holds,
+            stale: false,
+        };
+        match a.node(n, entry, &mut path, &mut Vec::new())? {
+            Some(f) => holds = f.holds,
             None => return Ok(()),
+        }
+        if n.fx.redefines {
+            fresh.clear();
         }
     }
     Ok(())
@@ -530,6 +679,7 @@ mod tests {
                 uses,
                 moves,
                 reads_then_moves: false,
+                ..Effects::default()
             },
             kind: Kind::Step {
                 exits: Vec::new(),
@@ -552,6 +702,7 @@ mod tests {
                 uses: true,
                 moves: true,
                 reads_then_moves: true,
+                ..Effects::default()
             },
             ..use_()
         }
@@ -577,6 +728,7 @@ mod tests {
                 uses: true,
                 moves: true,
                 reads_then_moves: false,
+                ..Effects::default()
             },
             kind,
         }

@@ -34,13 +34,20 @@
 //!   `if`, or a `return`'s value, `!P` too) is `stack_obj = o;` and then the statement with `P`,
 //!   and the cursor holds `o` after it.
 //!
-//! A handle is immutable and is not shadowed in its block. There is no `#[ret(stack_obj)]`:
+//! A handle is not shadowed in its block, and is immutable unless declared `mut` (v3.2 Wave 6C):
+//! `let mut o: Object = E;` or `#[stack_obj] mut o: Object` may also be assigned whole
+//! (`o = E;`, which is `stack_obj = E;`) and stepped as a `SetToNext` destination
+//! (`SetToNext::X(..).step(&mut o)`, which is `.step(&mut stack_obj)`), in `while`, `if`, `?`
+//! and `assert!` alike. Its own writes are its definitions, not moves: the cursor holds its new
+//! object after them, and the saves cursor allocation places after one hold the new object
+//! (`v2::mir::cursor`). There is no `#[ret(stack_obj)]`:
 //! a returning frame's stack object goes with the frame (the caller's frame keeps its own),
 //! so a tree cannot hand an object back in the cursor (`#[ret(temp = N)] -> ObjectId` does).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result, Span};
+use crate::v2::analysis::ast_walk::is_ident;
 use crate::v2::analysis::{stmt_exprs, walk_expr, walk_stmts};
 use crate::v2::ast::{
     AbiParamSlot, CallArg, ObjectMember, V2AssignOp, V2Expr, V2File, V2Item, V2Stmt, V2Type,
@@ -72,11 +79,14 @@ type CursorSlot = Option<(usize, usize)>;
 /// whatever a call passes (`usize::MAX`).
 ///
 /// It also names the file's inline helpers that hold raw code (directly or through a helper
-/// they call), which may write any local of the frame they are lowered into.
+/// they call), which may write any local of the frame they are lowered into, and the mutable
+/// cursor handles of the body being desugared, an assignment or step of which moves the cursor
+/// ([`MovingFns::writes_handle`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MovingFns {
     least: BTreeMap<String, usize>,
     raw: BTreeSet<String>,
+    handles: BTreeSet<String>,
 }
 
 impl MovingFns {
@@ -110,6 +120,43 @@ impl MovingFns {
     /// Notes that every call of `name` may move the cursor.
     fn note_always(&mut self, name: &str) -> bool {
         self.note(name, usize::MAX)
+    }
+
+    /// These, with the mutable cursor handles `body` binds (a tree's mutable `#[stack_obj]`
+    /// parameter is a `let mut` at its start by then): borrowed when it binds none.
+    fn with_handles_of<'s>(&'s self, body: &[V2Stmt]) -> std::borrow::Cow<'s, Self> {
+        let mut names = BTreeSet::new();
+        walk_stmts(body, &mut |s| {
+            if let Some((_, n, _)) = handle_let(s)
+                && mut_handle(s)
+            {
+                names.insert(n.to_owned());
+            }
+        });
+        if names.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut out = self.clone();
+        out.handles.extend(names);
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// These without `handle` among the mutable handles: what moves the cursor for `handle`'s
+    /// own allocation, where an assignment of it is no move but its definition.
+    fn without_handle(&self, handle: &str) -> std::borrow::Cow<'_, Self> {
+        if !self.handles.contains(handle) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut out = self.clone();
+        out.handles.remove(handle);
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// Whether `target`, assigned (`target = E;`) or passed as `&mut target`, is a mutable
+    /// cursor handle of the body (or the cursor itself), which writes the cursor.
+    #[must_use]
+    pub fn writes_handle(&self, target: &V2Expr) -> bool {
+        is_cursor(target) || matches!(target, V2Expr::Ident(_, n) if self.handles.contains(n))
     }
 }
 
@@ -164,7 +211,8 @@ impl CursorParams {
         loop {
             let mut raised = false;
             for f in fns {
-                let least = if f.body.iter().any(|s| moves_cursor(s, &self.moving_fns)) {
+                let own = self.moving_fns.with_handles_of(&f.body);
+                let least = if f.body.iter().any(|s| moves_cursor(s, &own)) {
                     usize::MAX
                 } else {
                     f.params
@@ -569,6 +617,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
                             init: V2Expr::Ident(p.span, CURSOR.to_owned()),
                             slot: None,
                             temp: None,
+                            mut_handle: p.is_mut,
                         },
                     );
                 }
@@ -661,7 +710,8 @@ fn desugar_body_in(body: &mut Vec<V2Stmt>, params: &CursorParams, sim_caller: bo
         next: 0,
         by_number,
     };
-    desugar_block(body, &mut names, &params.moving_fns, &BTreeSet::new())?;
+    let moving_fns = params.moving_fns.with_handles_of(body);
+    desugar_block(body, &mut names, &moving_fns, &BTreeSet::new())?;
     if !params.is_empty() {
         Strip { params, sim_caller }.block(body)?;
     }
@@ -834,9 +884,9 @@ fn raw_word(code: &str, name: &str) -> bool {
         .any(|w| w == name)
 }
 
-/// Whether `s` may move the cursor: an assignment to it, a `&mut stack_obj` destination, an
-/// object loop (which leaves the cursor where its exits put it), a builtin that moves it
-/// without naming it (`find_best_object(..)`, `CreateObject..spawn_into_stack()`, a
+/// Whether `s` may move the cursor: an assignment to it, a `&mut stack_obj` destination (or
+/// either of a mutable handle of `moving_fns`, [`MovingFns::writes_handle`]), an object loop
+/// (which leaves the cursor where its exits put it), a builtin that moves it without naming it (`find_best_object(..)`, `CreateObject..spawn_into_stack()`, a
 /// `SetToNext` step: `crate::v2::lower::node_moves_cursor_implicitly`), a call of one of
 /// `moving_fns` (inline helpers that do), a raw block that may write it, or a handle not yet
 /// rewritten (`let o: Object = E;`). A call of a tree
@@ -846,7 +896,8 @@ pub fn moves_cursor(s: &V2Stmt, moving_fns: &MovingFns) -> bool {
     let mut found = false;
     walk_stmts(list, &mut |st| match st {
         V2Stmt::RawAir { code, .. } => found |= crate::v2::lower::raw_moves_cursor(code),
-        V2Stmt::Assign { target, .. } if is_cursor(target) => found = true,
+        // `stack_obj = E;`, or `o = E;` of a mutable handle (which is the cursor).
+        V2Stmt::Assign { target, .. } if moving_fns.writes_handle(target) => found = true,
         // `Some(o: Object)` leaves the object its value finds or makes in the cursor.
         V2Stmt::LetSome { .. } | V2Stmt::IfLetSome { .. } if option_handle(st).is_some() => {
             found = true;
@@ -866,7 +917,7 @@ pub fn moves_cursor(s: &V2Stmt, moving_fns: &MovingFns) -> bool {
         _ => {
             for e in stmt_exprs(st) {
                 walk_expr(e, &mut |x| {
-                    found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner))
+                    found |= matches!(x, V2Expr::MutRef { inner, .. } if moving_fns.writes_handle(inner))
                         || crate::v2::lower::node_moves_cursor_implicitly(x)
                         || is_on_step(x, moving_fns)
                         || calls_one_of(x, moving_fns);
@@ -937,7 +988,86 @@ fn writes(list: &[V2Stmt], name: &str) -> Option<Span> {
     at
 }
 
-/// `let name: Object = init;` (no `#[slot]`): a handle.
+/// Whether `s` (nested statements included) reads `name`: names it anywhere but as the target
+/// of an assignment `name = E;`.
+fn reads_handle(s: &V2Stmt, name: &str) -> bool {
+    let mut found = false;
+    walk_stmts(std::slice::from_ref(s), &mut |st| {
+        let exprs = match st {
+            V2Stmt::Assign {
+                target: V2Expr::Ident(_, n),
+                op: V2AssignOp::Set,
+                value,
+                ..
+            } if n == name => vec![value],
+            _ => stmt_exprs(st),
+        };
+        for e in exprs {
+            walk_expr(e, &mut |x| found |= is_ident(x, name));
+        }
+    });
+    found
+}
+
+/// The first write of mutable handle `name` in `list` that is neither `name = E;` nor a
+/// `SetToNext` step's destination (`SetToNext::..step(&mut name)`), and why.
+fn bad_handle_write(list: &[V2Stmt], name: &str) -> Option<(Span, String)> {
+    let mut bad = None;
+    walk_stmts(list, &mut |s| {
+        if let V2Stmt::Assign {
+            span, target, op, ..
+        } = s
+            && is_ident(target, name)
+            && *op != V2AssignOp::Set
+        {
+            bad = Some(bad.take().unwrap_or((
+                *span,
+                format!(
+                    "cursor handle '{name}' names an object: assign it whole ('{name} = E;'), with no compound assignment"
+                ),
+            )));
+        }
+        for e in stmt_exprs(s) {
+            // The `&mut name` a `SetToNext` step writes its next object to.
+            let mut steps = Vec::new();
+            walk_expr(e, &mut |x| {
+                if let Some(chain) = crate::v2::lower::extract_builder_chain(x)
+                    && chain.noun == "SetToNext"
+                    && chain.terminal == "step"
+                    && let [a] = chain.terminal_args
+                    && let V2Expr::MutRef { span, inner } = &a.value
+                    && is_ident(inner, name)
+                {
+                    steps.push(*span);
+                }
+            });
+            walk_expr(e, &mut |x| match x {
+                V2Expr::MutRef { span, inner }
+                    if is_ident(inner, name) && !steps.contains(span) =>
+                {
+                    bad = Some(bad.take().unwrap_or((
+                        *span,
+                        format!(
+                            "'&mut {name}' only steps cursor handle '{name}' ('SetToNext::..step(&mut {name})'): assign it ('{name} = E;') to move it elsewhere"
+                        ),
+                    )));
+                }
+                V2Expr::Closure { span, body, .. }
+                    if writes(body, name).is_some() || bad_handle_write(body, name).is_some() =>
+                {
+                    bad = Some(bad.take().unwrap_or((
+                        *span,
+                        format!("a closure cannot assign or step cursor handle '{name}'"),
+                    )));
+                }
+                _ => {}
+            });
+        }
+    });
+    bad
+}
+
+/// `let [mut] name: Object = init;` (no `#[slot]`): a handle.
 fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
     match s {
         V2Stmt::Let {
@@ -948,9 +1078,22 @@ fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
             init,
             slot: None,
             temp: None,
+            mut_handle: _,
         } => Some((*span, name.as_str(), init)),
         _ => None,
     }
+}
+
+/// Whether `s` binds a mutable handle (`let mut o: Object = E;`).
+fn mut_handle(s: &V2Stmt) -> bool {
+    handle_let(s).is_some()
+        && matches!(
+            s,
+            V2Stmt::Let {
+                mut_handle: true,
+                ..
+            }
+        )
 }
 
 /// `Some(o: Object)`, a pattern binding a cursor handle: `let Some(o: Object) = P else { .. };`
@@ -1065,6 +1208,7 @@ fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Resu
             init: V2Expr::Ident(span, CURSOR.to_owned()),
             slot: None,
             temp: None,
+            mut_handle: false,
         };
         match s {
             V2Stmt::LetSome { else_body, .. } => {
@@ -1475,8 +1619,13 @@ fn expand_cursor_targets(
 /// (`.step(&mut stack_obj)` under `#[stack_obj]`, no handle for `for _`).
 ///
 /// The step finds the object after the one the cursor holds, so the body cannot move the
-/// cursor: the walk would go on from wherever it left it.
-fn expand_cursor_walks(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Result<()> {
+/// cursor: the walk would go on from wherever it left it. Nor can it name a handle bound
+/// outside it (`outer`, or before it in `list`), which the compiler restores to the cursor.
+fn expand_cursor_walks(
+    list: &mut Vec<V2Stmt>,
+    moving_fns: &MovingFns,
+    outer: &BTreeSet<String>,
+) -> Result<()> {
     let is_walk = |s: &V2Stmt| {
         matches!(
             s,
@@ -1490,7 +1639,11 @@ fn expand_cursor_walks(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Result
         return Ok(());
     }
     let mut out = Vec::with_capacity(list.len() + 1);
+    let mut bound = outer.clone();
     for s in std::mem::take(list) {
+        if let Some((_, n, _)) = handle_let(&s).or_else(|| option_handle(&s)) {
+            bound.insert(n.to_owned());
+        }
         let V2Stmt::ForEach {
             span,
             binding,
@@ -1518,6 +1671,19 @@ fn expand_cursor_walks(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Result
             return Err(Error::at(
                 at,
                 "this statement moves the cursor inside a 'SetToNext' walk, whose step goes on from the object the cursor holds: name the object with a value ('let x = stack_obj;') or walk with 'while'",
+            ));
+        }
+        if let Some((at, h)) = body.iter().find_map(|s| {
+            bound
+                .iter()
+                .find(|h| **h != binding && mentions(s, h))
+                .map(|h| (stmt_span(s), h))
+        }) {
+            return Err(Error::at(
+                at,
+                format!(
+                    "this statement names cursor handle '{h}' inside a 'SetToNext' walk, which puts '{h}' back in the cursor, and the walk's step goes on from the object the cursor holds: read what the walk needs from '{h}' before it ('let x = {h}.attr[1];'), or walk with 'while'"
+                ),
             ));
         }
         let cursor = || V2Expr::Ident(span, CURSOR.to_owned());
@@ -1550,6 +1716,7 @@ fn expand_cursor_walks(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Result
                     init: cursor(),
                     slot: None,
                     temp: None,
+                    mut_handle: false,
                 },
             );
         }
@@ -1589,7 +1756,7 @@ fn desugar_block(
     crate::v2::temp_bindings::expand_temp_bindings(list)?;
     crate::v2::temp_args::expand_staged_temps(list)?;
     expand_cursor_targets(list, moving_fns, outer)?;
-    expand_cursor_walks(list, moving_fns)?;
+    expand_cursor_walks(list, moving_fns, outer)?;
     expand_option_handles(list, moving_fns)?;
     let mut bound = outer.clone();
     for s in list.iter_mut() {
@@ -1651,11 +1818,16 @@ fn allocate_handle(
             ),
         ));
     }
-    if let Some(at) = writes(rest, &name) {
+    let mutable = mut_handle(&list[i]);
+    if mutable {
+        if let Some((at, why)) = bad_handle_write(rest, &name) {
+            return Err(Error::at(at, why));
+        }
+    } else if let Some(at) = writes(rest, &name) {
         return Err(Error::at(
             at,
             format!(
-                "cursor handle '{name}' is immutable: bind another handle ('let o: Object = ..;') to move the cursor"
+                "cursor handle '{name}' is immutable: declare it 'mut' ('let mut {name}: Object = ..;', or '#[stack_obj] mut {name}: Object' for a parameter) to assign or step it, or bind another handle"
             ),
         ));
     }
@@ -1677,10 +1849,13 @@ fn allocate_handle(
     }
     let mut plan = Plan::default();
     if let Some(last) = rest.iter().rposition(|s| mentions(s, &name)) {
+        // An assignment or step of the handle itself is its definition, not a move.
+        let own_fns = moving_fns.without_handle(&name);
         let scope = Scope {
             name: &name,
+            mutable,
             foreign: &foreign,
-            moving_fns,
+            moving_fns: &own_fns,
         };
         plan = crate::v2::mir::cursor::allocate(&scope.nodes(&rest[..=last]), &name)?;
         // A jump to a label between the binding and the last use would skip the binding or a
@@ -1703,6 +1878,19 @@ fn allocate_handle(
                 at,
                 format!(
                     "this raw block branches to a node by number, which may skip the compiler's save of the cursor for '{name}' or land between a move and its restore: branch to a label, or name the object with 'stack_obj'"
+                ),
+            ));
+        }
+        // Allocation takes each assignment or step of a mutable handle to run where it is
+        // written: one a branch by number skips leaves the cursor on another object.
+        if mutable
+            && writes(&rest[..=last], &name).is_some()
+            && let Some(at) = spills.by_number
+        {
+            return Err(Error::at(
+                at,
+                format!(
+                    "this raw block branches to a node by number, which may skip an assignment or step of mutable cursor handle '{name}': branch to a label, or name the object with 'stack_obj'"
                 ),
             ));
         }
@@ -1749,6 +1937,8 @@ fn allocate_handle(
 /// ([`crate::v2::mir::cursor::Node`]).
 struct Scope<'a> {
     name: &'a str,
+    /// `let mut`: the statements may assign (`name = E;`) or step (`&mut name`) it.
+    mutable: bool,
     /// The handles bound before it that are still names (a use of one moves the cursor).
     foreign: &'a BTreeSet<String>,
     moving_fns: &'a MovingFns,
@@ -1761,9 +1951,7 @@ impl Scope<'_> {
 
     fn node(&self, s: &V2Stmt) -> Node {
         let fx = self.effects(s);
-        let region = (fx.uses && fx.moves && !fx.reads_then_moves)
-            .then(|| self.region(s))
-            .flatten();
+        let region = fx.looked_into().then(|| self.region(s)).flatten();
         Node {
             span: stmt_span(s),
             fx,
@@ -1782,17 +1970,32 @@ impl Scope<'_> {
 
     /// What `s` (nested statements included) does to the handle and the cursor.
     fn effects(&self, s: &V2Stmt) -> Effects {
-        let uses = mentions(s, self.name);
+        let name = self.name;
+        // Only a read of the handle needs the cursor to hold its object: `name = E;` reads `E`.
+        let uses = if self.mutable {
+            reads_handle(s, name)
+        } else {
+            mentions(s, name)
+        };
+        // A mutable handle's own assignments and steps leave its object in the cursor
+        // (`self.moving_fns` leaves them out).
         let moves = moves_cursor(s, self.moving_fns) || self.foreign.iter().any(|f| mentions(s, f));
-        // `stack_obj = <value>;` reads its value before it moves the cursor.
+        // `stack_obj = <value>;` (or `p = <value>;`, `p` another mutable handle) reads its value
+        // before it moves the cursor.
         let reads_then_moves = uses
             && matches!(s, V2Stmt::Assign { target, op: V2AssignOp::Set, value, .. }
-                if is_cursor(target) && !moves_cursor_expr(value, self.moving_fns)
+                if self.moving_fns.writes_handle(target) && !moves_cursor_expr(value, self.moving_fns)
                     && !self.foreign.iter().any(|f| mentions_expr(value, f)));
+        let defines = self.mutable
+            && matches!(s, V2Stmt::Assign { target, op: V2AssignOp::Set, .. }
+                if matches!(target, V2Expr::Ident(_, n) if n == name));
+        let redefines = self.mutable && writes(std::slice::from_ref(s), name).is_some();
         Effects {
             uses,
             moves,
             reads_then_moves,
+            defines,
+            redefines,
         }
     }
 
@@ -1852,6 +2055,18 @@ impl Scope<'_> {
             },
             V2Stmt::Block { label, body, .. } => Kind::Block {
                 label: (!label.is_empty()).then(|| label.clone()),
+                body: self.nodes(body),
+            },
+            // A mutable handle's `while` may read it in its condition
+            // (`while SetToNext::..step(&mut o) { .. }`): each path round holds the object.
+            V2Stmt::While {
+                cancel_on_abort: false,
+                body,
+                label,
+                ..
+            } if self.mutable => Kind::Loop {
+                label: label.clone(),
+                head,
                 body: self.nodes(body),
             },
             V2Stmt::While {
@@ -1973,6 +2188,7 @@ fn apply_plan(list: &mut Vec<V2Stmt>, base: usize, plan: &Plan, name: &str, spil
                 init: V2Expr::Ident(span, CURSOR.to_owned()),
                 slot: None,
                 temp: None,
+                mut_handle: false,
             }
         } else {
             V2Stmt::Assign {
@@ -2099,7 +2315,7 @@ fn raw_names(list: &[V2Stmt], name: &str) -> Option<Span> {
 pub fn moves_cursor_expr(e: &V2Expr, moving_fns: &MovingFns) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
-        found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner))
+        found |= matches!(x, V2Expr::MutRef { inner, .. } if moving_fns.writes_handle(inner))
             || crate::v2::lower::node_moves_cursor_implicitly(x)
             || is_on_step(x, moving_fns)
             || calls_one_of(x, moving_fns);
