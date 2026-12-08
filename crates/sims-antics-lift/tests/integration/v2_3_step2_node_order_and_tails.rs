@@ -3,6 +3,7 @@
 //! turns one tree into another, and `light` names object data word 51. All sources are
 //! synthetic.
 
+use crate::common::{assert_contains_all, wrap_probe};
 use crate::equiv_helpers::behavioral;
 use crate::v2_helpers::{compile_object, expect_err};
 use sims_antics::ir::BhavChunk;
@@ -72,31 +73,12 @@ fn list(order: &[u16]) -> String {
 
 /// A synthetic object holding `items`.
 fn obj(items: &str) -> String {
-    format!(
-        r#"struct V23StepTwo {{
-    n: i16,
-    m: i16,
-}}
-
-impl Default for V23StepTwo {{
-    fn default() -> Self {{
-        Self {{
-            n: 0,
-            m: 0,
-        }}
-    }}
-}}
-
-impl Object for V23StepTwo {{
-    const NAME: &str = "V2.3 Step Two";
-    const GUID: u32 = 0x7F40_02D0;
-}}
-
-impl V23StepTwo {{
-    {items}
-}}
-"#
+    wrap_probe(
+        &["n: i16 = 0", "m: i16 = 0"],
+        "",
+        &format!("\n    {items}\n"),
     )
+    .to_owned()
 }
 
 /// One tree `t` (id 4200) with `attrs` added to its `#[bhav(..)]`, and the `items` it uses.
@@ -260,11 +242,12 @@ fn node_order_pins_every_kind_of_body() {
 #[test]
 fn node_order_applies_to_lifecycle_trees_and_air() {
     // A lifecycle tree takes the header fields too.
-    let src = obj("").replace(
-        "    const GUID: u32 = 0x7F40_02D0;\n}",
-        "    const GUID: u32 = 0x7F40_02D0;\n\n    #[bhav(id = 4210)] fn init(&mut self) { if self.n == 1 { self.m = 2; } self.m = 1; }\n}",
+    let src = wrap_probe(
+        &["n: i16 = 0", "m: i16 = 0"],
+        "\n    #[bhav(id = 4210)] fn init(&mut self) { if self.n == 1 { self.m = 2; } self.m = 1; }\n",
+        "",
     );
-    let plain = compile_object(&src);
+    let plain = compile_object(src);
     let p = &tree(&plain, 4210).instructions;
     let order = reversed_order(p.len());
     let pinned = compile_object(&src.replace(
@@ -603,10 +586,7 @@ fn review_round_1_rewrite_soundness() {
         compile_air(&src)
     };
     let err = air("share_tails: true", "raw(251)", 252).expect_err("reserved byte");
-    assert!(
-        err.message.contains("branch byte 251 names no node"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["branch byte 251 names no node"]);
     let mut order: Vec<u16> = (0..254).collect();
     order.swap(1, 253);
     let err =
@@ -643,10 +623,7 @@ fn review_round_2_callee_libraries_and_frames() {
         caller("node_order: [0, 2, 1]", 290)
     );
     let err = air(&shadow).expect_err("global copy");
-    assert!(
-        err.message.contains("List 290 in 'narrow_callees'"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["List 290 in 'narrow_callees'"]);
     // A private callee is judged by the frame the VM reads: format 0x8001 caps it at four.
     let capped = |format: &str| {
         format!(
@@ -725,10 +702,6 @@ fn light_names_object_data_word_51() {
     assert_ne!(x.iff_bytes, y.iff_bytes);
 }
 
-const EXTERNS: &str = "extern mod g {
-    #[id(290)] fn two(a: i16, b: i16) -> bool;
-}";
-
 /// The `.air` body of tree `t`, its lines trimmed.
 fn air_of_t(src: &str) -> Vec<String> {
     let air = sims_antics::v2::expand_v2_source_to_objects(
@@ -749,6 +722,10 @@ fn air_of_t(src: &str) -> Vec<String> {
         .map(|l| l.trim().to_owned())
         .collect()
 }
+
+const EXTERNS: &str = "extern mod g {
+    #[id(290)] fn two(a: i16, b: i16) -> bool;
+}";
 
 #[test]
 fn locals_and_parameters_beside_temps_already_need_no_copy() {

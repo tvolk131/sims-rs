@@ -3,6 +3,7 @@
 
 /// The built-in helper modules: `std::math`, `std::motives` and `std::budget`.
 mod std_utils {
+    use crate::common::assert_contains_all;
     use sims_antics::{PackResolverConfig, compile_v2_source};
 
     fn expand(name: &str, src: &str) -> String {
@@ -56,19 +57,16 @@ impl StdNodes {{
         )
     }
 
-    /// Tree 4300's node count and its `.air`.
-    fn nodes(uses: &str, body: &str) -> (usize, String) {
+    /// Tree 4300's node count.
+    fn nodes(uses: &str, body: &str) -> usize {
         let src = node_tree(uses, body);
-        let n = compile_v2_source("nodes.antics", &src, &PackResolverConfig::default())
+        compile_v2_source("nodes.antics", &src, &PackResolverConfig::default())
             .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
             .behaviors
             .remove(&4300)
             .expect("tree 4300")
             .instructions
-            .len();
-        let air = expand("nodes.antics", &src);
-        let at = air.find("tree 4300").expect("tree 4300 in .air");
-        (n, air[at..].to_owned())
+            .len()
     }
 
     /// A synthetic object with `uses` before it and one Sim tree `t` running `body`.
@@ -105,7 +103,7 @@ impl StdUtils {{
     fn std_math_helpers_cost_their_documented_nodes() {
         let math = "use std::math::*;";
         // The baseline: one store.
-        assert_eq!(nodes(math, "temp[0] = temp[1];").0, 1);
+        assert_eq!(nodes(math, "temp[0] = temp[1];"), 1);
         for (body, want) in [
             ("temp[0] = min(temp[1], temp[2]);", 4),
             ("temp[0] = max(temp[1], temp[2]);", 4),
@@ -115,45 +113,59 @@ impl StdUtils {{
             // The draw and the compare, plus the guarded store.
             ("if chance_percent(25) { temp[0] = 1; }", 3),
         ] {
-            let (n, air) = nodes(math, body);
-            assert_eq!(n, want, "{body}:\n{air}");
+            assert_eq!(nodes(math, body), want, "{body}");
         }
 
-        let (_, min) = nodes(math, "temp[0] = min(temp[1], temp[2]);");
-        expect_lines(
-            "min",
-            &min,
-            &["if temp[1] < temp[2] {", ":= temp[1];", ":= temp[2];"],
-        );
-        let (_, max) = nodes(math, "temp[0] = max(temp[1], 7);");
-        expect_lines("max", &max, &["if temp[1] > 7 {", ":= 7;"]);
-        let (_, clamp) = nodes(math, "temp[0] = clamp(temp[1], 0, 100);");
-        expect_lines(
-            "clamp",
-            &clamp,
-            &["if temp[1] < 0 {", "if temp[1] > 100 {", ":= 100;"],
-        );
-        let (_, abs) = nodes(math, "temp[0] = abs(temp[1]);");
-        expect_lines("abs", &abs, &[" = temp[1];", "< 0 {", "*= -1;"]);
-        let (_, chance) = nodes(math, "if chance_percent(25) { temp[0] = 1; }");
-        expect_lines("chance", &chance, &[", 100);", "< 25 {", "temp[0] := 1;"]);
-        assert!(!chance.contains(" = 0;"), "no initial store:\n{chance}");
+        // Each builds the bytes of its body written out by hand.
+        for (call, hand) in [
+            (
+                "temp[0] = min(temp[1], temp[2]);",
+                "let v: i16; if temp[1] < temp[2] { v = temp[1]; } else { v = temp[2]; } temp[0] = v;",
+            ),
+            (
+                "temp[0] = max(temp[1], 7);",
+                "let v: i16; if temp[1] > 7 { v = temp[1]; } else { v = 7; } temp[0] = v;",
+            ),
+            (
+                "temp[0] = clamp(temp[1], 0, 100);",
+                "let v: i16; if temp[1] < 0 { v = 0; } else if temp[1] > 100 { v = 100; } else { v = temp[1]; } temp[0] = v;",
+            ),
+            (
+                "temp[0] = abs(temp[1]);",
+                "let mut v = temp[1]; if v < 0 { v *= -1; } temp[0] = v;",
+            ),
+            // No initial store of the draw.
+            (
+                "if chance_percent(25) { temp[0] = 1; }",
+                "let mut r: i16; random(&mut r, 100); if r < 25 { temp[0] = 1; }",
+            ),
+        ] {
+            assert_eq!(
+                iff("call.antics", &node_tree(math, call)),
+                iff("hand.antics", &node_tree("", hand)),
+                "{call}"
+            );
+        }
     }
 
     #[test]
     fn std_math_imports_by_name_and_in_sim_trees() {
-        let air = expand(
-            "named.antics",
-            &sim_tree(
-                "use std::math::{abs, chance_percent, clamp, max, min};",
-                "self.n = min(self.n, self.m); \
-                 self.n = max(self.n, 7); \
-                 self.n = clamp(self.n, 0, 100); \
-                 self.n = abs(self.m); \
-                 if chance_percent(self.m) { self.n = 1; }",
+        // Named imports build what the glob does.
+        let body = "self.n = min(self.n, self.m); \
+                    self.n = max(self.n, 7); \
+                    self.n = clamp(self.n, 0, 100); \
+                    self.n = abs(self.m); \
+                    if chance_percent(self.m) { self.n = 1; }";
+        assert_eq!(
+            iff(
+                "named.antics",
+                &sim_tree(
+                    "use std::math::{abs, chance_percent, clamp, max, min};",
+                    body
+                )
             ),
+            iff("glob.antics", &sim_tree("use std::math::*;", body))
         );
-        expect_lines("named", &air, &["*= -1;", ", 100);", "stack.attr[0] := 1;"]);
         // A glob and a list name the same helpers.
         let body = "self.n = clamp(min(self.n, self.m), 0, 100);";
         assert_eq!(
@@ -174,17 +186,26 @@ impl StdUtils {{
     #[test]
     fn a_user_fn_min_needs_no_std_math() {
         // Without `use std::math`, a module's own `min` is just its own function.
-        let air = expand(
+        let own = iff(
             "own_min.antics",
             &format!(
                 "fn min(a: i16, b: i16) -> i16 {{ a + b }}\n{}",
                 sim_tree("", "self.n = min(self.n, self.m);")
             ),
         );
-        assert!(air.contains("+="), "own min adds:\n{air}");
-        assert!(!air.contains(" < "), "not std's min:\n{air}");
+        // It adds, as the call written out does.
+        assert_eq!(
+            own,
+            iff(
+                "add.antics",
+                &sim_tree(
+                    "",
+                    "let a = self.n; let b = self.m; let mut r = a; r += b; self.n = r;"
+                )
+            )
+        );
         // And a helper of its own named like another std module's helper.
-        expand(
+        iff(
             "own_try_charge.antics",
             &format!(
                 "fn try_charge(a: i16) -> i16 {{ a }}\n{}",
@@ -312,13 +333,14 @@ impl StdMotives {
 
     #[test]
     fn try_charge_is_one_alter_budget_node() {
-        let typed = expand(
-            "typed.antics",
-            &charge(BUDGET_USE, "try_charge(sim, 50, BudgetCategory::Buy)"),
+        // The same bytes as the primitive written out: no separate test.
+        assert_eq!(
+            iff(
+                "typed.antics",
+                &charge(BUDGET_USE, "try_charge(sim, 50, BudgetCategory::Buy)")
+            ),
+            iff("prim.antics", &charge("", "sim.debit_funds(50, 6)"))
         );
-        expect_lines("typed", &typed, &["if alter_budget(50, category: 6) {"]);
-        assert!(!typed.contains("test_only"), "no separate test:\n{typed}");
-        // The same bytes as the primitive written out.
         assert_eq!(
             iff(
                 "typed.antics",
@@ -330,26 +352,30 @@ impl StdMotives {
 
     #[test]
     fn try_charge_takes_an_i16_category_through_from_raw() {
-        let raw = expand(
-            "raw.antics",
-            &charge(
-                BUDGET_USE,
-                "try_charge(sim, 50, BudgetCategory::from_raw(6))",
-            ),
-        );
-        expect_lines("raw", &raw, &["if alter_budget(50, category: 6) {"]);
-        // A const and a category with no variant.
-        let unnamed = expand(
-            "unnamed.antics",
-            &format!(
-                "const LEDGER = 3;\n{}",
-                charge(
+        assert_eq!(
+            iff(
+                "raw.antics",
+                &charge(
                     BUDGET_USE,
-                    "try_charge(sim, 50, BudgetCategory::from_raw(LEDGER))"
+                    "try_charge(sim, 50, BudgetCategory::from_raw(6))",
                 )
             ),
+            iff("prim.antics", &charge("", "sim.debit_funds(50, 6)"))
         );
-        expect_lines("unnamed", &unnamed, &["alter_budget(50, category: 3)"]);
+        // A const and a category with no variant.
+        assert_eq!(
+            iff(
+                "unnamed.antics",
+                &format!(
+                    "const LEDGER = 3;\n{}",
+                    charge(
+                        BUDGET_USE,
+                        "try_charge(sim, 50, BudgetCategory::from_raw(LEDGER))"
+                    )
+                ),
+            ),
+            iff("prim.antics", &charge("", "sim.debit_funds(50, 3)"))
+        );
         assert_eq!(
             iff(
                 "raw.antics",
@@ -396,10 +422,7 @@ impl StdMotives {
         )
         .expect_err("no std::maths");
         for m in ["globals", "flags", "engine", "math", "motives", "budget"] {
-            assert!(
-                err.message.contains(&format!("'std::{m}'")),
-                "{m} in: {err}"
-            );
+            assert_contains_all(&err.message, &[&format!("'std::{m}'")]);
         }
     }
 
@@ -646,7 +669,9 @@ expect = { attrs = { out = 1 }, funds = 30 }
 /// PR I-4: scopes, primitive options, inherit-tree calls, read-only helper parameters, scoped
 /// layout, and three lowering fixes.
 mod pr_i4 {
+    use sims_antics::prim_schema::op;
     use sims_antics::{PackResolverConfig, compile_v2_source};
+    use sims_formats::behavior::Instruction;
 
     fn expand(name: &str, src: &str) -> String {
         let cfg = PackResolverConfig::default();
@@ -666,6 +691,72 @@ mod pr_i4 {
             err.message.contains(needle),
             "{name}: expected '{needle}' in: {err}"
         );
+    }
+
+    fn iff(name: &str, src: &str) -> Vec<u8> {
+        compile_v2_source(name, src, &PackResolverConfig::default())
+            .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
+            .iff_bytes
+    }
+
+    /// The nodes of the tree labelled `label` in `src`'s build.
+    fn nodes_of(src: &str, label: &str) -> Vec<Instruction> {
+        compile_v2_source("nodes.antics", src, &PackResolverConfig::default())
+            .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
+            .behaviors
+            .into_values()
+            .find(|b| b.label == label)
+            .unwrap_or_else(|| panic!("no tree {label}"))
+            .instructions
+    }
+
+    /// Asserts that tree `t` (with contexts `ctx`) running `body` builds what it does running
+    /// `twin`.
+    #[track_caller]
+    fn same_t(ctx: &str, body: &str, twin: &str) {
+        assert_eq!(
+            iff("body.antics", &sim_tree_in(ctx, "", "", body)),
+            iff("twin.antics", &sim_tree_in(ctx, "", "", twin)),
+            "{body}\n---\n{twin}"
+        );
+    }
+
+    /// Expression scope bytes.
+    const LITERAL: u8 = 7;
+    const TEMP: u8 = 8;
+    const LOCAL: u8 = 25;
+    /// The Expression operator byte of `:=`.
+    const ASSIGN: u8 = 5;
+
+    /// An Expression operand: its scope byte and data word.
+    type Operand = (u8, u16);
+
+    /// An Expression node's left operand, operator and right operand.
+    fn expr(n: &Instruction) -> Option<(Operand, u8, Operand)> {
+        let word = |i: usize| u16::from_le_bytes([n.operands[i], n.operands[i + 1]]);
+        (n.opcode == op::EXPRESSION).then(|| {
+            (
+                (n.operands[6], word(0)),
+                n.operands[5],
+                (n.operands[7], word(2)),
+            )
+        })
+    }
+
+    /// The operand a raw block's `temp[0] := {cell};` reads.
+    fn operand(cell: &str) -> Operand {
+        let raw = nodes_of(
+            &sim_tree("", "", &format!("raw {{ temp[0] := {cell}; }}")),
+            "t",
+        );
+        expr(&raw[0]).expect("an Expression").2
+    }
+
+    /// The index of the first node storing `value` (an operand) into `dst`, if any.
+    fn store(nodes: &[Instruction], dst: Operand, value: Operand) -> Option<usize> {
+        nodes
+            .iter()
+            .position(|n| expr(n) == Some((dst, ASSIGN, value)))
     }
 
     /// The `.air` body of the tree labelled `label`.
@@ -736,60 +827,36 @@ impl PrI4 {{
 
         #[test]
         fn temp_indexed_cells_read_their_temp_with_no_setup() {
-            let t = t_air(
-                "temp_indexed.antics",
-                "",
+            same_t(
                 "",
                 "temp[1] = stack_obj.sprite_flags[temp[3]]; \
                  stack_obj.sprite_flags[temp[2]] = 1; \
                  temp[4] = sim.person[temp[5]]; \
                  sim.person[temp[6]] = 2; \
                  temp[7] = stack_obj.person[temp[1]];",
+                "raw { temp[1] := scope(27, 3); scope(27, 2) := 1; temp[4] := scope(30, 5); \
+                 scope(30, 6) := 2; temp[7] := scope(31, 1); }",
             );
-            for want in [
-                "temp[1] := scope(27, 3);",
-                "scope(27, 2) := 1;",
-                "temp[4] := scope(30, 5);",
-                "scope(30, 6) := 2;",
-                "temp[7] := scope(31, 1);",
-            ] {
-                assert!(t.contains(want), "missing `{want}` in:\n{t}");
-            }
             // A constant index still goes through temp[0] (scope 27 with setup).
-            let t = t_air(
-                "sprite_const.antics",
-                "",
+            same_t(
                 "",
                 "temp[1] = stack_obj.sprite_flags[4];",
-            );
-            expect_seq(
-                "sprite_const",
-                &t,
-                &["temp[0] := 4;", "temp[1] := scope(27, 0);"],
+                "raw { temp[0] := 4; temp[1] := scope(27, 0); }",
             );
         }
 
         #[test]
         fn neighbor_cells_are_scopes_24_and_32() {
-            let t = t_air(
-                "neighbor.antics",
-                "",
+            same_t(
                 "",
                 "temp[0] = stack_obj.neighbor.age; \
                  temp[1] = stack_obj.neighbor.field[3]; \
                  temp[2] = stack_obj.neighbor.person[10]; \
                  temp[3] = stack_obj.neighbor.fame; \
                  temp[4] = sim.fame;",
+                "raw { temp[0] := scope(24, 2); temp[1] := scope(24, 3); temp[2] := scope(32, 10); \
+                 temp[3] := scope(32, 81); temp[4] := my.person[81]; }",
             );
-            for want in [
-                "temp[0] := scope(24, 2);",
-                "temp[1] := scope(24, 3);",
-                "temp[2] := scope(32, 10);",
-                "temp[3] := scope(32, 81);",
-                "temp[4] := my.person[81];",
-            ] {
-                assert!(t.contains(want), "missing `{want}` in:\n{t}");
-            }
         }
 
         #[test]
@@ -813,36 +880,27 @@ impl PrI4 {{
 
         #[test]
         fn advert_delta_is_scope_12() {
-            let t = t_air_in(
+            same_t(
                 ", advert: &mut Advert",
-                "advert.antics",
-                "",
-                "",
                 "advert.delta[2] = 5;",
+                "raw { scope(12, 2) := 5; }",
             );
-            assert!(t.contains("scope(12, 2) := 5;"), "{t}");
         }
     }
 
     mod prim_options {
         use super::*;
+        use crate::common::wrap_probe;
 
         #[test]
         fn pad_bytes_follow_the_primitive() {
-            let t = t_air(
-                "pads.antics",
-                "",
+            same_t(
                 "",
                 "PlaySound::new(3).pad(3, 0x01).play(); PlaySound::new(4).pad(6, 0xff).pad(7, 0xff).play(); \
                  clear_motive_changes([0, 0, 0x05, 0x01, 0, 0, 0, 0]);",
+                "raw { play_sound(3, stack_obj) pad(3: 0x01); \
+                 play_sound(4, stack_obj) pad(6: 0xff, 7: 0xff); clear_motive_changes() pad(2: 0x05); }",
             );
-            for want in [
-                "play_sound(3, stack_obj) pad(3: 0x01);",
-                "play_sound(4, stack_obj) pad(6: 0xff, 7: 0xff);",
-                "clear_motive_changes() pad(2: 0x05);",
-            ] {
-                assert!(t.contains(want), "missing `{want}` in:\n{t}");
-            }
         }
 
         #[test]
@@ -870,24 +928,10 @@ impl PrI4 {{
 
         #[test]
         fn reach_make_new_character_and_drop_onto_parameters() {
-            let src = r#"struct PrI4Prims {
-    n: i16,
-}
-
-impl Default for PrI4Prims {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for PrI4Prims {
-    const NAME: &str = "Pr I4 Prims";
-    const GUID: u32 = 0x7F40_0263;
-}
-
-impl PrI4Prims {
+            let src = wrap_probe(
+                &["n: i16 = 0"],
+                "",
+                r#"
     #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot, a: i16, b: i16) {
         drop_onto(0, b);
         if drop_onto(1, a) {
@@ -902,8 +946,8 @@ impl PrI4Prims {
             self.n = 2;
         }
     }
-}
-"#;
+"#,
+            );
             let air = expand("prims.antics", src);
             let t = tree(&air, "t");
             for want in [
@@ -953,6 +997,7 @@ impl PrI4Prims {
 
     mod fixes {
         use super::*;
+        use crate::common::wrap_object;
 
         /// An inline helper whose constant tail exits with a result tests a constant first, so
         /// the exit's last result is that tail's, not the call before it.
@@ -994,22 +1039,15 @@ impl PrI4Tail {
         /// not the entry object.
         #[test]
         fn a_foreign_read_restores_the_assigned_cursor() {
-            let src = r#"#[derive(Default)]
-struct PrI4Cursor {}
-
-impl Object for PrI4Cursor {
-    const NAME: &str = "Pr I4 Cursor";
-    const GUID: u32 = 0x7F40_0265;
-}
-
-impl PrI4Cursor {
+            let src = wrap_object(
+                r#"
     #[bhav] fn t(&mut self, sim: &mut Sim, o: ObjectId, p: ObjectId) {
         stack_obj = o;
         temp[0] = p.attr[3];
         temp[1] = stack_obj.attr[1];
     }
-}
-"#;
+"#,
+            );
             let air = expand("cursor.antics", src);
             expect_seq(
                 "cursor",
@@ -1030,63 +1068,43 @@ impl PrI4Cursor {
         /// read may fault, so a fault leaves the cell as it was.
         #[test]
         fn arithmetic_stages_before_a_faulting_read() {
-            let t = t_air(
-                "partial.antics",
-                "",
-                "",
-                "temp[0] = 1 + stack_obj.attr[0]; temp[2] = 1 + stack_obj.object_type; \
-                 temp[6] = -stack_obj.object_type; temp[5] = temp[5] - sim.motive.hunger; \
-                 temp[7] = 3 * temp[1]; temp[4] = 1 + self.n;",
-            );
-            for seq in [
-                &[
-                    "__arith_0 := 1;",
-                    "__arith_0 += scope(21, 9);",
-                    "temp[2] := __arith_0;",
-                ][..],
-                &[
-                    "__arith_0 := 0;",
-                    "__arith_0 -= scope(21, 9);",
-                    "temp[6] := __arith_0;",
-                ],
+            for (body, twin) in [
+                (
+                    "temp[2] = 1 + stack_obj.object_type;",
+                    "let mut a = 1; a += stack_obj.object_type; temp[2] = a;",
+                ),
+                (
+                    "temp[6] = -stack_obj.object_type;",
+                    "let mut a = 0; a -= stack_obj.object_type; temp[6] = a;",
+                ),
                 // Reads that cannot fault stay in place.
-                &["temp[5] -= my.motive.hunger;"],
-                &["temp[7] := 3;", "temp[7] *= temp[1];"],
+                (
+                    "temp[5] = temp[5] - sim.motive.hunger;",
+                    "temp[5] -= sim.motive.hunger;",
+                ),
+                ("temp[7] = 3 * temp[1];", "temp[7] = 3; temp[7] *= temp[1];"),
                 // `self` in a tree that never moves the cursor is the entry object.
-                &["temp[4] := 1;", "temp[4] += stack.attr[0];"],
+                ("temp[4] = 1 + self.n;", "temp[4] = 1; temp[4] += self.n;"),
+                // Once the tree moves the cursor, `self` may name another object.
+                (
+                    "stack_obj = temp[1]; temp[3] = 1 + self.n;",
+                    "stack_obj = temp[1]; let mut a = 1; a += self.n; temp[3] = a;",
+                ),
+                // Writing `self` through the moved cursor is staged too: the first write can
+                // land and the read still fault (a word past the object's own count, say).
+                (
+                    "stack_obj = temp[1]; self.n = 1 + self.graphic;",
+                    "stack_obj = temp[1]; let mut a = 1; a += self.graphic; self.n = a;",
+                ),
             ] {
-                expect_seq("partial", &t, seq);
+                same_t("", body, twin);
             }
-            assert!(!t.contains("temp[2] := 1;"), "{t}");
-            // Once the tree moves the cursor, `self` may name another object.
-            let t = t_air(
-                "partial_moved.antics",
-                "",
-                "",
-                "stack_obj = temp[1]; temp[3] = 1 + self.n;",
+            // The staged cell never takes the first operand itself.
+            let staged = nodes_of(
+                &sim_tree("", "", "temp[2] = 1 + stack_obj.object_type;"),
+                "t",
             );
-            expect_seq(
-                "partial_moved",
-                &t,
-                &["__arith_0 += stack.attr[0];", "temp[3] := __arith_0;"],
-            );
-            // Writing `self` through the moved cursor is staged too: the first write can land
-            // and the read still fault (a word past the object's own count, say).
-            let t = t_air(
-                "partial_self.antics",
-                "",
-                "",
-                "stack_obj = temp[1]; self.n = 1 + self.graphic;",
-            );
-            expect_seq(
-                "partial_self",
-                &t,
-                &[
-                    "let __arith_0 = 1;",
-                    "__arith_0 += stack.data[0];",
-                    "stack.attr[0] := __arith_0;",
-                ],
-            );
+            assert_eq!(store(&staged, (TEMP, 2), (LITERAL, 1)), None, "{staged:?}");
         }
     }
 
@@ -1132,24 +1150,30 @@ impl PrI4Inherit {{
 
         #[test]
         fn an_inherit_tree_calls_a_sim_tree_with_me() {
-            let air = expand(
-                "inherit_call.antics",
-                &object("", "let ev = temp[1]; open_door(me, ev)?; plain(me);"),
-            );
-            let sing = tree(&air, "sing");
-            assert!(sing.contains("if !call 4200(temps) {"), "{sing}");
-            assert!(sing.contains("call 4201(temps)"), "{sing}");
-            // Spelled with raw code, the tree is the same.
-            let raw = expand(
-                "inherit_raw.antics",
-                &object(
-                    "",
-                    "raw { temp[0] := temp[1]; \
-                     if !call 4200(temps) { return error; } } plain(me);",
+            // The calls pass the temps, as raw code spelling them does.
+            assert_eq!(
+                iff(
+                    "inherit_call.antics",
+                    &object("", "let ev = temp[1]; open_door(me, ev)?; plain(me);"),
                 ),
+                iff(
+                    "inherit_raw.antics",
+                    &object(
+                        "",
+                        "raw { temp[0] := temp[1]; \
+                         if !call 4200(temps) { return error; } } plain(me);",
+                    ),
+                )
             );
-            let canon = |t: &str| t.split_whitespace().collect::<String>();
-            assert_eq!(canon(sing), canon(tree(&raw, "sing")), "{air}\n{raw}");
+            // `plain(me)` builds the node of a raw call passing the temps.
+            let raw = nodes_of(&object("", "raw { call 4201(temps); }"), "sing");
+            assert_eq!(raw.len(), 1, "{raw:?}");
+            let sing = nodes_of(&object("", "plain(me);"), "sing");
+            assert!(
+                sing.iter()
+                    .any(|n| (n.opcode, n.operands) == (raw[0].opcode, raw[0].operands)),
+                "{sing:?}"
+            );
         }
 
         #[test]
@@ -1174,7 +1198,7 @@ impl PrI4Inherit {{
                 );
             }
             // An inherit tree that names no Sim tree stays callable from anywhere.
-            expand(
+            iff(
                 "init_free.antics",
                 &object("fn init(&mut self) { sing_outer(me); }", "temp[0] = 1;"),
             );
@@ -1210,13 +1234,25 @@ impl PrI4Inherit {{
         #[test]
         fn faulting_or_changing_cells_are_still_copied() {
             // A stack object read may fault, so it is read once, up front.
-            let t = t_air(
-                "copy_stack.antics",
-                "use std::math::*;",
-                "",
-                "temp[2] = min(stack_obj.attr[1], 4);",
+            assert_eq!(
+                iff(
+                    "copy_stack.antics",
+                    &sim_tree(
+                        "use std::math::*;",
+                        "",
+                        "temp[2] = min(stack_obj.attr[1], 4);"
+                    )
+                ),
+                iff(
+                    "hand.antics",
+                    &sim_tree(
+                        "",
+                        "",
+                        "let a = stack_obj.attr[1]; let r: i16; \
+                         if a < 4 { r = a; } else { r = 4; } temp[2] = r;",
+                    )
+                )
             );
-            expect_seq("copy_stack", &t, &["let __arg_a_0 = stack.attr[1];"]);
             // A helper that writes the cell's object gets a copy.
             let t = t_air(
                 "copy_write.antics",
@@ -1231,25 +1267,24 @@ impl PrI4Inherit {{
     mod raw_layout {
         use super::*;
 
-        fn layout(raw: &str) -> String {
+        /// Whether tree `t` running `let unused = 5;` and then `raw` keeps that dead store.
+        fn keeps_dead_store(raw: &str) -> bool {
             // A raw call of a tree the file does not declare may reach every context.
             let ctx = if raw.contains("call ") {
                 ", lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert"
             } else {
                 ""
             };
-            let air = expand(
-                "raw_layout.antics",
-                &sim_tree_in(ctx, "", "", &format!("let unused = 5; {raw}")),
-            );
-            tree(&air, "t").to_owned()
+            let src = sim_tree_in(ctx, "", "", &format!("let unused = 5; {raw}"));
+            nodes_of(&src, "t").iter().any(|n| {
+                expr(n).is_some_and(|(l, o, r)| l.0 == LOCAL && o == ASSIGN && r == (LITERAL, 5))
+            })
         }
 
         /// The optimizer treats such a block like the structured code it spells: the trees
         /// come out the same.
         #[test]
         fn a_lowering_shaped_raw_block_leaves_the_tree_to_the_optimizer() {
-            let canon = |t: &str| t.split_whitespace().collect::<String>();
             let extra = "    #[bhav(id = 4200)] fn p(&mut self, sim: &mut Sim) -> bool {\n        return true;\n    }";
             for (raw, structured) in [
                 (
@@ -1263,16 +1298,14 @@ impl PrI4Inherit {{
                 ),
             ] {
                 let body = |b: &str| {
-                    let air = expand(
+                    iff(
                         "raw_layout.antics",
                         &sim_tree("", extra, &format!("let unused = 5; temp[7] = unused; {b}")),
-                    );
-                    tree(&air, "t").to_owned()
+                    )
                 };
-                let (r, s) = (body(raw), body(structured));
-                assert_eq!(canon(&r), canon(&s), "{raw}:\n{r}\n{s}");
+                assert_eq!(body(raw), body(structured), "{raw}");
             }
-            assert!(!layout("raw { temp[0] := 1; }").contains(" = 5;"));
+            assert!(!keeps_dead_store("raw { temp[0] := 1; }"));
         }
 
         #[test]
@@ -1284,8 +1317,7 @@ impl PrI4Inherit {{
                 "raw { temp[0] := scope(21, 9); }",
                 "raw { if expr(temp[0] := 1) { } }",
             ] {
-                let t = layout(raw);
-                assert!(t.contains(" = 5;"), "{raw}:\n{t}");
+                assert!(keeps_dead_store(raw), "{raw}");
             }
         }
     }
@@ -1322,22 +1354,36 @@ impl PrI4Inherit {{
         /// An inlined helper's early return does not copy a raw arm to each return site.
         #[test]
         fn raw_arms_are_not_copied_per_return_site() {
-            let t = t_of(
-                "raw_arm.antics",
-                "    fn check() -> bool { if temp[0] == 1 { return true; } true }\n    \
-                 #[bhav] fn t(&mut self) { if check() { raw { temp[1] := 9; } } }",
+            let t = nodes_of(
+                &object(
+                    "    fn check() -> bool { if temp[0] == 1 { return true; } true }\n    \
+                     #[bhav] fn t(&mut self) { if check() { raw { temp[1] := 9; } } }",
+                ),
+                "t",
             );
-            assert_eq!(t.matches("temp[1] := 9;").count(), 1, "{t}");
+            let nines = t
+                .iter()
+                .filter(|n| expr(n) == Some(((TEMP, 1), ASSIGN, (LITERAL, 9))))
+                .count();
+            assert_eq!(nines, 1, "{t:?}");
         }
 
         /// A raw block's cursor stores survive to the exit.
         #[test]
         fn raw_cursor_stores_reach_the_exit() {
-            let t = t_of(
-                "raw_exit.antics",
-                "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        raw { find_best_object(4); stack_obj := 0; }\n    }",
+            let t = |raw: &str| {
+                nodes_of(
+                    &object(&format!(
+                        "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &Lot) {{\n        raw {{ {raw} }}\n    }}"
+                    )),
+                    "t",
+                )
+                .len()
+            };
+            assert_eq!(
+                t("find_best_object(4); stack_obj := 0;"),
+                t("find_best_object(4);") + 1
             );
-            assert!(t.contains("stack_obj := 0;"), "{t}");
         }
 
         /// After a raw block moves the cursor, a foreign read puts back that cursor, not the
@@ -1373,24 +1419,26 @@ impl PrI4Inherit {{
         /// object).
         #[test]
         fn bounds_and_runner_decide_in_place_arithmetic() {
-            let t = t_of(
-                "arith_bounds.antics",
-                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        stack_obj = temp[0];\n        self.n = 1 + self.attr[100];\n    }",
+            let bounds = |body: &str| {
+                iff(
+                    "arith_bounds.antics",
+                    &object(&format!(
+                        "    #[bhav] fn t(&mut self, sim: &mut Sim) {{\n        stack_obj = temp[0];\n        {body}\n    }}"
+                    )),
+                )
+            };
+            assert_eq!(
+                bounds("self.n = 1 + self.attr[100];"),
+                bounds("let mut a = 1; a += self.attr[100]; self.n = a;")
             );
-            expect_seq(
-                "arith_bounds",
-                &t,
-                &["let __arith_0 = 1;", "__arith_0 += stack.attr[100];"],
-            );
-            let air = expand(
-                "arith_inherit.antics",
+            let t = nodes_of(
                 &object_with_hooks(
                     "    fn run(&mut self) { t(me); }\n",
                     "    #[bhav] fn t(me: &mut Actor) { temp[2] = 1 + me.motive.hunger; }",
                 ),
+                "t",
             );
-            let t = tree(&air, "t");
-            assert!(!t.contains("temp[2] := 1;"), "{t}");
+            assert_eq!(store(&t, (TEMP, 2), (LITERAL, 1)), None, "{t:?}");
         }
 
         /// An object reaches a functional's action and guard (`run_functional`, Find Best
@@ -1417,7 +1465,7 @@ impl PrI4Inherit {{
         /// Code a literal condition discards emits no call, so it adds no inherit fact.
         #[test]
         fn discarded_calls_add_no_inherit_facts() {
-            expand(
+            iff(
                 "inherit_dead.antics",
                 &object_with_hooks(
                     "    fn run(&mut self) { g(me); }\n",
@@ -1429,37 +1477,58 @@ impl PrI4Inherit {{
         /// A read-only helper argument that wakes the object (data word 25) is still copied.
         #[test]
         fn waking_reads_are_not_forwarded() {
-            let t = t_of(
-                "helper_wake.antics",
-                "    fn ignore(&self, x: i16 = self.data[25]) {}\n    #[bhav] fn t(&mut self) { self.ignore(); }",
+            let t = nodes_of(
+                &object(
+                    "    fn ignore(&self, x: i16 = self.data[25]) {}\n    #[bhav] fn t(&mut self) { self.ignore(); }",
+                ),
+                "t",
             );
-            assert!(t.contains("= my.data[25];"), "{t}");
+            let wake = operand("my.data[25]");
+            assert!(
+                t.iter().any(|n| expr(n).is_some_and(|(_, _, r)| r == wake)),
+                "{t:?}"
+            );
         }
 
         /// A temp-indexed destination never takes in-place arithmetic: the index may alias a
         /// cell the right side reads.
         #[test]
         fn temp_indexed_destinations_are_staged() {
-            let t = t_of(
-                "dynamic_alias.antics",
-                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        temp[1] = 81;\n        sim.person[temp[1]] = 1 + sim.fame;\n    }",
+            let t = nodes_of(
+                &object(
+                    "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        temp[1] = 81;\n        sim.person[temp[1]] = 1 + sim.fame;\n    }",
+                ),
+                "t",
             );
-            assert!(t.contains("scope(30, 1) := __arith_0;"), "{t}");
+            // The cell takes a local.
+            let cell = operand("scope(30, 1)");
+            assert!(
+                t.iter()
+                    .any(|n| expr(n)
+                        .is_some_and(|(l, o, r)| l == cell && o == ASSIGN && r.0 == LOCAL)),
+                "{t:?}"
+            );
         }
 
         /// A staged level reading `scope(30, 0)` is copied before the career goes into
         /// `temp[0]`.
         #[test]
         fn job_staging_copies_cells_indexed_by_temp_0() {
-            let t = t_of(
-                "job_scope30.antics",
-                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        temp[0] = 5;\n        temp[1] = job_data(3, sim.person[temp[0]], 1);\n    }",
+            let t = nodes_of(
+                &object(
+                    "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        temp[0] = 5;\n        temp[1] = job_data(3, sim.person[temp[0]], 1);\n    }",
+                ),
+                "t",
             );
-            expect_seq(
-                "job_scope30",
-                &t,
-                &["let __job_level_0 = scope(30, 0);", "temp[0] := 3;"],
-            );
+            let level = operand("scope(30, 0)");
+            let copy = t
+                .iter()
+                .position(|n| {
+                    expr(n).is_some_and(|(l, o, r)| l.0 == LOCAL && o == ASSIGN && r == level)
+                })
+                .expect("the level copied");
+            let career = store(&t, (TEMP, 0), (LITERAL, 3)).expect("the career stored");
+            assert!(copy < career, "{t:?}");
         }
 
         #[test]
@@ -1496,15 +1565,22 @@ impl PrI4Inherit {{
         /// An object may run a functional, so its person reads are staged and never dropped.
         #[test]
         fn functional_person_reads_may_fault() {
-            let t = air_of(
-                "functional_fault.antics",
-                "    fn ignore(x: i16) -> i16 { 7 }\n    #[functional(cook, score = 50)]\n    \
-                 fn cook(&mut self, sim: &mut Sim) {\n        temp[0] = 1 + sim.age;\n        \
-                 temp[1] = ignore(sim.age);\n    }",
+            let t = nodes_of(
+                &object(
+                    "    fn ignore(x: i16) -> i16 { 7 }\n    #[functional(cook, score = 50)]\n    \
+                     fn cook(&mut self, sim: &mut Sim) {\n        temp[0] = 1 + sim.age;\n        \
+                     temp[1] = ignore(sim.age);\n    }",
+                ),
                 "Functional_Cook",
             );
-            assert!(!t.contains("temp[0] := 1;"), "{t}");
-            assert_eq!(t.matches("my.person[58]").count(), 2, "{t}");
+            assert_eq!(store(&t, (TEMP, 0), (LITERAL, 1)), None, "{t:?}");
+            let age = operand("my.person[58]");
+            let reads = t
+                .iter()
+                .filter_map(expr)
+                .map(|(l, _, r)| usize::from(l == age) + usize::from(r == age))
+                .sum::<usize>();
+            assert_eq!(reads, 2, "{t:?}");
         }
 
         /// A Sim tree's entry cursor is not proven live: an unused cursor argument is still
@@ -1515,8 +1591,12 @@ impl PrI4Inherit {{
                 "\n    n: i16,\n",
                 "    fn ignore(x: i16) -> i16 { 7 }\n    #[bhav] fn t(&mut self, sim: &mut Sim) { temp[1] = ignore(self.n); }",
             );
-            let t = tree(&expand("cursor_arg.antics", &src), "t").to_owned();
-            assert!(t.contains("= stack.attr[0];"), "{t}");
+            let t = nodes_of(&src, "t");
+            let n = operand("stack.attr[0]");
+            assert!(
+                t.iter().any(|i| expr(i).is_some_and(|(_, _, r)| r == n)),
+                "{t:?}"
+            );
         }
 
         /// A held place (a `&mut` argument, `inc_lt`'s place) does not use a temp-indexed scope,
@@ -1525,17 +1605,21 @@ impl PrI4Inherit {{
         #[test]
         fn held_places_do_not_use_temp_indexed_scopes() {
             let helper = "    fn overwrite(word: &mut i16) {\n        temp[0] = 1;\n        *word = 42;\n    }";
-            let t = air_of(
-                "borrow.antics",
-                &format!(
+            let t = nodes_of(
+                &object(&format!(
                     "{helper}\n    #[bhav] fn t(&mut self, sim: &mut Sim) {{ overwrite(&mut self.sprite_flags[temp[0]]); }}"
-                ),
+                )),
                 "t",
             );
-            let snap = t.find("= temp[0];").expect("index copied");
-            let rewrite = t.find("temp[0] := 1;").expect("helper body");
-            let store = t.find("scope(27, 0) := 42;").expect("store");
-            assert!(snap < rewrite && rewrite < store, "{t}");
+            let snap = t
+                .iter()
+                .position(|n| {
+                    expr(n).is_some_and(|(l, o, r)| l.0 == LOCAL && o == ASSIGN && r == (TEMP, 0))
+                })
+                .expect("index copied");
+            let rewrite = store(&t, (TEMP, 0), (LITERAL, 1)).expect("helper body");
+            let flag = store(&t, operand("scope(27, 0)"), (LITERAL, 42)).expect("store");
+            assert!(snap < rewrite && rewrite < flag, "{t:?}");
             for (name, members) in [
                 (
                     "borrow_person",

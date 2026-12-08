@@ -1,6 +1,7 @@
 //! `sims-antics check-corpus` against the four per-file commands it stands for: `check`,
 //! `fmt --check`, `lint` and `lint --fix --dry-run`, each run on each file alone.
 
+use crate::common::assert_contains_all;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -178,10 +179,7 @@ fn check_corpus_passes_a_clean_corpus_and_denies_warnings_on_request() {
     ]);
     let deny_out = String::from_utf8_lossy(&deny.stdout);
     assert_eq!(deny.status.code(), Some(1), "{deny_out}");
-    assert!(
-        deny_out.contains("; 1 file(s) failed (warnings denied)"),
-        "{deny_out}"
-    );
+    assert_contains_all(&deny_out, &["; 1 file(s) failed (warnings denied)"]);
     // Flag errors.
     let conflict = sims_antics(&[
         "check-corpus".as_ref(),

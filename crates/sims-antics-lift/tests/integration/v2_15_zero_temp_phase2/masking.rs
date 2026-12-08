@@ -1,6 +1,7 @@
 //! Dead live-out temp masking, fault exits, and whole-file liveness and entry points.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 // ============================================================================
 // 1. Dead live-out temp[N] masking & strict-mode / fault-exit invariants
@@ -75,10 +76,7 @@ fn fault_exit_never_masks_dead_temps() {
     let r = check_bhav_live_equivalent(&a, &ctx, &b, &ctx, &opts);
     match &r {
         EquivResult::Counterexample { divergence, .. } => {
-            assert!(
-                divergence.contains("temp[0]"),
-                "unexpected divergence: {divergence}"
-            );
+            assert_contains_all(divergence, &["temp[0]"]);
         }
         EquivResult::Inconclusive { reason } => {
             assert!(reason.contains("temp[0]"), "unexpected reason: {reason}");

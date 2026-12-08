@@ -3,20 +3,24 @@
 //! budget for `untyped_engine_field`. All sources and names are synthetic. See
 //! `docs/decisions/20261130-antics-soundness-and-cleanup.md`.
 
-use crate::v2_helpers::{air, compile_object, expect_err};
+use crate::v2_helpers::{compile_object, expect_err};
 use sims_antics_lint::lint_v2_source;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The `.air` body of tree `id` (its lines up to the closing brace).
-fn tree_air(src: &str, id: u16) -> String {
-    let all = air(src);
-    let start = all
-        .find(&format!("tree {id} "))
-        .unwrap_or_else(|| panic!("no tree {id} in\n{all}"));
-    let body = &all[start..];
-    body[..body.find("\n}").map_or(body.len(), |e| e + 2)].to_owned()
+/// Asserts that tree `id` of `object(sugar)` builds as that of `object(by_hand)`, the same
+/// tree with what the lowering adds written out.
+#[track_caller]
+fn same_tree(sugar: &str, by_hand: &str, id: u16) {
+    let tree = |items: &str| format!("{:?}", compile_object(&object(items)).behaviors[&id]);
+    assert_eq!(tree(sugar), tree(by_hand), "{sugar}\nvs\n{by_hand}");
 }
+
+/// Tree 4200 taking `other`.
+const T: &str = "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId)";
+
+/// A Sim tree 4200 taking `other`.
+const SIM: &str = "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId)";
 
 /// A synthetic object with `items` as members.
 fn object(items: &str) -> String {
@@ -64,28 +68,24 @@ mod stack_cell_borrows {
     /// the object the borrow named, not the one the cursor moved to.
     #[test]
     fn a_borrowed_stack_cell_keeps_its_object() {
-        let src = object(&format!(
-            "{SET_AFTER_MOVE}    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) {{ set(&mut stack_obj.person[3], other); }}"
-        ));
-        let t = tree_air(&src, 4200);
-        assert!(t.contains("let __ref_obj_p_0 = stack_obj;"), "{t}");
-        assert!(
-            t.contains("stack_obj := __ref_obj_p_0;\n    stack.person[3] := 99;"),
-            "{t}"
+        same_tree(
+            &format!("{SET_AFTER_MOVE}{T} {{ set(&mut stack_obj.person[3], other); }}"),
+            &format!(
+                "{T} {{ let r = stack_obj; stack_obj = other; let pre = stack_obj; stack_obj = r; stack_obj.person[3] = 99; stack_obj = pre; }}"
+            ),
+            4200,
         );
     }
 
     /// A Sim tree's `self.n` is a stack cell too.
     #[test]
     fn a_sim_trees_self_cell_keeps_its_object() {
-        let src = object(&format!(
-            "{SET_AFTER_MOVE}    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {{\n        set(&mut self.n, other);\n    }}"
-        ));
-        let t = tree_air(&src, 4200);
-        assert!(t.contains("let __ref_obj_p_0 = stack_obj;"), "{t}");
-        assert!(
-            t.contains("stack_obj := __ref_obj_p_0;\n    stack.attr[0] := 99;"),
-            "{t}"
+        same_tree(
+            &format!("{SET_AFTER_MOVE}{SIM} {{ set(&mut self.n, other); }}"),
+            &format!(
+                "{SIM} {{ let r = stack_obj; stack_obj = other; let pre = stack_obj; stack_obj = r; stack_obj.attr[0] = 99; stack_obj = pre; }}"
+            ),
+            4200,
         );
     }
 
@@ -93,30 +93,26 @@ mod stack_cell_borrows {
     /// before.
     #[test]
     fn a_later_argument_that_moves_the_cursor() {
-        let src = object(
-            "    fn change(other: ObjectId) -> i16 {\n        stack_obj = other;\n        return 99;\n    }\n\n    fn set(p: &mut i16, val: i16) {\n        *p = val;\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        set(&mut stack_obj.person[3], change(other));\n    }",
-        );
-        let t = tree_air(&src, 4200);
-        let snap = t.find("let __ref_obj_p_0 = stack_obj;").expect(&t);
-        let moved = t.find("stack_obj := param[0];").expect(&t);
-        assert!(snap < moved, "{t}");
-        assert!(
-            t.contains("stack_obj := __ref_obj_p_0;\n    stack.person[3] := "),
-            "{t}"
+        same_tree(
+            &format!(
+                "    fn change(other: ObjectId) -> i16 {{ stack_obj = other; return 99; }}\n    fn set(p: &mut i16, val: i16) {{ *p = val; }}\n{SIM} {{ set(&mut stack_obj.person[3], change(other)); }}"
+            ),
+            &format!(
+                "{SIM} {{ let r = stack_obj; let mut a: i16; stack_obj = other; a = 99; let pre = stack_obj; stack_obj = r; stack_obj.person[3] = a; stack_obj = pre; }}"
+            ),
+            4200,
         );
     }
 
     /// A helper that cannot move the cursor writes the cell in place, as before.
     #[test]
     fn no_move_no_snapshot() {
-        let src = object(
-            "    fn set(p: &mut i16) { *p = 99; }\n    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj = other; set(&mut stack_obj.person[3]); }",
-        );
-        let t = tree_air(&src, 4200);
-        assert!(!t.contains("__ref_obj"), "{t}");
-        assert!(
-            t.contains("stack_obj := param[0];\n    stack.person[3] := 99;"),
-            "{t}"
+        same_tree(
+            &format!(
+                "    fn set(p: &mut i16) {{ *p = 99; }}\n{T} {{ stack_obj = other; set(&mut stack_obj.person[3]); }}"
+            ),
+            &format!("{T} {{ stack_obj = other; stack_obj.person[3] = 99; }}"),
+            4200,
         );
     }
 
@@ -124,16 +120,14 @@ mod stack_cell_borrows {
     /// writes the borrowed cell, moves the cursor through `*q = ..`: still snapshot.
     #[test]
     fn a_cursor_alias_passed_on_is_a_move() {
-        let src = object(
-            "    fn inner(p: &mut i16, q: &mut ObjectId, other: ObjectId) { *q = other; *p = 99; }\n    fn outer(q: &mut ObjectId, other: ObjectId) { inner(&mut stack_obj.person[3], q, other); }\n    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { outer(&mut stack_obj, other); }",
-        );
-        let t = tree_air(&src, 4200);
-        let snap = t.find("let __ref_obj_p_1 = stack_obj;").expect(&t);
-        let moved = t.find("stack_obj := __arg_other_0;").expect(&t);
-        assert!(snap < moved, "{t}");
-        assert!(
-            t.contains("stack_obj := __ref_obj_p_1;\n    stack.person[3] := 99;"),
-            "{t}"
+        same_tree(
+            &format!(
+                "    fn inner(p: &mut i16, q: &mut ObjectId, other: ObjectId) {{ *q = other; *p = 99; }}\n    fn outer(q: &mut ObjectId, other: ObjectId) {{ inner(&mut stack_obj.person[3], q, other); }}\n{T} {{ outer(&mut stack_obj, other); }}"
+            ),
+            &format!(
+                "{T} {{ let mut o = other; let r = stack_obj; stack_obj = o; o = stack_obj; stack_obj = r; stack_obj.person[3] = 99; stack_obj = o; }}"
+            ),
+            4200,
         );
     }
 
@@ -141,41 +135,50 @@ mod stack_cell_borrows {
     /// still seen.
     #[test]
     fn a_default_or_a_foreign_read_is_a_move() {
-        for src in [
-            object(
-                "    fn change() -> ObjectId { stack_obj = 0; return 1; }\n    fn set(p: &mut i16, o: ObjectId = change()) { *p = 99; }\n    #[bhav(id = 4200)] fn t(&mut self) { set(&mut stack_obj.person[3]); }",
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self)";
+        same_tree(
+            &format!(
+                "    fn change() -> ObjectId {{ stack_obj = 0; return 1; }}\n    fn set(p: &mut i16, o: ObjectId = change()) {{ *p = 99; }}\n{tree} {{ set(&mut stack_obj.person[3]); }}"
             ),
-            object(
-                "    fn add(p: &mut i16, o: ObjectId) {\n        *p += o.attr[1];\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        add(&mut self.n, other);\n    }",
+            &format!(
+                "{tree} {{ let r = stack_obj; let mut c: ObjectId; stack_obj = 0; c = stack_obj; stack_obj = r; stack_obj.person[3] = 99; stack_obj = c; }}"
             ),
-        ] {
-            let t = tree_air(&src, 4200);
-            assert!(t.contains("let __ref_obj_p_"), "{t}");
-        }
+            4200,
+        );
+        same_tree(
+            &format!(
+                "    fn add(p: &mut i16, o: ObjectId) {{ *p += o.attr[1]; }}\n{SIM} {{ add(&mut self.n, other); }}"
+            ),
+            &format!(
+                "{SIM} {{ let r = stack_obj; stack_obj = other; let f = stack_obj.attr[1]; stack_obj = r; stack_obj.attr[0] += f; }}"
+            ),
+            4200,
+        );
     }
 
     /// The snapshot does not change hazard-free calls: a Sim tree's own Sim words in an
     /// argument, and the default of a parameter the call supplies, move nothing.
     #[test]
     fn hazard_free_calls_keep_their_bytes() {
-        for (src, want) in [
-            (
-                object(
-                    "    fn set(p: &mut i16, v: i16) {\n        while *p < v {\n            *p += 1;\n        }\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim) {\n        set(&mut self.n, actor.attr[1]);\n    }",
-                ),
-                "while stack.attr[0] < __arg_v_0 {\n        stack.attr[0] += 1;",
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim)";
+        same_tree(
+            &format!(
+                "    fn set(p: &mut i16, v: i16) {{ while *p < v {{ *p += 1; }} }}\n{tree} {{ set(&mut self.n, actor.attr[1]); }}"
             ),
-            (
-                object(
-                    "    fn change() -> ObjectId { stack_obj = 0; return 1; }\n    fn set(p: &mut i16, o: ObjectId = change()) { while *p < o { *p += 1; } }\n    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { set(&mut stack_obj.person[3], other); }",
-                ),
-                "while stack.person[3] < __arg_o_0 {\n        stack.person[3] += 1;",
+            &format!(
+                "{tree} {{ let v = actor.attr[1]; while stack_obj.attr[0] < v {{ stack_obj.attr[0] += 1; }} }}"
             ),
-        ] {
-            let t = tree_air(&src, 4200);
-            assert!(!t.contains("__ref_obj"), "{t}");
-            assert!(t.contains(want), "{t}");
-        }
+            4200,
+        );
+        same_tree(
+            &format!(
+                "    fn change() -> ObjectId {{ stack_obj = 0; return 1; }}\n    fn set(p: &mut i16, o: ObjectId = change()) {{ while *p < o {{ *p += 1; }} }}\n{T} {{ set(&mut stack_obj.person[3], other); }}"
+            ),
+            &format!(
+                "{T} {{ let o = other; while stack_obj.person[3] < o {{ stack_obj.person[3] += 1; }} }}"
+            ),
+            4200,
+        );
     }
 
     /// A snapshot borrow of a locked stack cell is still that cell: locking it again in the
@@ -248,11 +251,16 @@ expect = { attrs = { n = 99 } }
             ),
             "inc_lt(&mut x, n): 'n' may move 'stack_obj'",
         );
-        let src = object(
-            "    fn peek(other: ObjectId) -> i16 { let h = other; return h.attr[1]; }\n    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { if inc_lt(&mut stack_obj.attr[0], peek(other)) { self.n = 1; } }",
+        // A bound that only reads another object is put back before the step.
+        same_tree(
+            &format!(
+                "    fn peek(other: ObjectId) -> i16 {{ let h = other; return h.attr[1]; }}\n{T} {{ if inc_lt(&mut stack_obj.attr[0], peek(other)) {{ self.n = 1; }} }}"
+            ),
+            &format!(
+                "{T} {{ let saved = stack_obj; let mut a: i16; stack_obj = other; let f = stack_obj.attr[1]; stack_obj = saved; a = f; if inc_lt(&mut stack_obj.attr[0], a) {{ self.n = 1; }} }}"
+            ),
+            4200,
         );
-        let t = tree_air(&src, 4200);
-        assert!(t.contains("if stack.attr[0] inc_lt "), "{t}");
     }
 }
 
@@ -266,28 +274,34 @@ mod bcon_named_handles {
     /// table, reads the handle's object: the scan saves and restores the cursor around it.
     #[test]
     fn a_handle_named_like_a_table_is_a_cursor_move() {
-        let src = object(&format!(
-            "{TABLE}    #[bhav(id = 4200)] fn by_param(&mut self, actor: &mut Sim, tuning: ObjectId) {{\n        self.n = tuning.person[3];\n        self.n = 2;\n    }}\n\n    #[bhav(id = 4201)] fn by_let(&mut self, actor: &mut Sim, other: ObjectId) {{\n        let tuning = other;\n        self.n = tuning.person[3];\n        self.n = 2;\n    }}\n\n    #[bhav(id = 4202)] fn type_attr(&mut self, actor: &mut Sim, tuning: ObjectId) {{\n        self.n = tuning.type_attr[0];\n        self.n = 2;\n    }}"
-        ));
+        let sugar = format!(
+            "{TABLE}    #[bhav(id = 4200)] fn by_param(&mut self, actor: &mut Sim, tuning: ObjectId) {{ self.n = tuning.person[3]; self.n = 2; }}\n    #[bhav(id = 4201)] fn by_let(&mut self, actor: &mut Sim, other: ObjectId) {{ let tuning = other; self.n = tuning.person[3]; self.n = 2; }}\n    #[bhav(id = 4202)] fn type_attr(&mut self, actor: &mut Sim, tuning: ObjectId) {{ self.n = tuning.type_attr[0]; self.n = 2; }}"
+        );
+        let read = |cell: &str| {
+            format!(
+                "{{ let s = stack_obj; stack_obj = o; let f = stack_obj.{cell}; stack_obj = s; stack_obj.attr[0] = f; stack_obj.attr[0] = 2; }}"
+            )
+        };
+        let by_hand = format!(
+            "{TABLE}    #[bhav(id = 4200)] fn by_param(&mut self, actor: &mut Sim, o: ObjectId) {}\n    #[bhav(id = 4201)] fn by_let(&mut self, actor: &mut Sim, o: ObjectId) {}\n    #[bhav(id = 4202)] fn type_attr(&mut self, actor: &mut Sim, o: ObjectId) {}",
+            read("person[3]"),
+            read("person[3]"),
+            read("type_attr[0]"),
+        );
         for id in [4200, 4201, 4202] {
-            let t = tree_air(&src, id);
-            assert!(t.contains("let __self_obj = stack_obj;"), "{t}");
-            assert!(
-                t.contains("stack_obj := __self_obj;\n    stack.attr[0] := __f"),
-                "{t}"
-            );
+            same_tree(&sugar, &by_hand, id);
         }
     }
 
     /// A whole `table.entry` is still the BCON constant, with no cursor save.
     #[test]
     fn a_table_entry_is_still_a_constant() {
-        let src = object(&format!(
-            "{TABLE}    #[bhav(id = 4200)] fn plain(&mut self, actor: &mut Sim) {{\n        self.n = tuning.x;\n        self.n = 2;\n    }}"
-        ));
-        let t = tree_air(&src, 4200);
-        assert!(!t.contains("__self_obj"), "{t}");
-        assert!(t.contains("stack.attr[0] := bcon[128];"), "{t}");
+        let tree = "    #[bhav(id = 4200)] fn plain(&mut self, actor: &mut Sim)";
+        same_tree(
+            &format!("{TABLE}{tree} {{ self.n = tuning.x; self.n = 2; }}"),
+            &format!("{TABLE}{tree} {{ self.n = Tuning::x; self.n = 2; }}"),
+            4200,
+        );
     }
 }
 

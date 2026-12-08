@@ -5,6 +5,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E34_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_bytes;
 use sims_antics_lift::{
     DecompileV2Options, DecompileV2Report, TreeCheck, decompile_iff_to_v2_report,
@@ -187,8 +188,7 @@ fn strict_lift_keeps_its_headers() {
         "{:?}\n{lifted}",
         report.trees
     );
-    assert!(lifted.contains("locals = 1"), "{lifted}");
-    assert!(lifted.contains("#[slot(0)] let"), "{lifted}");
+    assert_contains_all(lifted, &["locals = 1", "#[slot(0)] let"]);
     assert_eq!(compile_bytes(lifted), compile_bytes(&src));
 }
 

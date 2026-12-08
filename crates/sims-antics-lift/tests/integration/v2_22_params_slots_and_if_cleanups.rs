@@ -5,6 +5,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E21_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, lint, of_rule};
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics::v2::{PackResolverConfig, compile_v2_source};
@@ -280,11 +281,8 @@ fn the_behavioral_lift_demotes_a_scratch_argument_word() {
     assert!(!tree(&strict, 4300).contains("scratch_"), "{strict}");
     let behavioral = lift(&src, true);
     let helper = tree(&behavioral, 4300);
-    assert!(helper.contains("scratch_1"), "{behavioral}");
-    assert!(
-        helper.contains("args = 2"),
-        "the frame keeps its shape:\n{behavioral}"
-    );
+    // the frame keeps its shape
+    assert_contains_all(helper, &["scratch_1", "args = 2"]);
 }
 
 /// A pure test both of whose exits reach the same node, after a node nothing reaches (which

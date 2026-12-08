@@ -5,6 +5,8 @@
 //! (`f(temps)`). Each is lifted in strict and in behavioral mode. Every object is synthetic
 //! (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object, wrap_tree};
 use crate::v2_helpers::lift_source;
 use crate::v2_helpers::{has, lacks};
 
@@ -20,15 +22,8 @@ fn tree(lifted: &str, id: u16) -> &str {
 
 #[test]
 fn failed_calls_returning_error_lift_as_try() {
-    let source = r#"#[derive(Default)]
-struct FableQuill {}
-
-impl Object for FableQuill {
-    const NAME: &str = "Fable Quill";
-    const GUID: u32 = 0x7E00_0150;
-}
-
-impl FableQuill {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300, locals = 0)]
     fn ready(&mut self) -> bool {
         if temp[0] > 3 {
@@ -58,8 +53,8 @@ impl FableQuill {
             panic!();
         }
     }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         let work = tree(&lifted, 4301);
@@ -75,17 +70,9 @@ impl FableQuill {
 
 #[test]
 fn same_arms_join_with_or_and_shared_tails_move_after_the_chain() {
-    let source = r#"#[derive(Default)]
-struct FableLoom {}
-
-impl Object for FableLoom {
-    const NAME: &str = "Fable Loom";
-    const GUID: u32 = 0x7E00_0151;
-}
-
-impl FableLoom {
-    #[bhav(id = 4300, locals = 0)]
-    fn weave(&mut self) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 0)] fn weave(&mut self)",
+        r#"
         if temp[0] == 1 {
             temp[1] = 5;
             temp[2] = 6;
@@ -101,9 +88,8 @@ impl FableLoom {
             temp[4] = 8;
             temp[5] = 9;
         }
-    }
-}
-"#;
+"#,
+    );
     // Behavioral mode does not compare node numbers, so one copy of each joined body is
     // proven the same as the original's two.
     let lifted = lift_source(source, true);
@@ -117,17 +103,9 @@ impl FableLoom {
 
 #[test]
 fn remove_object_lifts_as_remove() {
-    let source = r#"#[derive(Default)]
-struct FableBroom {}
-
-impl Object for FableBroom {
-    const NAME: &str = "Fable Broom";
-    const GUID: u32 = 0x7E00_0152;
-}
-
-impl FableBroom {
-    #[bhav(id = 4300, locals = 0)]
-    fn sweep(&mut self, lot: &mut Lot) -> bool {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 0)] fn sweep(&mut self, lot: &mut Lot) -> bool",
+        r#"
         stack_obj = temp[0];
         stack_obj.remove(2);
         stack_obj = temp[1];
@@ -136,9 +114,8 @@ impl FableBroom {
         }
         temp[2] = 1;
         return true;
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         has(
@@ -151,26 +128,17 @@ impl FableBroom {
 
 #[test]
 fn set_to_next_writes_locals_params_and_temps() {
-    let source = r#"#[derive(Default)]
-struct FableAbacus {}
-
-impl Object for FableAbacus {
-    const NAME: &str = "Fable Abacus";
-    const GUID: u32 = 0x7E00_0153;
-}
-
-impl FableAbacus {
-    #[bhav(id = 4300, args = 4, locals = 1)]
-    fn count(&mut self, lot: &Lot, _: i16, mut p1: i16) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, args = 4, locals = 1)] fn count(&mut self, lot: &Lot, _: i16, mut p1: i16)",
+        r#"
         while SetToNext::person().step(&mut temp[2]) {
             temp[3] += 1;
         }
         if SetToNext::non_person().step(&mut p1) {
             temp[4] = 1;
         }
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         has(
@@ -186,24 +154,15 @@ impl FableAbacus {
 
 #[test]
 fn find_best_object_lifts_as_a_condition() {
-    let source = r#"#[derive(Default)]
-struct FableLadle {}
-
-impl Object for FableLadle {
-    const NAME: &str = "Fable Ladle";
-    const GUID: u32 = 0x7E00_0154;
-}
-
-impl FableLadle {
-    #[bhav(id = 4300, locals = 0)]
-    fn seek(&mut self, lot: &Lot) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 0)] fn seek(&mut self, lot: &Lot)",
+        r#"
         if find_best_object(cook) {
             temp[1] = 1;
         }
         temp[2] = 2;
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         has(&lifted, &["if find_best_object(cook) {"]);
@@ -213,17 +172,9 @@ impl FableLadle {
 
 #[test]
 fn definition_and_job_cells_lift_by_name() {
-    let source = r#"#[derive(Default)]
-struct FableLedger {}
-
-impl Object for FableLedger {
-    const NAME: &str = "Fable Ledger";
-    const GUID: u32 = 0x7E00_0155;
-}
-
-impl FableLedger {
-    #[bhav(id = 4300, locals = 0)]
-    fn audit(&mut self) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 0)] fn audit(&mut self)",
+        r#"
         stack_obj = temp[0];
         if stack_obj.object_type == 2 {
             temp[1] = 1;
@@ -235,9 +186,8 @@ impl FableLedger {
         if job_field(5) > 2 {
             temp[4] = 1;
         }
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         has(
@@ -256,15 +206,8 @@ impl FableLedger {
 
 #[test]
 fn temps_calls_to_trees_with_arguments_pass_the_temps() {
-    let source = r#"#[derive(Default)]
-struct FableKettle {}
-
-impl Object for FableKettle {
-    const NAME: &str = "Fable Kettle";
-    const GUID: u32 = 0x7E00_0156;
-}
-
-impl FableKettle {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300, locals = 0)]
     fn boil(&mut self, level: i16, heat: i16) -> bool {
         if level > heat {
@@ -286,8 +229,8 @@ impl FableKettle {
         }
         return true;
     }
-}
-"#;
+"#,
+    );
     // Both modes pass the temps through (`f(temps)`, v2.8): the native call, which stages
     // nothing and gives the frame no local.
     for behavioral in [false, true] {
@@ -309,24 +252,15 @@ impl FableKettle {
 #[test]
 fn set_to_next_into_a_local_declares_the_local() {
     // The destination is the only reference to the local.
-    let source = r#"#[derive(Default)]
-struct FableCompass {}
-
-impl Object for FableCompass {
-    const NAME: &str = "Fable Compass";
-    const GUID: u32 = 0x7E00_0157;
-}
-
-impl FableCompass {
-    #[bhav(id = 4300, locals = 1)]
-    fn scan(&mut self, lot: &Lot) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 1)] fn scan(&mut self, lot: &Lot)",
+        r#"
         #[slot(0)] let cursor: i16;
         if SetToNext::person().step(&mut cursor) {
             temp[0] = 1;
         }
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         has(
@@ -343,17 +277,9 @@ impl FableCompass {
 #[test]
 fn function_cells_v2_cannot_name_stay_scoped() {
     // v2 names functions 0..=255; cell 256 keeps its scope spelling.
-    let source = r#"#[derive(Default)]
-struct FableSextant {}
-
-impl Object for FableSextant {
-    const NAME: &str = "Fable Sextant";
-    const GUID: u32 = 0x7E00_0158;
-}
-
-impl FableSextant {
-    #[bhav(id = 4300, locals = 0)]
-    fn probe(&mut self) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 0)] fn probe(&mut self)",
+        r#"
         stack_obj = temp[0];
         if stack_obj.has_function[255] {
             temp[2] = 1;
@@ -362,9 +288,8 @@ impl FableSextant {
             if scope(35, 256) != 0 { temp[1] := 1; }
         }
         temp[3] = 1;
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         has(&lifted, &["stack_obj.has_function[255]"]);
@@ -374,15 +299,8 @@ impl FableSextant {
 
 #[test]
 fn shared_tails_keep_the_comments_before_them() {
-    let source = r#"#[derive(Default)]
-struct FableLantern {}
-
-impl Object for FableLantern {
-    const NAME: &str = "Fable Lantern";
-    const GUID: u32 = 0x7E00_0159;
-}
-
-impl FableLantern {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300, locals = 0)]
     fn trap(&mut self) {
         if temp[0] == 1 {
@@ -410,8 +328,8 @@ impl FableLantern {
             }
         }
     }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         // `lift` checks the text lints clean: each loop keeps its `allow`.
         let lifted = lift_source(source, behavioral);
@@ -427,17 +345,9 @@ impl FableLantern {
 fn function_cells_tested_above_zero_stay_scoped_and_cost_nothing_else() {
     // `x.has_function[N]` is the test `!= 0`; `> 0` differs for a negative cell, so it
     // keeps its scope spelling, and the rest of the tree lifts as before.
-    let source = r#"#[derive(Default)]
-struct FableHearth {}
-
-impl Object for FableHearth {
-    const NAME: &str = "Fable Hearth";
-    const GUID: u32 = 0x7E00_015A;
-}
-
-impl FableHearth {
-    #[bhav(id = 4300, args = 1, locals = 3)]
-    fn go(&mut self, lot: &Lot) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, args = 1, locals = 3)] fn go(&mut self, lot: &Lot)",
+        r#"
         raw {
             local[0] := 0;
             local[1] := 1000;
@@ -459,9 +369,8 @@ impl FableHearth {
             temp[3] := 1;
             return true;
         }
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         let go = tree(&lifted, 4300);
@@ -472,17 +381,9 @@ impl FableHearth {
 
 #[test]
 fn for_loop_cursors_are_not_builtin_locals() {
-    let source = r#"#[derive(Default)]
-struct FableSieve {}
-
-impl Object for FableSieve {
-    const NAME: &str = "Fable Sieve";
-    const GUID: u32 = 0x7E00_015B;
-}
-
-impl FableSieve {
-    #[bhav(id = 4300, locals = 2)]
-    fn scan(&mut self, lot: &Lot) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 2)] fn scan(&mut self, lot: &Lot)",
+        r#"
         for p in lot.objects() {
             raw {
                 temp[2] := scope(21, 30);
@@ -490,9 +391,8 @@ impl FableSieve {
             temp[3] = 7;
         }
         temp[1] = self.slot[3];
-    }
-}
-"#;
+"#,
+    );
     // Strict mode keeps the header; behavioral mode may give the cursor its own words
     // instead of dropping the pins on the saved object's.
     let strict = lift_source(source, false);
@@ -508,17 +408,9 @@ impl FableSieve {
 fn a_raw_self_loop_keeps_its_comment_without_an_allow() {
     // Lint does not look inside a raw body, so an allow over one would be stale. (A
     // primitive the lift keeps raw: a breakpoint is written natively since v2.7 Step 3.)
-    let source = r#"#[derive(Default)]
-struct FableKiln {}
-
-impl Object for FableKiln {
-    const NAME: &str = "Fable Kiln";
-    const GUID: u32 = 0x7E00_015C;
-}
-
-impl FableKiln {
-    #[bhav(id = 4300, locals = 0)]
-    fn trap(&mut self) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300, locals = 0)] fn trap(&mut self)",
+        r#"
         if temp[0] == 1 {
             temp[1] = 1;
             return;
@@ -528,13 +420,11 @@ impl FableKiln {
                 notify_idle() pad 0x01;
             }
         }
-    }
-}
-"#;
+"#,
+    );
     // `lift` checks the text lints clean. Strict mode keeps the whole tree raw.
     let lifted = lift_source(source, true);
     let trap = tree(&lifted, 4300);
-    assert!(trap.contains("loops on itself\n"), "{trap}");
-    assert!(trap.contains("loop {\n"), "{trap}");
+    assert_contains_all(trap, &["loops on itself\n", "loop {\n"]);
     lacks(trap, &["allow(unbounded_loop_without_yield)"]);
 }

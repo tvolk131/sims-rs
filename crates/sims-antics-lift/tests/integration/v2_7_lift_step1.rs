@@ -3,6 +3,7 @@
 //! `for` loop is not written when its body names the cursor local through a primitive's
 //! `local:` field. Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_iff;
 use sims_antics::encode::encode_string_table;
 use sims_antics::ir::{StringEntry, StringFormat, StringTableChunk};
@@ -89,11 +90,7 @@ fn a_tree_showing_a_string_v2_cannot_write_keeps_its_idioms() {
         matches!(check, TreeCheck::Inconclusive(why) if why.contains("STR# 300")),
         "{check:?}"
     );
-    assert!(
-        report.source.contains("show_string(300, 1);"),
-        "{}",
-        report.source
-    );
+    assert_contains_all(&report.source, &["show_string(300, 1);"]);
 }
 
 #[test]

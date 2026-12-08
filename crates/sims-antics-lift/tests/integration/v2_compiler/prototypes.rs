@@ -1,6 +1,7 @@
 //! End-to-end prototypes (Camp Cot, Retro TV, Floor Lamp, Frost Fridge) and multi-tile objects.
 
 use super::*;
+use crate::common::wrap_probe;
 
 // ===========================================================================
 // 3. End-to-End Prototypes: Camp Cot, Retro TV, Floor Lamp, Frost Fridge Chain
@@ -831,22 +832,9 @@ fn prototypes_camp_cot_retro_tv_floor_lamp_and_frost_fridge_verify_and_run_in_vm
 
 #[test]
 fn multi_tile_v2_object_emits_master_and_tile_objds() {
-    let src = r#"struct OpenDoubleBedV2 {
-    occupancy_mask: i16,
-}
-
-impl Default for OpenDoubleBedV2 {
-    fn default() -> Self {
-        Self {
-            occupancy_mask: 0,
-        }
-    }
-}
-
-impl Object for OpenDoubleBedV2 {
-    const NAME: &str = "Open Double Bed V2";
-    const GUID: u32 = 0x7F20_0012;
-    const PRICE: u16 = 680;
+    let src = wrap_probe(
+        &["occupancy_mask: i16 = 0"],
+        r#"    const PRICE: u16 = 680;
     const DESCRIPTION: &str = "A v2 two-tile double bed.";
     const SPRITE: Sprite = Sprite::procedural("double_bed", #4C6C92, #ECE8DC, #5E3E2A);
     const MASTER_ID: u16 = 1;
@@ -872,9 +860,8 @@ impl Object for OpenDoubleBedV2 {
             shape: "double_bed_right",
         },
     ];
-}
-
-impl OpenDoubleBedV2 {
+"#,
+        r#"
     #[interaction("Sleep Left", guard = Self::can_sleep_left)]
     fn sleep_left(&mut self, sim: &mut Sim) {
         self.occupancy_mask.set_bit(1);
@@ -892,8 +879,8 @@ impl OpenDoubleBedV2 {
     fn can_sleep_left(&self, sim: &Sim) -> bool {
         !self.occupancy_mask.has_bit(1)
     }
-}
-"#;
+"#,
+    );
     let obj = compile_v2_source("double-bed.antics", src, &PackResolverConfig::default())
         .expect("compile multi-tile v2");
     assert_eq!(obj.tile_guids, vec![0x7F20_0010, 0x7F20_0011]);

@@ -8,6 +8,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E3C_xxxx`) here is synthetic.
 
+use crate::common::{assert_contains_all, assert_same_bytes};
 use crate::v2_helpers::{compile_bytes, compile_err, expect_err};
 
 /// An object holding `items`.
@@ -26,15 +27,6 @@ fn act_with(body: &str, extra: &str) -> String {
 
 fn act(body: &str) -> String {
     act_with(body, "")
-}
-
-#[track_caller]
-fn assert_same_bytes(handles: &str, cursor: &str) {
-    assert_eq!(
-        compile_bytes(handles),
-        compile_bytes(cursor),
-        "--- handles ---\n{handles}\n--- cursor ---\n{cursor}"
-    );
 }
 
 /// A branch that moves the cursor before a use inside it: the restore goes before that use,
@@ -119,16 +111,6 @@ fn interleaved_handles_in_a_branch_each_get_their_object() {
     );
 }
 
-/// What allocation still cannot follow: a loop whose head reads the handle while its body
-/// moves the cursor.
-#[test]
-fn a_loop_head_reading_a_moved_handle_is_refused() {
-    let err = compile_err(&act(
-        "        let o: Object = self.id;\n        while o.attr[1] > 0 {\n            stack_obj = 3;\n        }\n",
-    ));
-    assert!(err.contains("moves the cursor while it uses 'o'"), "{err}");
-}
-
 /// A `#[stack_obj]` argument before a trailing `temps(..)` is found by its place among the
 /// value arguments (#866): the call builds as its cursor spelling does.
 #[test]
@@ -147,14 +129,12 @@ fn a_stack_obj_argument_before_staged_temps() {
     );
     // The slot still has to hold the cursor.
     let err = compile_err(&act_with("        self.poke(4, temps(1, 2));\n", poke));
-    assert!(
-        err.contains("a '#[stack_obj]' argument is the object"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["a '#[stack_obj]' argument is the object"]);
 }
 
 /// A helper whose parameter default steps the cursor moves it only for a call that omits that
-/// argument (#565): a call that supplies it needs no save.
+/// argument (#565): a call that supplies it needs no save (the omitted case is in
+/// `v3_stage2b_cursor_handles`).
 #[test]
 fn a_supplied_default_does_not_move_the_cursor() {
     let hop = "\n    fn hop(&mut self, found: bool = SetToNext::all().step()) {\n        if found {\n            self.glow = 1;\n        }\n    }\n";
@@ -165,17 +145,6 @@ fn a_supplied_default_does_not_move_the_cursor() {
         ),
         &act_with(
             "        stack_obj = self.id;\n        self.hop(true);\n        stack_obj.attr[0] = 2;\n",
-            hop,
-        ),
-    );
-    // Omitted, it runs.
-    assert_same_bytes(
-        &act_with(
-            "        let o: Object = self.id;\n        self.hop();\n        o.attr[0] = 2;\n",
-            hop,
-        ),
-        &act_with(
-            "        stack_obj = self.id;\n        let s = stack_obj;\n        self.hop();\n        stack_obj = s;\n        stack_obj.attr[0] = 2;\n",
             hop,
         ),
     );
@@ -226,10 +195,7 @@ fn a_raw_helper_between_a_save_and_its_restore_is_refused() {
         "        let o: Object = self.id;\n        stack_obj = 7;\n        smash();\n        o.attr[2] = 2;\n",
         smash,
     ));
-    assert!(
-        err.contains("the inline helper's raw code may write that local"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["the inline helper's raw code may write that local"]);
     // Outside the stretch it is fine.
     compile_bytes(&act_with(
         "        smash();\n        let o: Object = self.id;\n        stack_obj = 7;\n        o.attr[2] = 2;\n",

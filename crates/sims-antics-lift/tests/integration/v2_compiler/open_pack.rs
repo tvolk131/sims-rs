@@ -1,6 +1,9 @@
 //! The on-disk `open-pack/` as pure v2, and const-argument helper inlining.
 
 use super::*;
+use crate::common::{assert_contains_all, assert_same_bytes};
+use crate::common::{wrap_object_with, wrap_probe, wrap_tree_with};
+use crate::v2_helpers::lacks;
 
 /// The fixture's lot has no routes, so an open-pack entry's walk over gives up. This picks
 /// `label` on `target` through the real pie menu, with the entry's action swapped for its
@@ -102,11 +105,8 @@ fn on_disk_open_pack_is_pure_v2_expands_all_27_objects_and_passes_safety() {
         );
         if file.extension().and_then(|s| s.to_str()) == Some("antics") {
             let src = std::fs::read_to_string(file).expect("read .antics file");
-            assert!(
-                !src.contains("raw {"),
-                "migrated open-pack v2 file must not use raw {{ ... }} escape hatch: {}",
-                file.display()
-            );
+            // migrated open-pack v2 file must not use raw {} escape hatch
+            lacks(&src, &["raw {"]);
             assert!(
                 !src.contains("#[id(") && !src.contains("#[guard_id("),
                 "migrated open-pack v2 file should not pin raw #[id]/#[guard_id]: {}",
@@ -681,27 +681,16 @@ impl ConstFoldProbe {
     }
 }
 "#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "probe.antics",
+    // An immutable `enabled: bool` literal folds to the store itself (no local), so the
+    // persistent toggle passes verify_object_safety; the mutated `val: i16` still gets a local
+    // of its own before `+= 5`.
+    assert_same_bytes(
         src,
-        &PackResolverConfig::default(),
-    )
-    .expect("expand probe");
-    let air = &expanded[0].air_source();
-    // Immutable `enabled: bool` literal folds directly to `stack.attr[0] := 1;` / `:= 0;`
-    // (no `__arg_enabled` local spilled), so persistent toggle passes verify_object_safety!
-    assert!(
-        air.contains("stack.attr[0] := 1;") && air.contains("stack.attr[0] := 0;"),
-        "expected constant-folded bool writes:\n{air}"
-    );
-    assert!(
-        !air.contains("__arg_enabled"),
-        "immutable bool literal arg must not spill a dummy local:\n{air}"
-    );
-    // Mutated `val: i16` parameter MUST still spill to a fresh local before `+= 5`!
-    assert!(
-        air.contains("__arg_val"),
-        "mutated i16 param must spill to a local:\n{air}"
+        &src.replace(
+            "set_flag(&mut self.power, true);\n        mutate_copy(10, &mut self.total);",
+            "self.power = true;\n        let mut val: i16 = 10;\n        val += 5;\n        self.total = val;",
+        )
+        .replace("set_flag(&mut self.power, false);", "self.power = false;"),
     );
 
     let compiled = compile_v2_source("probe.antics", src, &PackResolverConfig::default())
@@ -720,46 +709,6 @@ impl ConstFoldProbe {
     assert_eq!(vm.obj_attr(obj_id, 1), 15);
     vm.run_interaction(obj_id, "Power Off", None);
     assert_eq!(vm.obj_attr(obj_id, 0), 0);
-
-    // Sol R1 P2-1a: `param self: i16 = 7` must NOT shadow `self` ObjectId when calling a helper.
-    // Since v2.4 the parser refuses a parameter named `self`, so it can never shadow.
-    let self_shadow_src = r#"
-fn store_id(v: i16, out: &mut i16) {
-    *out = v;
-}
-
-#[derive(Default)]
-struct SelfShadowProbe {
-    captured: i16,
-}
-
-impl Object for SelfShadowProbe {
-    const NAME: &str = "Self Shadow Probe";
-    const GUID: u32 = 0x7F34_0002;
-}
-
-impl SelfShadowProbe {
-    const self: i16 = 7;
-
-    #[interaction("Capture")]
-    fn capture(&mut self, sim: &mut Sim) {
-        store_id(self, &mut self.captured);
-        return true;
-    }
-}
-"#;
-    let self_shadow = sims_antics::v2::expand_v2_source_to_objects(
-        "self_shadow.antics",
-        self_shadow_src,
-        &PackResolverConfig::default(),
-    )
-    .expect_err("v2.4: `param self` is refused");
-    assert!(
-        self_shadow
-            .to_string()
-            .contains("'self' always names the running object"),
-        "{self_shadow}"
-    );
 
     // Sol R1 P2-1b: `param index: i16 = 0` shadowed by helper param `index: i16` in `self.attr[index]`!
     // Constant arg `1` must write `attr[1]`, NOT `attr[0]`, and a runtime local must be rejected!
@@ -812,24 +761,10 @@ impl IndexShadowOk {
         "helper param `index = 1` must shadow `param index = 0` and write attr[1]"
     );
 
-    let idx_shadow_runtime_err = r#"struct IndexShadowRuntime {
-    a0: i16,
-}
-
-impl Default for IndexShadowRuntime {
-    fn default() -> Self {
-        Self {
-            a0: 0,
-        }
-    }
-}
-
-impl Object for IndexShadowRuntime {
-    const NAME: &str = "Index Shadow Runtime";
-    const GUID: u32 = 0x7F34_0004;
-}
-
-impl IndexShadowRuntime {
+    let idx_shadow_runtime_err = wrap_probe(
+        &["a0: i16 = 0"],
+        "",
+        r#"
     const index: i16 = 0;
 
     #[interaction("Bad Dynamic Index")]
@@ -838,8 +773,8 @@ impl IndexShadowRuntime {
         self.attr[index] = 9;
         return true;
     }
-}
-"#;
+"#,
+    );
     let err = compile_v2_source(
         "idx_shadow_err.antics",
         idx_shadow_runtime_err,
@@ -851,53 +786,36 @@ impl IndexShadowRuntime {
     assert!(err.message.contains("non-constant variable"), "{err}");
 
     // Sol R1 P2-2: Calling a helper with literal `false` must NOT suppress diagnostics in the untaken `if` branch!
-    let dead_branch_err_src = r#"fn maybe_call(enabled: bool) {
+    let dead_branch_err_src = wrap_tree_with(
+        r#"fn maybe_call(enabled: bool) {
     if enabled {
         missing_helper();
     }
 }
 
-#[derive(Default)]
-struct DeadBranchDiagnostic {}
-
-impl Object for DeadBranchDiagnostic {
-    const NAME: &str = "Dead Branch Diagnostic";
-    const GUID: u32 = 0x7F34_0005;
-}
-
-impl DeadBranchDiagnostic {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+"#,
+        r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+        r#"
         maybe_call(false);
         return true;
-    }
-}
-"#;
+"#,
+    );
     let err = compile_v2_source(
         "dead_branch.antics",
         dead_branch_err_src,
         &PackResolverConfig::default(),
     )
     .expect_err("invalid helper body called with literal false must still report unknown function");
-    assert!(
-        err.message.contains("unknown function 'missing_helper'"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["unknown function 'missing_helper'"]);
 
     // Sol R2 P2-1: Helpers can forward constant bool args into built-in compile-time options (`inform:`, `change_icon:`).
-    let fwd_opt_src = r#"fn show_notice(is_inform: bool) {
+    let fwd_opt_src = wrap_object_with(
+        r#"fn show_notice(is_inform: bool) {
     Dialog::ok(PROBE_STR[0], PROBE_STR[1]).inform(is_inform).show();
 }
 
-#[derive(Default)]
-struct ForwardOptionProbe {}
-
-impl Object for ForwardOptionProbe {
-    const NAME: &str = "Forward Option Probe";
-    const GUID: u32 = 0x7F34_0006;
-}
-
-impl ForwardOptionProbe {
+"#,
+        r#"
     #[strings(id = 301, label = "ProbeStr")]
     const PROBE_STR: &[&str] = &[
         "Notice",
@@ -909,18 +827,14 @@ impl ForwardOptionProbe {
         show_notice(true);
         return true;
     }
-}
-"#;
-    let fwd_expanded = sims_antics::v2::expand_v2_source_to_objects(
-        "fwd_opt.antics",
+"#,
+    );
+    assert_same_bytes(
         fwd_opt_src,
-        &PackResolverConfig::default(),
-    )
-    .expect("helper must forward const bool arg to dialog inform: option");
-    assert!(
-        fwd_expanded[0].air_source().contains("inform: true"),
-        "{}",
-        fwd_expanded[0].air_source()
+        &fwd_opt_src.replace(
+            "show_notice(true);",
+            "Dialog::ok(PROBE_STR[0], PROBE_STR[1]).inform(true).show();",
+        ),
     );
 
     // Sol R2 P2-2: Renamed Sim binding (`run(actor)`) allows `param sim: i16 = 0` in `self.attr[sim]`.

@@ -11,6 +11,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E3B_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
 
 /// An object holding `items` (after the file's `head`).
@@ -145,10 +146,7 @@ fn the_lift_writes_temps_in_each_mode() {
     );
     for behavioral in [false, true] {
         let lifted = lift_source(&src, behavioral);
-        assert!(
-            lifted.contains("self.tick(temps(9));"),
-            "behavioral {behavioral}:\n{lifted}"
-        );
+        assert_contains_all(&lifted, &["self.tick(temps(9));"]);
         assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
     }
 }
@@ -312,10 +310,7 @@ fn a_later_value_calls_only_a_draw() {
         "        self.turn(temps(1, 2 + self.peek()));\n        true\n",
     ] {
         let err = compile_err(&act(body));
-        assert!(
-            err.contains("a call in a value after the first"),
-            "{body}: {err}"
-        );
+        assert_contains_all(&err, &["a call in a value after the first"]);
     }
 }
 

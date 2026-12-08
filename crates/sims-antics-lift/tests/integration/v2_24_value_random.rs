@@ -7,6 +7,8 @@
 //!
 //! Every object, identifier and GUID (`0x7E24_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
+use crate::v2_helpers::lacks;
 use crate::v2_helpers::{compile_bytes, fixed, lint, of, try_compile};
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
 use sims_antics_lift::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
@@ -276,9 +278,9 @@ fn a_declared_draw_folds_into_its_let() {
             "        {attr}let r: i16;\n        random(&mut r, 6);\n        self.m = r + self.n;"
         ));
         let after = fixed(&src);
-        assert!(
-            after.contains(&format!("        {attr}let r: i16 = random(6);\n")),
-            "{after}"
+        assert_contains_all(
+            &after,
+            &[&format!("        {attr}let r: i16 = random(6);\n")],
         );
         assert_eq!(compile_bytes(&src), compile_bytes(&after), "{attr}");
         let left: Vec<_> = lint(&after)
@@ -479,8 +481,7 @@ fn a_while_random_loop_lifts_as_a_loop_that_draws_first() {
         let lifted = lift(&src, behavioral);
         let start = lifted.find("#[bhav(id = 4300").expect("tree 4300");
         let work = &lifted[start..];
-        assert!(!work.contains("raw {"), "{lifted}");
-        assert!(!work.contains("while random"), "{lifted}");
+        lacks(work, &["raw {", "while random"]);
         assert!(work.contains("loop {"), "{lifted}");
         assert!(
             work.contains("random(3)") || work.contains("random(&mut "),
@@ -508,14 +509,9 @@ fn loop_draws_break_builds_the_while_loop_bytes() {
     let flagged = compile_bytes(&with_header(", loop_draws = break"));
     let plain = compile_bytes(&with_header(""));
     assert_ne!(flagged, plain);
-    // The raw `while` writes the same nodes (its fields differ only in the cell named).
-    let lifted = lift(&raw_while, false);
-    assert!(lifted.contains("loop_draws = break"), "{lifted}");
-    assert_eq!(
-        compile_bytes(&lifted),
-        compile_bytes(&raw_while),
-        "{lifted}"
-    );
+    // The raw `while` writes the same nodes (the lift back to the flag is
+    // `a_while_random_loop_lifts_as_a_loop_that_draws_first`).
+    assert_eq!(flagged, compile_bytes(&raw_while));
     let err = try_compile(&with_header(", loop_draws = next")).expect_err("only 'break'");
     assert!(err.contains("'loop_draws' takes 'break'"), "{err}");
 }
@@ -531,8 +527,7 @@ fn a_draw_with_a_dead_false_edge_lifts_without_a_try() {
         let lifted = lift(&src, behavioral);
         let start = lifted.find("#[bhav(id = 4300").expect("tree 4300");
         let work = &lifted[start..];
-        assert!(!work.contains("raw {"), "{lifted}");
-        assert!(!work.contains(")?"), "{lifted}");
+        lacks(work, &["raw {", ")?"]);
         assert!(work.contains("random(3)"), "{lifted}");
         if !behavioral {
             assert!(lifted.contains("dead_false"), "{lifted}");

@@ -1,6 +1,7 @@
 //! Unused and uninitialized locals, BCON entries, and string tokens that read locals.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 // --- unused_decl --------------------------------------------------------------------------
 
@@ -90,10 +91,7 @@ fn uninitialized_local_read_before_assignment_is_flagged() {
     );
     let d = one(&source, "uninitialized_local_read");
     assert_eq!(d.line, line_of(&source, "self.level = x;"));
-    assert!(
-        d.message.contains("may be read before it is initialized"),
-        "{d:?}"
-    );
+    assert_contains_all(&d.message, &["may be read before it is initialized"]);
     none(&source, "unused_decl");
     // Assigned on only one branch or passed to a user `&mut` helper: now flagged under strict definite-init.
     one(
@@ -128,13 +126,7 @@ fn a_slot_pinned_local_is_neither_unread_nor_uninitialized() {
         none(&source, "unused_decl");
         assert!(lint(&source).is_empty(), "{body}: {:?}", lint(&source));
     }
-    // An unpinned one still is.
-    one(
-        &tree(
-            "        let x: i16;\n        self.level = x;\n        x = 3;\n        self.level += x;",
-        ),
-        "uninitialized_local_read",
-    );
+    // (An unpinned one still is: `uninitialized_local_read_before_assignment_is_flagged`.)
 }
 
 #[test]
@@ -320,10 +312,9 @@ fn a_string_token_past_the_frame_is_flagged() {
     let source = dialog_tree("you got $Local:4", "        let shown = random(7);");
     let d = one(&source, "dialog_local_slot_mismatch");
     assert_eq!(d.line, line_of(&source, "Dialog::ok("));
-    assert!(
-        d.message
-            .contains("`$Local:4` in string `DLG[0]` reads local slot 4"),
-        "{d:?}"
+    assert_contains_all(
+        &d.message,
+        &["`$Local:4` in string `DLG[0]` reads local slot 4"],
     );
     assert!(d.note.as_deref().unwrap().contains("0 `shown`"), "{d:?}");
     // Slot 1 holds the `random` temporary of a larger expression, not a `let`.

@@ -1,6 +1,7 @@
 //! Install file roles: ambiguity, identity, test hooks, and files the VM rejects.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 #[test]
 fn lift_override_ambiguity_and_bang_directories() {
@@ -47,10 +48,7 @@ fn lift_override_ambiguity_and_bang_directories() {
         staged.as_os_str(),
     ]);
     assert!(ok, "stderr: {stderr}");
-    assert!(
-        stdout.contains("Patch.far! staging/Global.iff (explicit)"),
-        "{stdout}"
-    );
+    assert_contains_all(&stdout, &["Patch.far! staging/Global.iff (explicit)"]);
 }
 
 /// `Objects/link/../Target.iff` opens the `Target.iff` beside the link's target, not
@@ -439,10 +437,7 @@ fn lift_owner_roles_come_from_registered_objects_only() {
             .expect("write shadow");
     }
     let winner = header_of("Shadow1.iff");
-    assert!(
-        winner.contains("private 4096..=8191: 2 from this file"),
-        "{winner}"
-    );
+    assert_contains_all(&winner, &["private 4096..=8191: 2 from this file"]);
     let loser = header_of("Shadow2.iff");
     assert!(
         loser.contains("private 4096..=8191: none (never runs: no registered object definition (OBJD) in this file)"),

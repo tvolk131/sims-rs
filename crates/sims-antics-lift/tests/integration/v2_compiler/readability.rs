@@ -1,6 +1,8 @@
 //! Readability: loops, ranges, consts, fields, zero-`raw` builtins and their diagnostics.
 
 use super::*;
+use crate::common::wrap_probe;
+use crate::v2_helpers::lacks;
 
 // ---------------------------------------------------------------------------
 // PR D: readability, zero-`raw` builtins, and proof-friendly lowering
@@ -452,40 +454,21 @@ fn readability_builtins_animate_frame_and_raw_lower_exactly() {
     ] {
         assert!(air.contains(needle), "missing:\n{needle}\n---\n{air}");
     }
-    assert!(
-        !air.contains("1 == 1"),
-        "no always-true condition nodes:\n{air}"
-    );
-    assert!(
-        !air.contains("Mode"),
-        "folded compare leaves no enum test:\n{air}"
-    );
+    // no always-true condition nodes
+    // folded compare leaves no enum test
+    lacks(air, &["1 == 1", "Mode"]);
 
     // Existing helpers and trees keep their names: a user `fn drop` / `tree grab` wins over
     // the new builtins of the same name.
-    let src = r#"struct Shadow {
-    n: i16,
-}
-
-impl Default for Shadow {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for Shadow {
-    const NAME: &str = "Shadow";
-    const GUID: u32 = 0x7F40_0012;
-
+    let src = wrap_probe(
+        &["n: i16 = 0"],
+        r#"
     fn init(&mut self) {
         self.drop(3);
         self.grab();
     }
-}
-
-impl Shadow {
+"#,
+        r#"
     fn drop(&mut self, x: i16) {
         self.n = x;
     }
@@ -494,14 +477,22 @@ impl Shadow {
     fn grab(&mut self) -> bool {
         return true;
     }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("shadow.antics", src, &cfg)
-        .expect("expand shadow");
-    let air = &expanded[0].air_source();
-    assert!(air.contains("my.attr[0] := 3;"), "{air}");
-    assert!(air.contains("(temps)"), "{air}");
-    assert!(!air.contains("op 0x"), "{air}");
+"#,
+    );
+    assert_same_tree(src, &src.replace("self.drop(3);", "self.n = 3;"), 4096);
+    // `grab()` calls the tree, passing the caller's temps.
+    let obj = compile_v2_source("shadow.antics", src, &cfg).expect("compile shadow");
+    let grab = obj
+        .behaviors
+        .values()
+        .find(|b| b.label == "Grab")
+        .expect("Grab")
+        .id;
+    let call = obj.behaviors[&4096]
+        .instructions
+        .iter()
+        .find(|n| n.opcode == grab);
+    assert_eq!(call.expect("call to Grab").operands, [0xFF; 8]);
 }
 
 #[test]

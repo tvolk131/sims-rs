@@ -2,6 +2,7 @@
 //! the `if let` statements of a tree short of locals are tried after the others. Every
 //! object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_bytes;
 use sims_antics_lift::{
     DecompileV2Options, DecompileV2Report, TreeCheck, TreeStyle, decompile_iff_to_v2_report,
@@ -50,11 +51,7 @@ fn a_tree_whose_raw_stores_kept_its_layout_names_its_locals() {
     ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
     }
-    assert!(
-        report.source.contains(", keep_layout)]"),
-        "{}",
-        report.source
-    );
+    assert_contains_all(&report.source, &[", keep_layout)]"]);
     let tree = report.trees.iter().find(|t| t.id == 4200).expect("tree");
     assert_eq!(tree.style, TreeStyle::Idiomatic, "{}", report.source);
     assert_eq!(tree.raw_statements, 0, "{}", report.source);

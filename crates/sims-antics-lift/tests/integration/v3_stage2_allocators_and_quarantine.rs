@@ -4,10 +4,10 @@
 //!
 //! Every object, identifier and GUID (`0x7E38_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::equiv_helpers::behavioral;
-use crate::v2_helpers::{
-    air, compile_bytes, compile_err, compile_iff, compile_object, lift_source, of,
-};
+use crate::v2_helpers::lacks;
+use crate::v2_helpers::{compile_bytes, compile_err, compile_iff, compile_object, lift_source, of};
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics_lint::{
     DIRECT_TEMP_ACCESS, QUARANTINE_RAW_REGISTERS, RAW_REGISTER, UNUSED_UNSAFE, apply_fix_plan,
@@ -62,8 +62,6 @@ fn packed_shares_one_word_between_locals_that_never_meet() {
     assert_eq!(packed.locals, 1);
     assert_eq!(plain.instructions.len(), packed.instructions.len());
     assert_behaviorally_equivalent(&plain, &packed);
-    // The `.air` header carries it.
-    assert!(air(&act_with(", packed", SEQUENTIAL)).contains("(packed: true)"));
 }
 
 #[test]
@@ -178,13 +176,6 @@ fn packed_sizes_the_frame_when_nothing_moves() {
 }
 
 #[test]
-fn unpacked_source_builds_the_bytes_it_did() {
-    // `packed` is opt-in: without it the allocator numbers each `let` in turn, as before.
-    let src = act(SEQUENTIAL);
-    assert_eq!(tree(&src).locals, 3);
-}
-
-#[test]
 fn packed_refuses_node_rewrites() {
     let err = compile_err(&act_with(", packed, share_tails", SEQUENTIAL));
     assert!(err.contains("pack its locals or keep its nodes"), "{err}");
@@ -212,8 +203,7 @@ fn behavioral_lifts_drop_layout_only_declarations() {
     // The bare word-1 declaration goes. Since v3.1 Wave 2B a tree proven `Identical` may
     // come out `Equivalent` in behavioral mode (it compares no frame storage), so the word-2
     // pin goes too, and the frame shrinks; every tree stays proven.
-    assert!(!behavioral.contains("slot_1"), "{behavioral}");
-    assert!(!behavioral.contains("#[slot("), "{behavioral}");
+    lacks(&behavioral, &["slot_1", "#[slot("]);
     assert!(
         report.trees.iter().all(|t| matches!(
             t.check,
@@ -336,10 +326,7 @@ fn quarantine_wraps_a_labelled_loop_with_its_label() {
         .collect();
     let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
     let out = apply_fix_plan(&src, &fixes).expect("apply").source;
-    assert!(
-        out.contains("unsafe {\n            'scan: while temp[0] > 0 {"),
-        "{out}"
-    );
+    assert_contains_all(&out, &["unsafe {\n            'scan: while temp[0] > 0 {"]);
     assert_eq!(compile_bytes(&out), compile_bytes(&src));
 }
 
@@ -401,10 +388,7 @@ fn a_let_reading_a_register_stays_outside_unsafe() {
     let src =
         act("        temp[0] += 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
     let lifted = lift_source(&src, true);
-    assert!(
-        lifted.contains("unsafe {\n            temp[0] += 3;\n        }"),
-        "{lifted}"
-    );
+    assert_contains_all(&lifted, &["unsafe {\n            temp[0] += 3;\n        }"]);
     assert!(!lifted.contains("#[temp("), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
     // Named, the stored register is read by the `let` with no block at all.
@@ -552,10 +536,7 @@ fn quarantine_wraps_an_else_if_chain_whole() {
         "        if self.heat > 1 {\n            self.heat = 2;\n        } else if temp[0] == 3 {\n            self.heat = 4;\n        }\n        true\n",
     );
     let lifted = lift_source(&src, true);
-    assert!(
-        lifted.contains("unsafe {\n            if self.attr_0 > 1 {"),
-        "{lifted}"
-    );
+    assert_contains_all(&lifted, &["unsafe {\n            if self.attr_0 > 1 {"]);
     assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }

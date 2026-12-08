@@ -1,6 +1,7 @@
 //! Install dispatch: callee arities, watchdogs, unidentifiable entries, kept chunks.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 /// A count is supplied only where the VM reads one when it executes the call: not for
 /// an empty BHAV (no frame dimensions), nor for a flagged call opcode (0xA000), which
@@ -413,10 +414,9 @@ fn lift_includes_a_bhav_whose_only_chunk_is_deleted() {
     let (ok, stdout, stderr) =
         run_lift(&[path.as_os_str(), OsStr::new("--tree"), OsStr::new("4097")]);
     assert!(ok, "stderr: {stderr}");
-    assert!(stdout.contains("OnlyDeleted"), "{stdout}");
-    assert!(
-        stdout.contains("private 4096..=8191: 2 from this file"),
-        "{stdout}"
+    assert_contains_all(
+        &stdout,
+        &["OnlyDeleted", "private 4096..=8191: 2 from this file"],
     );
 
     let (ok, stdout, stderr) = run_lift(&[path.as_os_str(), OsStr::new("--list")]);
@@ -432,8 +432,7 @@ fn lift_includes_a_bhav_whose_only_chunk_is_deleted() {
 
     let (ok, stdout, stderr) = run_lift(&[path.as_os_str(), OsStr::new("--verify-equiv")]);
     assert!(ok, "stderr: {stderr}");
-    assert!(stdout.contains("OnlyDeleted"), "{stdout}");
-    assert!(stdout.contains("Caller4096"), "{stdout}");
+    assert_contains_all(&stdout, &["OnlyDeleted", "Caller4096"]);
 }
 
 /// A private call runs the code owner's tree. A semi-global caller's owner is not this

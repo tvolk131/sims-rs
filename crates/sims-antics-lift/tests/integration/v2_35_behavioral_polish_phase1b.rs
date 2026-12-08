@@ -6,6 +6,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E35_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::fix_rule;
 use crate::v2_helpers::{compile_bytes, compile_err, of};
 use sims_antics_lift::{DecompileV2Options, decompile_iff_to_v2_report};
@@ -222,10 +223,7 @@ fn unread_anim_event_writes_ignore_events() {
     ));
     let (found, out) = fix_rule(&src, UNREAD_ANIM_EVENT);
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        out.contains("Anim::new(4).ignore_events().step();"),
-        "{out}"
-    );
+    assert_contains_all(&out, &["Anim::new(4).ignore_events().step();"]);
     assert!(!out.contains("let ev"), "{out}");
     // A local something reads keeps its events.
     let read = act(concat!(
@@ -263,10 +261,7 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     // A pinned `let` is judged the same, past its attribute.
     let pinned = "        #[slot(0)] let x: i16 = 1;\n        x += 2;\n        self.glow = x;\n";
     let (_, out) = fix_rule(&tree(pinned), MISSING_MUT);
-    assert!(
-        out.contains("        #[slot(0)] let mut x: i16 = 1;\n"),
-        "{out}"
-    );
+    assert_contains_all(&out, &["        #[slot(0)] let mut x: i16 = 1;\n"]);
     // A raw block that addresses locals by number leaves the binding alone.
     let raw = "        let mut x: i16 = 1;\n        raw {\n            local[0] := 2;\n        }\n        self.glow = x;\n";
     assert_eq!(needless(raw), 0);

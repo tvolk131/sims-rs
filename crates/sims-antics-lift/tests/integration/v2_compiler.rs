@@ -60,6 +60,42 @@ const MOTIVE_ROOM: usize = 13;
 const MOTIVE_FUN: usize = 15;
 const SKILL_COOKING: usize = 10;
 
+/// Tree `id` of `src`, compiled.
+#[track_caller]
+fn bhav_of(src: &str, id: u16) -> sims_antics::ir::BhavChunk {
+    bhav_in(&PackResolverConfig::default(), src, id)
+}
+
+/// Tree `id` of `src`, compiled with `cfg`.
+#[track_caller]
+fn bhav_in(cfg: &PackResolverConfig, src: &str, id: u16) -> sims_antics::ir::BhavChunk {
+    compile_v2_source("tree.antics", src, cfg)
+        .unwrap_or_else(|e| panic!("{e}\n{src}"))
+        .behaviors
+        .remove(&id)
+        .unwrap_or_else(|| panic!("no tree {id}\n{src}"))
+}
+
+/// Asserts tree `id` has the same frame and nodes in `a` as in `b`.
+#[track_caller]
+fn assert_same_tree(a: &str, b: &str, id: u16) {
+    assert_same_tree_in(&PackResolverConfig::default(), a, b, id);
+}
+
+/// [`assert_same_tree`], compiling with `cfg`.
+#[track_caller]
+fn assert_same_tree_in(cfg: &PackResolverConfig, a: &str, b: &str, id: u16) {
+    let shape = |src| {
+        let t = bhav_in(cfg, src, id);
+        format!("args {} locals {} {:?}", t.args, t.locals, t.instructions)
+    };
+    assert_eq!(
+        shape(a),
+        shape(b),
+        "tree {id}\n--- a ---\n{a}\n--- b ---\n{b}"
+    );
+}
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct CleanupDir(PathBuf);

@@ -14,9 +14,11 @@
 //!
 //! Every source, name, GUID, and string in this file is synthetic.
 
+use crate::common::assert_contains_all;
+use crate::common::wrap_probe;
 use crate::v2_helpers::compile_named;
+use crate::v2_helpers::lacks;
 use crate::v2_helpers::{check_fmt_and_lint, expect_err_named};
-use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects};
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_content::Catalog;
 use sims_core::GameRng;
@@ -27,15 +29,15 @@ use sims_sim::{Object, World};
 use sims_vm::{DEFINITION_WORDS, Interpreter, Library, Program, Stream};
 use std::collections::BTreeMap;
 
-fn cfg() -> PackResolverConfig {
-    PackResolverConfig::default()
-}
-
 fn air_of(name: &str, src: &str) -> String {
-    expand_v2_source_to_objects(name, src, &cfg())
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
-        .remove(0)
-        .air_source()
+    sims_antics::v2::expand_v2_source_to_objects(
+        name,
+        src,
+        &sims_antics::v2::PackResolverConfig::default(),
+    )
+    .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
+    .remove(0)
+    .air_source()
 }
 
 /// Runs a compiled object's `BHAV` `tree_id` in `sims_vm` with initial `temps` and returns
@@ -148,24 +150,9 @@ fn run_tree_in_vm(
 
 #[test]
 fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose() {
-    let manual = r#"struct ArrayStage {
-    a: i16,
-    b: i16,
-}
-
-impl Default for ArrayStage {
-    fn default() -> Self {
-        Self {
-            a: 0,
-            b: 0,
-        }
-    }
-}
-
-impl Object for ArrayStage {
-    const NAME: &str = "Array Stage";
-    const GUID: u32 = 0x7FA0_0001;
-    const PRICE: u16 = 100;
+    let manual = wrap_probe(
+        &["a: i16 = 0", "b: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn init(&self) {}
@@ -176,9 +163,8 @@ impl Object for ArrayStage {
             sleep(1);
         }
     }
-}
-
-impl ArrayStage {
+"#,
+        r#"
     #[strings(id = 301)]
     const NAMES = &["Ping"];
 
@@ -191,26 +177,11 @@ impl ArrayStage {
         temp[1] = 4;
         let _ = generic_call(7);
     }
-}
-"#;
-    let folded = r#"struct ArrayStage {
-    a: i16,
-    b: i16,
-}
-
-impl Default for ArrayStage {
-    fn default() -> Self {
-        Self {
-            a: 0,
-            b: 0,
-        }
-    }
-}
-
-impl Object for ArrayStage {
-    const NAME: &str = "Array Stage";
-    const GUID: u32 = 0x7FA0_0001;
-    const PRICE: u16 = 100;
+"#,
+    );
+    let folded = wrap_probe(
+        &["a: i16 = 0", "b: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn init(&self) {}
@@ -221,9 +192,8 @@ impl Object for ArrayStage {
             sleep(1);
         }
     }
-}
-
-impl ArrayStage {
+"#,
+        r#"
     #[strings(id = 301)]
     const NAMES = &["Ping"];
 
@@ -232,8 +202,8 @@ impl ArrayStage {
         let _ = RunTreeByName::new(301, 0).args([self.a, self.b]).run();
         let _ = generic_call(7, [3, 4]);
     }
-}
-"#;
+"#,
+    );
 
     let c_manual = compile_named("manual_args.antics", manual);
     let c_folded = compile_named("folded_args.antics", folded);
@@ -332,26 +302,9 @@ impl Object for Bad {
 
 #[test]
 fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
-    let manual = r#"struct InvStage {
-    who: i16,
-    qty: i16,
-    idx: i16,
-}
-
-impl Default for InvStage {
-    fn default() -> Self {
-        Self {
-            who: 0,
-            qty: 0,
-            idx: 0,
-        }
-    }
-}
-
-impl Object for InvStage {
-    const NAME: &str = "Inv Stage";
-    const GUID: u32 = 0x7FA0_0010;
-    const PRICE: u16 = 100;
+    let manual = wrap_probe(
+        &["who: i16 = 0", "qty: i16 = 0", "idx: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn init(&self) {}
@@ -362,9 +315,8 @@ impl Object for InvStage {
             sleep(1);
         }
     }
-}
-
-impl InvStage {
+"#,
+        r#"
     const ITEM_GUID = 0x7FA0_0010;
 
     #[bhav(id = 4300, label = "Inv")]
@@ -376,28 +328,11 @@ impl InvStage {
         temp[0] = self.who;
         let _ = Inventory::new(5, 0, 0).run();
     }
-}
-"#;
-    let folded = r#"struct InvStage {
-    who: i16,
-    qty: i16,
-    idx: i16,
-}
-
-impl Default for InvStage {
-    fn default() -> Self {
-        Self {
-            who: 0,
-            qty: 0,
-            idx: 0,
-        }
-    }
-}
-
-impl Object for InvStage {
-    const NAME: &str = "Inv Stage";
-    const GUID: u32 = 0x7FA0_0010;
-    const PRICE: u16 = 100;
+"#,
+    );
+    let folded = wrap_probe(
+        &["who: i16 = 0", "qty: i16 = 0", "idx: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn init(&self) {}
@@ -408,9 +343,8 @@ impl Object for InvStage {
             sleep(1);
         }
     }
-}
-
-impl InvStage {
+"#,
+        r#"
     const ITEM_GUID = 0x7FA0_0010;
 
     #[bhav(id = 4300, label = "Inv")]
@@ -418,8 +352,8 @@ impl InvStage {
         let _ = Inventory::new(InventoryOp::RemoveAt, 0, ITEM_GUID).flags(0x2206).owner(self.who).count(self.qty).index(self.idx).run();
         let _ = Inventory::new(InventoryOp::ReplaceKind1, 0, 0).neighbor(self.who).run();
     }
-}
-"#;
+"#,
+    );
 
     let c_manual = compile_named("inv_manual.antics", manual);
     let c_folded = compile_named("inv_folded.antics", folded);
@@ -449,106 +383,76 @@ impl InvStage {
     // Negative diagnostics: invalid flags / op / duplicate temp slot.
     expect_err_named(
         "inv_owner_no_flag.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0011;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         let _ = Inventory::new(0, 0, 0).owner(1).run();
     }
-}
 "#,
+            "",
+        ),
         "0x2000",
     );
     expect_err_named(
         "inv_count_no_flag.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0012;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         let _ = Inventory::new(0, 0, 0).count(1).run();
     }
-}
 "#,
+            "",
+        ),
         "Inventory::count()",
     );
     expect_err_named(
         "inv_index_bad_op.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0013;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         let _ = Inventory::new(0, 0, 0).index(1).run();
     }
-}
 "#,
+            "",
+        ),
         "Inventory::index()",
     );
     expect_err_named(
         "inv_neighbor_bad_op.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0014;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         let _ = Inventory::new(0, 0, 0).neighbor(1).run();
     }
-}
 "#,
+            "",
+        ),
         "Inventory::neighbor()",
     );
     expect_err_named(
         "inv_dup_slot.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0015;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         let _ = Inventory::new(2, 0, 0).flags(0x0002).count(1).index(2).run();
     }
-}
 "#,
+            "",
+        ),
         "temp[0]",
     );
 }
 
 #[test]
 fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
-    let src = r#"struct Dice {
-    roll: i16,
-    hit: i16,
-}
-
-impl Default for Dice {
-    fn default() -> Self {
-        Self {
-            roll: 0,
-            hit: 0,
-        }
-    }
-}
-
-impl Object for Dice {
-    const NAME: &str = "Dice";
-    const GUID: u32 = 0x7FA0_0020;
-    const PRICE: u16 = 50;
+    let src = wrap_probe(
+        &["roll: i16 = 0", "hit: i16 = 0"],
+        r#"    const PRICE: u16 = 50;
 
     #[id(4096)]
     fn init(&self) {}
@@ -559,9 +463,8 @@ impl Object for Dice {
             sleep(1);
         }
     }
-}
-
-impl Dice {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Roll")]
     fn roll_die(&mut self) {
         self.roll = random(4);
@@ -569,8 +472,8 @@ impl Dice {
             self.hit = 7;
         }
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("dice.antics", src);
     check_fmt_and_lint("dice.antics", src);
     let (status, attrs, _) = run_tree_in_vm(&compiled, 4300, [0; 8]);
@@ -584,125 +487,72 @@ impl Dice {
 
     expect_err_named(
         "random_zero_args.antics",
-        r#"struct Bad {
-    r: i16,
-}
-
-impl Default for Bad {
-    fn default() -> Self {
-        Self {
-            r: 0,
-        }
-    }
-}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0021;
-
+        wrap_probe(
+            &["r: i16 = 0"],
+            r#"
     fn init(&mut self) {
         self.r = random();
     }
-}
 "#,
+            "",
+        ),
         "expects 1 argument in value position",
     );
     expect_err_named(
         "random_two_args.antics",
-        r#"struct Bad {
-    r: i16,
-}
-
-impl Default for Bad {
-    fn default() -> Self {
-        Self {
-            r: 0,
-        }
-    }
-}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0022;
-
+        wrap_probe(
+            &["r: i16 = 0"],
+            r#"
     fn init(&mut self) {
         self.r = random(1, 2);
     }
-}
 "#,
+            "",
+        ),
         "expects 1 argument in value position",
     );
     expect_err_named(
         "random_bool_arg.antics",
-        r#"struct Bad {
-    r: i16,
-}
-
-impl Default for Bad {
-    fn default() -> Self {
-        Self {
-            r: 0,
-        }
-    }
-}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0023;
-
+        wrap_probe(
+            &["r: i16 = 0"],
+            r#"
     fn init(&mut self) {
         self.r = random(true);
     }
-}
 "#,
+            "",
+        ),
         "'n' must be an i16",
     );
     expect_err_named(
         "random_stmt.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7FA0_0024;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         random(4);
     }
-}
 "#,
+            "",
+        ),
         "returns a value",
     );
 
     // A user `fn random(...)` must shadow the builtin `random(n)`.
-    let shadow_src = r#"struct ShadowRandom {
-    out: i16,
-}
-
-impl Default for ShadowRandom {
-    fn default() -> Self {
-        Self {
-            out: 0,
-        }
-    }
-}
-
-impl Object for ShadowRandom {
-    const NAME: &str = "Shadow Random";
-    const GUID: u32 = 0x7FA0_0025;
-
+    let shadow_src = wrap_probe(
+        &["out: i16 = 0"],
+        r#"
     #[id(4096)]
     fn init(&mut self) {
         self.out = random(4);
     }
-}
-
-impl ShadowRandom {
+"#,
+        r#"
     fn random(x: i16) -> i16 {
         return x + 10;
     }
-}
-"#;
+"#,
+    );
     let c_shadow = compile_named("shadow_random.antics", shadow_src);
     let (ok_s, attrs_s, _) = run_tree_in_vm(&c_shadow, 4096, [0; 8]);
     assert!(ok_s);
@@ -715,24 +565,9 @@ impl ShadowRandom {
 #[test]
 fn temp_param_option_alias_is_zero_local_when_safe_and_snapshots_when_clobbered() {
     // Read-only `#[temp(2)]` and leading-read-before-write `#[temp(0)]` both fit in `locals = 0`.
-    let zero_local_src = r#"struct ZeroLocalTempParam {
-    out_a: i16,
-    out_b: i16,
-}
-
-impl Default for ZeroLocalTempParam {
-    fn default() -> Self {
-        Self {
-            out_a: 0,
-            out_b: 0,
-        }
-    }
-}
-
-impl Object for ZeroLocalTempParam {
-    const NAME: &str = "Zero Local Temp Param";
-    const GUID: u32 = 0x7FA0_0030;
-    const PRICE: u16 = 50;
+    let zero_local_src = wrap_probe(
+        &["out_a: i16 = 0", "out_b: i16 = 0"],
+        r#"    const PRICE: u16 = 50;
 
     #[id(4096)]
     fn init(&self) {}
@@ -743,17 +578,16 @@ impl Object for ZeroLocalTempParam {
             sleep(1);
         }
     }
-}
-
-impl ZeroLocalTempParam {
+"#,
+        r#"
     #[bhav(id = 4300, label = "ReadOnly", locals = 0)]
     fn read_only(&mut self, #[temp(0)] a: i16, #[temp(2)] b: i16) {
         self.out_a = a;
         temp[0] = 99;
         self.out_b = b;
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("zero_local_temp.antics", zero_local_src);
     assert_eq!(
         compiled.behaviors[&4300].locals, 0,
@@ -767,24 +601,9 @@ impl ZeroLocalTempParam {
 
     // Soundness: when `a` (`#[temp(0)]`) is read AFTER `temp[0] = 99;`, the compiler MUST
     // snapshot `a` into a local at entry so the post-write read sees the original value `11`.
-    let clobbered_src = r#"struct ClobberedTempParam {
-    before: i16,
-    after: i16,
-}
-
-impl Default for ClobberedTempParam {
-    fn default() -> Self {
-        Self {
-            before: 0,
-            after: 0,
-        }
-    }
-}
-
-impl Object for ClobberedTempParam {
-    const NAME: &str = "Clobbered Temp Param";
-    const GUID: u32 = 0x7FA0_0031;
-    const PRICE: u16 = 50;
+    let clobbered_src = wrap_probe(
+        &["before: i16 = 0", "after: i16 = 0"],
+        r#"    const PRICE: u16 = 50;
 
     #[id(4096)]
     fn init(&self) {}
@@ -795,17 +614,16 @@ impl Object for ClobberedTempParam {
             sleep(1);
         }
     }
-}
-
-impl ClobberedTempParam {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Clobber")]
     fn clobber(&mut self, #[temp(0)] a: i16) {
         self.before = a;
         temp[0] = 99;
         self.after = a;
     }
-}
-"#;
+"#,
+    );
     let c_clob = compile_named("clobbered_temp.antics", clobbered_src);
     assert!(
         c_clob.behaviors[&4300].locals >= 1,
@@ -823,26 +641,9 @@ impl ClobberedTempParam {
 
 #[test]
 fn single_arg_in_place_arith_staging_is_zero_local_and_alias_sound() {
-    let src = r#"struct ArithStage {
-    val: i16,
-    out1: i16,
-    out2: i16,
-}
-
-impl Default for ArithStage {
-    fn default() -> Self {
-        Self {
-            val: 0,
-            out1: 0,
-            out2: 0,
-        }
-    }
-}
-
-impl Object for ArithStage {
-    const NAME: &str = "Arith Stage";
-    const GUID: u32 = 0x7FA0_0040;
-    const PRICE: u16 = 50;
+    let src = wrap_probe(
+        &["val: i16 = 0", "out1: i16 = 0", "out2: i16 = 0"],
+        r#"    const PRICE: u16 = 50;
 
     #[id(4096)]
     fn init(&self) {}
@@ -853,9 +654,8 @@ impl Object for ArithStage {
             sleep(1);
         }
     }
-}
-
-impl ArithStage {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Store", locals = 0)]
     fn store(&mut self, #[temp(0)] x: i16) -> bool {
         self.out1 = x;
@@ -873,14 +673,11 @@ impl ArithStage {
         self.store(temp[1] + temp[0])?;
         self.out2 = self.out1;
     }
-}
-"#;
-    let compiled = compile_named("arith_stage.antics", src);
-    let air = air_of("arith_stage.antics", src);
-    assert_eq!(
-        compiled.behaviors[&4301].locals, 0,
-        "single-arg in-place arith staging must use 0 locals when layout is not observable:\n{air}"
+"#,
     );
+    let compiled = compile_named("arith_stage.antics", src);
+    // Single-arg in-place arith staging uses no local when the layout is not observable.
+    assert_eq!(compiled.behaviors[&4301].locals, 0);
     let (s1, a1, _) = run_tree_in_vm(&compiled, 4301, [0; 8]);
     assert!(s1);
     assert_eq!(a1[1], 7, "10 - 3 must stage directly into temp[0]");
@@ -895,26 +692,9 @@ impl ArithStage {
 
 #[test]
 fn lifter_stage1_folds_extern_private_params_value_returns_and_expressions() {
-    let src = r#"struct Stage1Lift {
-    x: i16,
-    y: i16,
-    res: i16,
-}
-
-impl Default for Stage1Lift {
-    fn default() -> Self {
-        Self {
-            x: 0,
-            y: 0,
-            res: 0,
-        }
-    }
-}
-
-impl Object for Stage1Lift {
-    const NAME: &str = "Stage1 Lift";
-    const GUID: u32 = 0x7FA0_0050;
-    const PRICE: u16 = 100;
+    let src = wrap_probe(
+        &["x: i16 = 0", "y: i16 = 0", "res: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn init(&self) {}
@@ -925,9 +705,8 @@ impl Object for Stage1Lift {
             sleep(1);
         }
     }
-}
-
-impl Stage1Lift {
+"#,
+        r#"
     extern mod semi_globals {
         #[id(8192)]
         fn helper_ext() -> bool;
@@ -977,48 +756,42 @@ impl Stage1Lift {
             self.y = 1;
         }
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("stage1_src.antics", src);
     let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     let lifted = &report.source;
 
-    assert!(
-        lifted.contains("#[temp(0)] arg_0: i16"),
-        "expected extern #[temp(0)] inference:\n{lifted}"
-    );
-    assert!(
-        lifted.contains("semi_globals::semi_global_8192(self.attr_0)?;"),
-        "expected extern call-site folding:\n{lifted}"
-    );
-    assert!(
-        lifted.contains("fn use_y(&mut self, #[temp(1)] t1: i16)"),
-        "expected private #[temp(1)] inference:\n{lifted}"
-    );
-    assert!(
-        lifted.contains("self.use_y(self.attr_1)?;"),
-        "expected private call-site folding:\n{lifted}"
+    // expected extern #[temp(0)] inference
+    // expected extern call-site folding
+    // expected private #[temp(1)] inference
+    // expected private call-site folding
+    assert_contains_all(
+        lifted,
+        &[
+            "#[temp(0)] arg_0: i16",
+            "semi_globals::semi_global_8192(self.attr_0)?;",
+            "fn use_y(&mut self, #[temp(1)] t1: i16)",
+            "self.use_y(self.attr_1)?;",
+        ],
     );
     assert!(
         lifted.contains("#[ret(temp = 0)]") && lifted.contains("-> Option<i16>"),
         "expected private #[ret(temp = 0)] -> Option<i16>:\n{lifted}"
     );
-    assert!(
-        lifted.contains("self.attr_2 = self.compute_val()?;"),
-        "expected value-return call-site folding:\n{lifted}"
-    );
-    assert!(
-        lifted.contains("temp[2] = (self.attr_0 + 4) * 2;"),
-        "expected compound arithmetic folding:\n{lifted}"
-    );
-    assert!(
-        lifted.contains("temp[3] = if self.attr_0 > 0 { 10 } else { 20 };"),
-        "expected if/else temp-assign folding:\n{lifted}"
-    );
-    assert!(
-        lifted.contains("fn uncalled(&mut self) {"),
-        "uncalled private tree must not get speculative temp params:\n{lifted}"
+    // expected value-return call-site folding
+    // expected compound arithmetic folding
+    // expected if/else temp-assign folding
+    // uncalled private tree must not get speculative temp params
+    assert_contains_all(
+        lifted,
+        &[
+            "self.attr_2 = self.compute_val()?;",
+            "temp[2] = (self.attr_0 + 4) * 2;",
+            "temp[3] = if self.attr_0 > 0 { 10 } else { 20 };",
+            "fn uncalled(&mut self) {",
+        ],
     );
     assert!(
         report
@@ -1033,26 +806,9 @@ impl Stage1Lift {
 
 #[test]
 fn lifter_stage2_behavioral_eliminates_dead_temps_and_preserves_live_out_temps() {
-    let src = r#"struct Stage2Lift {
-    a: i16,
-    b: i16,
-    c: i16,
-}
-
-impl Default for Stage2Lift {
-    fn default() -> Self {
-        Self {
-            a: 0,
-            b: 0,
-            c: 0,
-        }
-    }
-}
-
-impl Object for Stage2Lift {
-    const NAME: &str = "Stage2 Lift";
-    const GUID: u32 = 0x7FA0_0060;
-    const PRICE: u16 = 100;
+    let src = wrap_probe(
+        &["a: i16 = 0", "b: i16 = 0", "c: i16 = 0"],
+        r#"    const PRICE: u16 = 100;
 
     #[id(4096)]
     fn init(&self) {}
@@ -1063,9 +819,8 @@ impl Object for Stage2Lift {
             sleep(1);
         }
     }
-}
-
-impl Stage2Lift {
+"#,
+        r#"
     // Every dead temp[0] / temp[1] is overwritten before return. A non-linear raw node order
     // makes behavioral mode produce an `Equivalent` (non-`Identical`) tree so Stage 2
     // (`behavioral_zero_temp`) eliminates the dead temps while preserving live-out
@@ -1095,8 +850,8 @@ impl Stage2Lift {
             expr(temp[1] := 8) -> true: true, false: error;
         }
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("stage2_src.antics", src);
     let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
 
@@ -1131,11 +886,8 @@ impl Stage2Lift {
         },
     )
     .expect("beh");
-    assert!(
-        beh.source.contains("if self.attr_0 == 0"),
-        "expected dead single-use temp[0] condition folding in behavioral mode:\n{}",
-        beh.source
-    );
+    // expected dead single-use temp[0] condition folding in behavioral mode
+    assert_contains_all(&beh.source, &["if self.attr_0 == 0"]);
     assert!(
         beh.source.contains("let tmp_1 = self.attr_0;")
             && beh.source.contains("self.attr_1 = tmp_1;")
@@ -1160,26 +912,13 @@ impl Stage2Lift {
 
 #[test]
 fn in_place_temp_if_and_match_preserve_self_referencing_arms_in_vm() {
-    let src = r#"struct TempIfMatchAlias {
-    out_add: i16,
-    out_bool: i16,
-    out_match: i16,
-}
-
-impl Default for TempIfMatchAlias {
-    fn default() -> Self {
-        Self {
-            out_add: 0,
-            out_bool: 0,
-            out_match: 0,
-        }
-    }
-}
-
-impl Object for TempIfMatchAlias {
-    const NAME: &str = "Temp If Match Alias";
-    const GUID: u32 = 0x7FA0_0070;
-    const PRICE: u16 = 50;
+    let src = wrap_probe(
+        &[
+            "out_add: i16 = 0",
+            "out_bool: i16 = 0",
+            "out_match: i16 = 0",
+        ],
+        r#"    const PRICE: u16 = 50;
 
     #[id(4096)]
     fn init(&self) {}
@@ -1190,9 +929,8 @@ impl Object for TempIfMatchAlias {
             sleep(1);
         }
     }
-}
-
-impl TempIfMatchAlias {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Eval")]
     fn eval(&mut self) {
         temp[0] = 7;
@@ -1224,8 +962,8 @@ impl TempIfMatchAlias {
     fn bool_arm(&self) -> bool {
         return if temp[0] > 0 { temp[0] == 7 } else { false };
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("temp_if_match_alias.antics", src);
     let (ok, attrs, _) = run_tree_in_vm(&compiled, 4300, [0; 8]);
     assert!(ok);
@@ -1559,61 +1297,38 @@ fn round2_review_regressions() {
     // M1: ObjectSelf `&self` must reject `stack_obj`-mutating primitives after `stack_obj = self`.
     expect_err_named(
         "object_self_notify_stack_obj.antics",
-        r#"#[derive(Default)]
-struct AliasPrimNotify {}
-
-impl Object for AliasPrimNotify {
-    const NAME: &str = "Alias Prim Notify";
-    const GUID: u32 = 0x7FA0_0090;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&self) {
         stack_obj = self;
         notify_out_of_idle();
     }
-}
 "#,
+            "",
+        ),
         "&self",
     );
     expect_err_named(
         "object_self_refresh_stack_obj.antics",
-        r#"#[derive(Default)]
-struct AliasPrimRefresh {}
-
-impl Object for AliasPrimRefresh {
-    const NAME: &str = "Alias Prim Refresh";
-    const GUID: u32 = 0x7FA0_0091;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&self) {
         stack_obj = self;
         refresh(1, 0);
     }
-}
 "#,
+            "",
+        ),
         "&self",
     );
 
     // M2 & M3: Behavioral lifter preserves `distance_to` temp clobber and `for` range temp reads
     // while still compiling cleanly and verifying Equivalent/Identical.
-    let src = r#"struct LivenessEdgeCases {
-    a: i16,
-    b: i16,
-    c: i16,
-}
-
-impl Default for LivenessEdgeCases {
-    fn default() -> Self {
-        Self {
-            a: 0,
-            b: 0,
-            c: 0,
-        }
-    }
-}
-
-impl Object for LivenessEdgeCases {
-    const NAME: &str = "Liveness Edge Cases";
-    const GUID: u32 = 0x7FA0_0092;
-    const PRICE: u16 = 50;
+    let src = wrap_probe(
+        &["a: i16 = 0", "b: i16 = 0", "c: i16 = 0"],
+        r#"    const PRICE: u16 = 50;
 
     #[id(4096)]
     fn init(&self) {}
@@ -1624,9 +1339,8 @@ impl Object for LivenessEdgeCases {
             sleep(1);
         }
     }
-}
-
-impl LivenessEdgeCases {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Dist Clobber")]
     fn dist_clobber(&mut self) {
         temp[0] = self.a;
@@ -1643,8 +1357,8 @@ impl LivenessEdgeCases {
         }
         temp[0] = 0;
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("liveness_edges.antics", src);
     let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
     let beh = decompile_iff_to_v2_report(
@@ -1666,22 +1380,9 @@ impl LivenessEdgeCases {
 
     // ObjectSelf `stack_obj = self.id` / `set_to_next` + `stack_obj` mutation / inherit call
     // must lift with `&mut self` and zero `raw { }` fallback.
-    let obj_stack_src = r#"struct ObjectSelfStackLift {
-    a: i16,
-}
-
-impl Default for ObjectSelfStackLift {
-    fn default() -> Self {
-        Self {
-            a: 0,
-        }
-    }
-}
-
-impl Object for ObjectSelfStackLift {
-    const NAME: &str = "ObjectSelf Stack Lift";
-    const GUID: u32 = 0x7FA0_0093;
-    const PRICE: u16 = 50;
+    let obj_stack_src = wrap_probe(
+        &["a: i16 = 0"],
+        r#"    const PRICE: u16 = 50;
 
     #[id(4096)]
     fn init(&mut self) {
@@ -1702,15 +1403,14 @@ impl Object for ObjectSelfStackLift {
         stack_obj = self.id;
         helper_mut_stack(me);
     }
-}
-
-impl ObjectSelfStackLift {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Mut Stack")]
     fn helper_mut_stack(me: &mut Actor) {
         stack_obj.attr[0] = 2;
     }
-}
-"#;
+"#,
+    );
     let obj_stack_compiled = compile_named("obj_stack_lift.antics", obj_stack_src);
     let obj_stack_iff = Iff::parse(obj_stack_compiled.iff_bytes.clone()).expect("parse iff");
     let obj_stack_lifted = decompile_iff_to_v2_report(
@@ -1721,11 +1421,8 @@ impl ObjectSelfStackLift {
         },
     )
     .expect("object-self stack lift succeeds");
-    assert!(
-        !obj_stack_lifted.source.contains("raw {"),
-        "expected zero raw fallback for ObjectSelf stack_obj mutations:\n{}",
-        obj_stack_lifted.source
-    );
+    // expected zero raw fallback for ObjectSelf stack_obj mutations
+    lacks(&obj_stack_lifted.source, &["raw {"]);
     assert!(
         obj_stack_lifted.source.contains("fn init(&mut self)")
             && obj_stack_lifted

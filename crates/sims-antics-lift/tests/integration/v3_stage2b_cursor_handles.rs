@@ -6,6 +6,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E3B_xxxx`) here is synthetic.
 
+use crate::common::{assert_contains_all, assert_same_bytes};
 use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
 use sims_antics::v2::fmt::is_v2_formatted;
 
@@ -37,15 +38,6 @@ const POKE: &str = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self, #[stack_obj
 
 /// `poke` written against the cursor.
 const POKE_RAW: &str = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self, n: i16) {\n        stack_obj.attr[1] = n;\n    }\n";
-
-#[track_caller]
-fn assert_same_bytes(handles: &str, cursor: &str) {
-    assert_eq!(
-        compile_bytes(handles),
-        compile_bytes(cursor),
-        "--- handles ---\n{handles}\n--- cursor ---\n{cursor}"
-    );
-}
 
 #[test]
 fn a_handle_builds_the_cursor_spelling() {
@@ -174,10 +166,7 @@ fn a_tree_cannot_return_in_the_cursor() {
         "\n    #[bhav(id = 4301)]\n    #[ret(stack_obj)]\n    fn pick(&mut self) -> ObjectId {\n        stack_obj\n    }\n",
     );
     let err = compile_err(&src);
-    assert!(
-        err.contains("cannot return an object in the cursor"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["cannot return an object in the cursor"]);
 }
 
 #[test]
@@ -251,10 +240,9 @@ fn the_behavioral_lift_writes_cursor_runs_with_handles() {
         "        stack_obj = 6;\n        stack_obj.attr[1] = 2;\n        if stack_obj.attr[2] == 3 {\n            self.glow = stack_obj.attr[4];\n        }\n        stack_obj = stack_obj.attr[5];\n        stack_obj.attr[6] = 1;\n        true\n",
     );
     let lifted = lift_source(&src, true);
-    assert!(lifted.contains("let obj: Object = 6;"), "{lifted}");
-    assert!(
-        lifted.contains("let obj: Object = obj.attr[5];"),
-        "{lifted}"
+    assert_contains_all(
+        &lifted,
+        &["let obj: Object = 6;", "let obj: Object = obj.attr[5];"],
     );
     assert!(!lifted.contains("stack_obj"), "{lifted}");
     assert_same_bytes(&lifted, &src);
@@ -317,10 +305,7 @@ fn callers_with_no_handle_keep_the_callee_on_the_cursor() {
     );
     let lifted = lift_source(&src, true);
     assert!(!lifted.contains("#[stack_obj]"), "{lifted}");
-    assert!(
-        lifted.contains("let obj: Object = unsafe { stack_obj };\n"),
-        "{lifted}"
-    );
+    assert_contains_all(&lifted, &["let obj: Object = unsafe { stack_obj };\n"]);
     assert_same_bytes(&lifted, &src);
     // One such call costs what the handle does: the parameter is written, and the spawn's
     // `Some(obj: Object)` names the object it passes (Wave 3A).
@@ -330,8 +315,7 @@ fn callers_with_no_handle_keep_the_callee_on_the_cursor() {
         PEEK_RAW,
     );
     let lifted = lift_source(&one, true);
-    assert!(lifted.contains("#[stack_obj] obj: Object"), "{lifted}");
-    assert!(lifted.contains("5, obj)"), "{lifted}");
+    assert_contains_all(&lifted, &["#[stack_obj] obj: Object", "5, obj)"]);
     assert_same_bytes(&lifted, &one);
 }
 
@@ -400,10 +384,7 @@ fn a_defer_block_cannot_name_a_handle() {
     let err = compile_err(&act(
         "        let o: Object = self.id;\n        defer {\n            o.attr[0] = 1;\n        }\n        stack_obj = 7;\n        true\n",
     ));
-    assert!(
-        err.contains("a 'defer' block runs as its block ends"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["a 'defer' block runs as its block ends"]);
 }
 
 /// A raw label between a save and the use it serves could be jumped to past the save.
@@ -412,9 +393,9 @@ fn a_raw_label_cannot_sit_between_a_save_and_its_restore() {
     let err = compile_err(&act(
         "        let o: Object = self.id;\n        raw { expr(temp[0] == 1) -> true: after, false: true; }\n        stack_obj = 7;\n        raw { after: stack_obj := 8; }\n        o.attr[0] = 2;\n        true\n",
     ));
-    assert!(
-        err.contains("a jump to one of this raw block's labels would reach a use"),
-        "{err}"
+    assert_contains_all(
+        &err,
+        &["a jump to one of this raw block's labels would reach a use"],
     );
 }
 
@@ -490,9 +471,9 @@ fn a_raw_label_cannot_sit_in_a_handles_stretch() {
         "        let o: Object = 11;\n        raw { top: }\n        o.attr[0] = 1;\n        stack_obj = 13;\n        o.attr[1] = 1;\n        raw { expr(temp[0] == 1) -> true: top, false: true; }\n        true\n",
     ] {
         let err = compile_err(&act(body));
-        assert!(
-            err.contains("a jump to one of this raw block's labels would reach a use"),
-            "{err}"
+        assert_contains_all(
+            &err,
+            &["a jump to one of this raw block's labels would reach a use"],
         );
     }
 }
@@ -531,9 +512,9 @@ fn an_interaction_passes_the_cursor_to_a_sim_tree() {
         "let o: Object = 11;\n            o.poke(sim);",
         ", #[stack_obj] o: Object",
     ));
-    assert!(
-        err.contains("'poke' takes it as argument 1 of the 1 after its Sim"),
-        "{err}"
+    assert_contains_all(
+        &err,
+        &["'poke' takes it as argument 1 of the 1 after its Sim"],
     );
 }
 

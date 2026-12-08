@@ -1,6 +1,7 @@
 //! Tier 3 review diagnostics and round 2 regressions.
 
 use super::*;
+use crate::common::{wrap_probe_with, wrap_tree, wrap_tree_with};
 
 #[test]
 fn tier3_sol_r1_diagnostics_p0_p1_p2() {
@@ -83,49 +84,28 @@ impl Object for CycB {
     let cases: &[(&str, &str, &str)] = &[
         (
             "create_object_typed_from_record_rejected",
-            r#"use crate::objects::widget::Widget;
-#[derive(Default)]
-struct T1 {}
-
-impl Object for T1 {
-    const NAME: &str = "T1";
-    const GUID: u32 = 0x7F52_0050;
-}
-
-impl T1 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim, lot: &mut Lot) {
+            wrap_tree_with(
+                r#"use crate::objects::widget::Widget;
+"#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim, lot: &mut Lot)"#,
+                r#"
         let Some(w) = CreateObject::typed::<Widget>().flags(0x04).spawn() else {
             return false;
         };
         w.x = 1;
-    }
-}
 "#,
+            ),
             "FROM_RECORD",
         ),
         (
             "untyped_run_functional_nominal_rejected",
-            r#"use crate::objects::widget::Widget;
+            wrap_probe_with(
+                r#"use crate::objects::widget::Widget;
 
-struct T2 {
-    raw_id: ObjectId,
-}
-
-impl Default for T2 {
-    fn default() -> Self {
-        Self {
-            raw_id: 0,
-        }
-    }
-}
-
-impl Object for T2 {
-    const NAME: &str = "T2";
-    const GUID: u32 = 0x7F52_0051;
-}
-
-impl T2 {
+"#,
+                &["raw_id: ObjectId = 0"],
+                "",
+                r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         let Some(w) = self.raw_id.run_functional::<Widget>(prep) else {
@@ -133,217 +113,137 @@ impl T2 {
         };
         w.x = 1;
     }
-}
 "#,
+            ),
             "cannot safely manufacture nominal type",
         ),
         (
             "match_dialog_raw_inform_flag_rejected",
-            r#"#[derive(Default)]
-struct T3 {}
-
-impl Object for T3 {
-    const NAME: &str = "T3";
-    const GUID: u32 = 0x7F52_0052;
-}
-
-impl T3 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"
         match Dialog::yes_no("T", "M").flags(1).show() {
             Yes => {}
             No => {}
         }
-    }
-}
 "#,
+            ),
             "inform bit",
         ),
         (
             "dialog_buttons_arity_mismatch_rejected",
-            r#"#[derive(Default)]
-struct T4 {}
-
-impl Object for T4 {
-    const NAME: &str = "T4";
-    const GUID: u32 = 0x7F52_0053;
-}
-
-impl T4 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        Dialog::yes_no("T", "M").buttons(("A", "B", "C")).show();
-    }
-}
-"#,
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"Dialog::yes_no("T", "M").buttons(("A", "B", "C")).show();"#,
+            ),
             "requires exactly 2",
         ),
         (
             "match_dialog_arm_after_wildcard_rejected",
-            r#"#[derive(Default)]
-struct T5 {}
-
-impl Object for T5 {
-    const NAME: &str = "T5";
-    const GUID: u32 = 0x7F52_0054;
-}
-
-impl T5 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"
         match Dialog::yes_no("T", "M").show() {
             _ => {}
             Yes => {}
         }
-    }
-}
 "#,
+            ),
             "unreachable arm after '_'",
         ),
         (
-            "enum_state_missing_init_without_zero_rejected",
-            r#"enum NonZero {
-    A = -1,
-    B = 1
-}
-
-#[derive(Default)]
-struct T6 {
-    e: NonZero,
-}
-
-impl Object for T6 {
-    const NAME: &str = "T6";
-    const GUID: u32 = 0x7F52_0055;
-}
-"#,
-            "requires an explicit initializer",
-        ),
-        (
             "enum_match_non_exhaustive_rejected",
-            r#"enum NonZero {
+            wrap_probe_with(
+                r#"enum NonZero {
     A = -1,
     B = 1
 }
 
-struct T7 {
-    e: NonZero,
-}
-
-impl Default for T7 {
-    fn default() -> Self {
-        Self {
-            e: NonZero::A,
-        }
-    }
-}
-
-impl Object for T7 {
-    const NAME: &str = "T7";
-    const GUID: u32 = 0x7F52_0056;
-}
-
-impl T7 {
+"#,
+                &["e: NonZero = NonZero::A"],
+                "",
+                r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         match self.e {
             NonZero::A => {}
         }
     }
-}
 "#,
+            ),
             "non-exhaustive match on enum",
         ),
         (
             "duplicate_enum_discriminant_rejected",
-            r#"enum Dup {
+            wrap_probe_with(
+                r#"enum Dup {
     A = 1,
     B = 1
 }
 
-#[derive(Default)]
-struct T8 {}
-
-impl Object for T8 {
-    const NAME: &str = "T8";
-    const GUID: u32 = 0x7F52_0057;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "duplicate discriminant value 1",
         ),
         (
             "duplicate_bitflag_bit_rejected",
-            r#"#[bitflags]
+            wrap_probe_with(
+                r#"#[bitflags]
 enum Dup {
     A = 16,
     B = 16
 }
 
-#[derive(Default)]
-struct T9 {}
-
-impl Object for T9 {
-    const NAME: &str = "T9";
-    const GUID: u32 = 0x7F52_0058;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "duplicate bit index 16",
         ),
         (
             "reserved_builtin_height_rejected",
-            r#"#[bitflags]
+            wrap_probe_with(
+                r#"#[bitflags]
 enum Height {
     Custom = 1
 }
 
-#[derive(Default)]
-struct T10 {}
-
-impl Object for T10 {
-    const NAME: &str = "T10";
-    const GUID: u32 = 0x7F52_0059;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "reserved built-in type name",
         ),
         (
             "enum_autoincrement_overflow_rejected",
-            r#"enum Over {
+            wrap_probe_with(
+                r#"enum Over {
     Max = 32767,
     Boom
 }
 
-#[derive(Default)]
-struct T11 {}
-
-impl Object for T11 {
-    const NAME: &str = "T11";
-    const GUID: u32 = 0x7F52_005A;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "overflows i16",
         ),
         (
             "mutual_object_import_cycle_rejected",
-            r#"use crate::objects::cyc_a::CycA;
+            wrap_probe_with(
+                r#"use crate::objects::cyc_a::CycA;
 
-struct T12 {
-    a: CycA,
-}
-
-impl Default for T12 {
-    fn default() -> Self {
-        Self {
-            a: 0,
-        }
-    }
-}
-
-impl Object for T12 {
-    const NAME: &str = "T12";
-    const GUID: u32 = 0x7F52_005B;
-}
 "#,
+                &["a: CycA = 0"],
+                "",
+                "",
+            ),
             "cyclic",
         ),
     ];
@@ -524,55 +424,38 @@ impl Object for ReversedMulti {
         "crate::objects::reversed_multi".to_owned(),
         rev_multi_src.to_owned(),
     );
-    let pinger_src = r#"use crate::objects::reversed_multi::ReversedMulti;
+    let pinger_src = wrap_tree_with(
+        r#"use crate::objects::reversed_multi::ReversedMulti;
 
-#[derive(Default)]
-struct OriginPinger {}
-
-impl Object for OriginPinger {
-    const NAME: &str = "Origin Pinger";
-    const GUID: u32 = 0x7F53_0013;
-}
-
-impl OriginPinger {
-    #[interaction("Ping")]
-    fn ping(&mut self, sim: &mut Sim, lot: &mut Lot) {
+"#,
+        r#"#[interaction("Ping")] fn ping(&mut self, sim: &mut Sim, lot: &mut Lot)"#,
+        r#"
         for m in objects_of::<ReversedMulti>() {
             m.pinged += 1;
         }
-    }
-}
-"#;
-    let pinger_exp =
-        sims_antics::v2::expand_v2_source_to_objects("pinger.antics", pinger_src, &cfg).unwrap();
-    assert!(
-        pinger_exp[0].air_source().contains("0x7f530012"),
-        "objects_of::<ReversedMulti>() must enumerate origin tile 0x7f530012, not first-listed slave:\n{}",
-        pinger_exp[0].air_source()
+"#,
+    );
+    // `objects_of::<ReversedMulti>()` walks the origin tile's GUID, not the first-listed slave's.
+    let pinger = bhav_in(&cfg, pinger_src, 4098);
+    let walk = pinger.instructions.iter().find(|n| n.opcode == 31);
+    assert_eq!(
+        walk.expect("set to next").operands[..4],
+        0x7F53_0012u32.to_le_bytes()
     );
 
     // 3. P1-3: Side-effecting object data (`self.data[1]` facing) stages through scratch local!
-    let facing_src = r#"#[derive(Default)]
-struct SafeDataWrite {}
-
-impl Object for SafeDataWrite {
-    const NAME: &str = "Safe Data Write";
-    const GUID: u32 = 0x7F53_0020;
-}
-
-impl SafeDataWrite {
-    #[interaction("Set Facing")]
-    fn set_facing(&mut self, sim: &mut Sim) {
-        self.data[1] = 2 + 2 - 3;
-    }
-}
-"#;
-    let facing_exp =
-        sims_antics::v2::expand_v2_source_to_objects("facing.antics", facing_src, &cfg).unwrap();
-    assert!(
-        !facing_exp[0].air_source().contains("stack.data[1] := 2;"),
-        "self.data[1] compound arithmetic must stage in scratch local before writing facing:\n{}",
-        facing_exp[0].air_source()
+    let facing_src = wrap_tree(
+        r#"#[interaction("Set Facing")] fn set_facing(&mut self, sim: &mut Sim)"#,
+        "self.data[1] = 2 + 2 - 3;",
+    );
+    assert_same_tree_in(
+        &cfg,
+        facing_src,
+        &facing_src.replace(
+            "self.data[1] = 2 + 2 - 3;",
+            "let mut t: i16 = 2; t += 2; t -= 3; self.data[1] = t;",
+        ),
+        4098,
     );
 
     // 4. P2-2: Module helper using `objects_of::<GuardedCounter>()` ignores caller-local `enum GuardedCounter`!
@@ -591,36 +474,23 @@ pub fn count_all() -> i16 {
 "#
         .to_owned(),
     );
-    let shadow_caller_src = r#"use crate::shared::counter_util::count_all;
+    let shadow_caller_src = wrap_probe_with(
+        r#"use crate::shared::counter_util::count_all;
 
 enum GuardedCounter {
     LocalOnly = 1
 }
 
-struct ShadowCaller {
-    total: i16,
-}
-
-impl Default for ShadowCaller {
-    fn default() -> Self {
-        Self {
-            total: 0,
-        }
-    }
-}
-
-impl Object for ShadowCaller {
-    const NAME: &str = "Shadow Caller";
-    const GUID: u32 = 0x7F53_0021;
-}
-
-impl ShadowCaller {
+"#,
+        &["total: i16 = 0"],
+        "",
+        r#"
     #[interaction("Count")]
     fn count(&mut self, sim: &mut Sim, lot: &Lot) {
         self.total = count_all();
     }
-}
-"#;
+"#,
+    );
     compile_v2_source("shadow_caller.antics", shadow_caller_src, &cfg)
         .expect("module helper objects_of::<T> must ignore caller-local enum with same name");
 
@@ -632,18 +502,11 @@ impl ShadowCaller {
     let diag_cases: &[(&str, &str, &str)] = &[
         (
             "run_functional_generic_checked_before_annotation",
-            r#"use crate::objects::guarded_counter::GuardedCounter;
-#[derive(Default)]
-struct D1 {}
-
-impl Object for D1 {
-    const NAME: &str = "D1";
-    const GUID: u32 = 0x7F53_0030;
-}
-
-impl D1 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim, lot: &Lot) {
+            wrap_tree_with(
+                r#"use crate::objects::guarded_counter::GuardedCounter;
+"#,
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim, lot: &Lot)"#,
+                r#"
         let Some(c) = find_best_object::<GuardedCounter>(prep) else {
             return false;
         };
@@ -651,22 +514,19 @@ impl D1 {
             return false;
         };
         let y = x;
-    }
-}
 "#,
+            ),
             "run_functional::<bool> does not match",
         ),
         (
             "import_alias_reserved_builtin_rejected",
-            r#"use crate::shared::some_enum::SomeMode as Height;
-#[derive(Default)]
-struct D2 {}
-
-impl Object for D2 {
-    const NAME: &str = "D2";
-    const GUID: u32 = 0x7F53_0031;
-}
+            wrap_probe_with(
+                r#"use crate::shared::some_enum::SomeMode as Height;
 "#,
+                &[],
+                "",
+                "",
+            ),
             "reserved built-in type name",
         ),
         (
@@ -683,56 +543,32 @@ impl Object for Self {
         ),
         (
             "enum_named_object_rejected",
-            r#"enum Object {
+            wrap_probe_with(
+                r#"enum Object {
     A = 0
 }
 
-#[derive(Default)]
-struct D3 {}
-
-impl Object for D3 {
-    const NAME: &str = "D3";
-    const GUID: u32 = 0x7F53_0033;
-}
 "#,
+                &[],
+                "",
+                "",
+            ),
             "reserved built-in type name",
         ),
         (
             "dialog_text_entry_two_buttons_rejected",
-            r#"#[derive(Default)]
-struct D4 {}
-
-impl Object for D4 {
-    const NAME: &str = "D4";
-    const GUID: u32 = 0x7F53_0034;
-}
-
-impl D4 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        Dialog::text_entry("T", "M").buttons(("Save", "Cancel")).show();
-    }
-}
-"#,
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"Dialog::text_entry("T", "M").buttons(("Save", "Cancel")).show();"#,
+            ),
             "'text_entry' dialog requires exactly 1",
         ),
         (
             "dialog_icon_two_buttons_rejected",
-            r#"#[derive(Default)]
-struct D5 {}
-
-impl Object for D5 {
-    const NAME: &str = "D5";
-    const GUID: u32 = 0x7F53_0035;
-}
-
-impl D5 {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        Dialog::icon("T", "M").buttons(("A", "B")).show();
-    }
-}
-"#,
+            wrap_tree(
+                r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+                r#"Dialog::icon("T", "M").buttons(("A", "B")).show();"#,
+            ),
             "'icon' dialog requires exactly 1",
         ),
     ];

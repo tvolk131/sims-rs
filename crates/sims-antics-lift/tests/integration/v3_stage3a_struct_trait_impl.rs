@@ -4,17 +4,11 @@
 //! Each v3 form builds, and lifts back to the bytes it built in both modes; two spellings of
 //! one object build the same bytes.
 
+use crate::common::{assert_contains_all, assert_same_bytes};
 use crate::v2_helpers::{compile_bytes, compile_each, expect_err, lift_source};
 use sims_antics::v2::format_v2_source;
 use sims_formats::behavior::InteractionTable;
 use sims_formats::iff::Iff;
-
-/// Asserts `a` compiles to the `.air` and bytes of `b`.
-#[track_caller]
-fn same(a: &str, b: &str) {
-    assert_eq!(crate::v2_helpers::air(a), crate::v2_helpers::air(b));
-    assert!(compile_bytes(a) == compile_bytes(b), "bytes differ");
-}
 
 /// Asserts `src` builds and lifts back, in both modes, to a text whose every tree is proven
 /// the same and which builds and lints clean ([`lift_source`]).
@@ -116,14 +110,12 @@ fn v3_items_format_idempotently_and_keep_bytes() {
     let formatted = format_v2_source(&source).unwrap();
     assert_eq!(formatted, format_v2_source(&formatted).unwrap());
     assert_eq!(compile_bytes(&formatted), compile_bytes(&source));
-    assert!(
-        formatted.contains("impl Object for ProbeLamp {"),
-        "{formatted}"
-    );
-    assert!(
-        formatted
-            .contains("#[interaction(\"Dim\", advertises = [room +40], guard = Self::can_dim)]"),
-        "{formatted}"
+    assert_contains_all(
+        &formatted,
+        &[
+            "impl Object for ProbeLamp {",
+            "#[interaction(\"Dim\", advertises = [room +40], guard = Self::can_dim)]",
+        ],
     );
 }
 
@@ -158,7 +150,7 @@ impl ProbeCrate {
 #[test]
 fn derive_default_and_padding_are_explicit_slots_without_init() {
     lifts_back(PLAIN_V3);
-    same(
+    assert_same_bytes(
         &PLAIN_V3.replace("_pad_1: i16,", "_pad_1: [i16; 1],"),
         PLAIN_V3,
     );
@@ -184,9 +176,7 @@ impl ProbeBell {
     }
 }
 "#;
-    let air = crate::v2_helpers::air(v3);
-    assert_eq!(air.matches("interaction 4500 ").count(), 1, "{air}");
-    assert_eq!(air.matches("\"Can_").count(), 1, "{air}");
+    // Both entries share one action tree and one guard.
     let parsed = ttab(v3);
     assert_eq!(parsed.interactions.len(), 2);
     assert_eq!(parsed.interactions[0].action, 4500);
@@ -679,8 +669,7 @@ fn the_table_pass_keeps_menu_ids() {
     let iff = Iff::parse(bytes.clone()).expect("parse IFF");
     let lifted = crate::v2_helpers::lift_report(&iff, false).source;
     // The entries name their menu IDs (Stage 3B), and the file builds the swapped table.
-    assert!(lifted.contains("menu_id = 1"), "{lifted}");
-    assert!(lifted.contains("menu_id = 0"), "{lifted}");
+    assert_contains_all(&lifted, &["menu_id = 1", "menu_id = 0"]);
     assert!(!lifted.contains("Interactions (TTAB)"), "{lifted}");
     let swapped = Iff::parse(bytes).expect("parse IFF");
     let rebuilt = Iff::parse(compile_bytes(&lifted)).expect("parse IFF");

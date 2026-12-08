@@ -7,19 +7,15 @@
 //!
 //! Every source, name, GUID, and string in this file is synthetic.
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object, wrap_probe, wrap_probe_with};
 use crate::v2_helpers::compile_named;
 use crate::v2_helpers::expect_err_named;
 use sims_antics::v2::lift_syntax_scope;
-use sims_antics::v2::{
-    PackResolverConfig, expand_v2_source_to_objects, format_v2_source, is_v2_formatted,
-};
+use sims_antics::v2::{format_v2_source, is_v2_formatted};
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::lint_v2_source;
 use sims_formats::iff::Iff;
-
-fn cfg() -> PackResolverConfig {
-    PackResolverConfig::default()
-}
 
 #[test]
 fn impl_object_lifecycle_hooks_compile_format_lift_and_inherit() {
@@ -128,33 +124,30 @@ impl Base for DemoLamp {
         "expected 0 lint warnings, got: {diags:#?}"
     );
 
-    // Expanded .air: template init/load/reset/cleanup appended before child; child run overrides base run.
-    let air = expand_v2_source_to_objects("impl_object.antics", src, &cfg())
-        .expect("expand")
-        .remove(0)
-        .air_source();
-    let init_at = air.find("tree 4096 \"Init\"").expect("Init tree");
-    let run_at = air.find("tree 4097 \"Main\"").expect("Main tree");
-    let init_air = &air[init_at..run_at];
-    assert!(
-        init_air.contains("my.attr[0] := 1;"),
-        "base init missing:\n{init_air}"
-    );
-    assert!(
-        init_air.contains("my.attr[1] := 2;"),
-        "child init missing:\n{init_air}"
-    );
-    let run_end = air[run_at..].find("\n}").unwrap() + run_at;
-    let run_air = &air[run_at..run_end];
-    assert!(run_air.contains("idle(5)"), "child run missing:\n{run_air}");
-    assert!(
-        !run_air.contains("idle(99)"),
-        "base run should be overridden:\n{run_air}"
-    );
-
-    // `self.init()?` lowers to `call 4096(temps)`.
-    let reinit_at = air.find("tree 4301 \"Reinit\"").expect("Reinit tree");
-    assert!(air[reinit_at..].contains("call 4096(temps)"), "{air}");
+    // The template's init runs before the child's, and the child's run replaces the template's:
+    // both trees build as an object without the template's hooks writing it all in its own.
+    let flat = src
+        .replace(
+            "    fn init(&mut self) {\n        self.base_ticks = 1;\n    }\n\n",
+            "",
+        )
+        .replace(
+            "    fn run(&mut self) {\n        loop {\n            sleep(99);\n        }\n    }\n\n",
+            "",
+        )
+        .replace(
+            "        self.extra = 2;\n        return true;",
+            "        self.base_ticks = 1;\n        self.extra = 2;\n        return true;",
+        );
+    let flat = compile_named("impl_object_flat.antics", &flat);
+    for id in [4096, 4097] {
+        assert_eq!(
+            format!("{:?}", compiled.behaviors[&id]),
+            format!("{:?}", flat.behaviors[&id])
+        );
+    }
+    // `self.init()?` calls tree 4096.
+    assert_eq!(compiled.behaviors[&4301].instructions[0].opcode, 4096);
 
     // Lifter emits single `impl Object for DemoLamp { ... }` with `fn init(&mut self)` / `fn run(&mut self)`
     // and accurate `&self` vs `&mut self` receivers.
@@ -177,31 +170,16 @@ impl Base for DemoLamp {
         "{}",
         report.source
     );
-    assert!(
-        report.source.contains("fn init(&mut self) -> bool {"),
-        "{}",
-        report.source
-    );
-    assert!(
-        report.source.contains("fn run(&mut self) {"),
-        "{}",
-        report.source
-    );
-    assert!(
-        report.source.contains("fn bump(&mut self) {"),
-        "{}",
-        report.source
-    );
-    assert!(
-        report.source.contains("fn read_only(&self) -> bool {"),
-        "{}",
-        report.source
-    );
-    assert!(report.source.contains("self.init()?;"), "{}", report.source);
-    assert!(
-        report.source.contains("            self.bump();\n"),
-        "{}",
-        report.source
+    assert_contains_all(
+        &report.source,
+        &[
+            "fn init(&mut self) -> bool {",
+            "fn run(&mut self) {",
+            "fn bump(&mut self) {",
+            "fn read_only(&self) -> bool {",
+            "self.init()?;",
+            "            self.bump();\n",
+        ],
     );
     assert!(is_v2_formatted(&report.source).expect("lifted formatted"));
 }
@@ -428,20 +406,15 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     );
 
     // `let _ = self.method()` allocates zero locals for both bool helpers and `#[bhav]` trees.
-    let discard_air = expand_v2_source_to_objects(
+    let discard = compile_named(
         "discard_self.antics",
         &wrap(
             "    fn is_pos(&self) -> bool { self.n > 0 }\n    \
              #[bhav] fn probe(&self) -> bool { self.n == 1 }\n    \
              #[bhav(id = 4300)] fn go(&self) { let _ = self.is_pos(); let _ = self.probe(); }",
         ),
-        &cfg(),
-    )
-    .expect("expand discard_self")
-    .remove(0)
-    .air_source();
-    let go_at = discard_air.find("tree 4300").expect("tree 4300");
-    assert!(!discard_air[go_at..].contains("let "), "{discard_air}");
+    );
+    assert_eq!(discard.behaviors[&4300].locals, 0);
 }
 
 #[test]
@@ -603,56 +576,35 @@ impl MutEnforcement {{
     // itself is read-only), and allowed when `fn init(&self)` has only `#[slot(N)]` uninitialized states.
     expect_err_named(
         "ro_calls_init_with_state_init",
-        r#"struct InitMut {
-    count: i16,
-}
-
-impl Default for InitMut {
-    fn default() -> Self {
-        Self {
-            count: 5,
-        }
-    }
-}
-
-impl Object for InitMut {
-    const NAME: &str = "Init Mut";
-    const GUID: u32 = 0x7F95_0010;
-
+        wrap_probe(
+            &["count: i16 = 5"],
+            r#"
     fn init(&self) {}
-}
-
-impl InitMut {
+"#,
+            r#"
     #[bhav] fn check(&self) {
         self.init()?;
     }
-}
 "#,
+        ),
         "cannot call '&mut self' method 'init'",
     );
     compile_named(
         "ro_calls_pure_init_ok",
-        r#"#[derive(Default)]
-struct InitPure {
-    attr_0: i16,
-}
-
-impl Object for InitPure {
-    const NAME: &str = "Init Pure";
-    const GUID: u32 = 0x7F95_0011;
-
+        wrap_probe(
+            &["attr_0: i16"],
+            r#"
     fn init(&self) -> bool {
         temp[0] = self.attr_0;
         return true;
     }
-}
-
-impl InitPure {
+"#,
+            r#"
     #[bhav] fn check(&self) {
         self.init()?;
     }
-}
 "#,
+        ),
     );
 }
 
@@ -717,11 +669,7 @@ impl ZeroAttrs {
 
     // Preserves `ATTRIBUTES: u16 = 0`, emits ONLY used `attr_N: i16` fields at their slots (padding
     // fills the gaps), and uses `self.attr_N`.
-    assert!(
-        report.source.contains("const ATTRIBUTES: u16 = 0;"),
-        "{}",
-        report.source
-    );
+    assert_contains_all(&report.source, &["const ATTRIBUTES: u16 = 0;"]);
     for used in [
         "struct ZeroAttrs {\n    attr_0: i16,\n    _pad_1: [i16; 2],\n    attr_3: i16,\n    _pad_4: [i16; 3],\n    attr_7: i16,\n}",
         "self.attr_0 = 1;",
@@ -765,24 +713,10 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
     // 1. In a Sim tree WITHOUT an explicit cursor (`explicit_stack_obj == false`), `self.<field>`
     //    follows `stack_obj`. Calling `self.bump(sim)` after moving `stack_obj = other;` is a
     //    compile error rather than silently splitting `self` between `other` and `__self_obj`.
-    let moved_self_call = r#"struct CursorSelf {
-    count: i16,
-}
-
-impl Default for CursorSelf {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for CursorSelf {
-    const NAME: &str = "Cursor Self";
-    const GUID: u32 = 0x7F95_0008;
-}
-
-impl CursorSelf {
+    let moved_self_call = wrap_probe(
+        &["count: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
@@ -794,8 +728,8 @@ impl CursorSelf {
             stack_obj.attr[0] = 1;
         }
     }
-}
-"#;
+"#,
+    );
     expect_err_named(
         "cursor_self_after_move",
         moved_self_call,
@@ -804,24 +738,10 @@ impl CursorSelf {
 
     // Restoring `stack_obj = self;` or `stack_obj = saved;` lets `self.bump(sim)` compile directly
     // with zero cursor-swap instructions.
-    let restored_self_call = r#"struct CursorRestored {
-    count: i16,
-}
-
-impl Default for CursorRestored {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for CursorRestored {
-    const NAME: &str = "Cursor Restored";
-    const GUID: u32 = 0x7F95_000C;
-}
-
-impl CursorRestored {
+    let restored_self_call = wrap_probe(
+        &["count: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
@@ -836,43 +756,31 @@ impl CursorRestored {
         stack_obj = self;
         let _ = self.bump(sim);
     }
-}
-"#;
-    let expanded =
-        expand_v2_source_to_objects("cursor_restored.antics", restored_self_call, &cfg())
-            .expect("expand cursor_restored")
-            .remove(0)
-            .air_source();
-    let caller_at = expanded.find("tree 4301").expect("tree 4301");
-    let caller_air = &expanded[caller_at..];
-    assert!(
-        !caller_air.contains("stack_obj := stack_obj;")
-            && !caller_air.contains("__pre_stack_obj_")
-            && !caller_air.contains("__call_"),
-        "restored self.bump(sim) must not emit no-op swap or temp local:\n{caller_air}"
+"#,
+    );
+    // It builds as the calls on the cursor do.
+    assert_eq!(
+        format!(
+            "{:?}",
+            compile_named("cursor_restored.antics", restored_self_call).behaviors[&4301]
+        ),
+        format!(
+            "{:?}",
+            compile_named(
+                "cursor_restored_raw.antics",
+                &restored_self_call.replace("self.bump(sim)", "stack_obj.bump(sim)")
+            )
+            .behaviors[&4301]
+        )
     );
 
     // 2. In a Sim tree WITH an explicit cursor (`set_to_next`), `self.<field>` already routes
     //    through `__self_obj`, so `self.bump(sim)` wraps consistently through `__self_obj` and
     //    restores `stack_obj` on both exits, AND `let _ = self.bump(sim);` uses zero `__call_` locals.
-    let explicit_cursor_call = r#"struct ExplicitCursorSelf {
-    count: i16,
-}
-
-impl Default for ExplicitCursorSelf {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for ExplicitCursorSelf {
-    const NAME: &str = "Explicit Cursor Self";
-    const GUID: u32 = 0x7F95_000D;
-}
-
-impl ExplicitCursorSelf {
+    let explicit_cursor_call = wrap_probe(
+        &["count: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
@@ -891,49 +799,36 @@ impl ExplicitCursorSelf {
         let _ = self.bump(sim);
         stack_obj.attr[0] = 1;
     }
-}
-"#;
-    let expanded =
-        expand_v2_source_to_objects("explicit_cursor.antics", explicit_cursor_call, &cfg())
-            .expect("expand explicit_cursor")
-            .remove(0)
-            .air_source();
-    let caller_at = expanded.find("tree 4301").expect("tree 4301");
-    let discard_at = expanded.find("tree 4302").expect("tree 4302");
-    let caller_air = &expanded[caller_at..discard_at];
-    let discard_air = &expanded[discard_at..];
-    assert!(
-        caller_air.contains("stack_obj := __self_obj;")
-            && caller_air.contains("stack_obj := __pre_stack_obj_"),
-        "explicit-cursor if self.bump(sim) must select __self_obj and restore stack_obj:\n{caller_air}"
+"#,
     );
-    assert!(
-        discard_air.contains("stack_obj := __self_obj;")
-            && discard_air.contains("stack_obj := __pre_stack_obj_")
-            && !discard_air.contains("__call_"),
-        "discarded explicit-cursor self.bump(sim) must restore stack_obj without __call_ local:\n{discard_air}"
+    // Each call goes through the saved self object and puts the cursor back after, as these
+    // spellings do; the discarded one keeps no result.
+    let by_hand = explicit_cursor_call
+        .replace(
+            "        let _ = SetToNext::all().step();\n        if self.bump(sim) {\n            self.count += 1;\n        }",
+            "        let s = stack_obj;\n        let _ = SetToNext::all().step();\n        let mut pre = stack_obj;\n        stack_obj = s;\n        let mut c: i16 = 0;\n        if stack_obj.bump(sim) {\n            c = 1;\n        }\n        stack_obj = pre;\n        if c != 0 {\n            pre = stack_obj;\n            stack_obj = s;\n            stack_obj.attr[0] += 1;\n            stack_obj = pre;\n        }",
+        )
+        .replace(
+            "        let _ = SetToNext::all().step();\n        let _ = self.bump(sim);",
+            "        let s = stack_obj;\n        let _ = SetToNext::all().step();\n        let pre = stack_obj;\n        stack_obj = s;\n        let _ = stack_obj.bump(sim);\n        stack_obj = pre;",
+        );
+    let (typed, by_hand) = (
+        compile_named("explicit_cursor.antics", explicit_cursor_call),
+        compile_named("explicit_cursor_raw.antics", &by_hand),
     );
+    for id in [4301, 4302] {
+        assert_eq!(
+            format!("{:?}", typed.behaviors[&id]),
+            format!("{:?}", by_hand.behaviors[&id])
+        );
+    }
 
     // 3. Before the first cursor move, `self.bump(sim)` emits NO no-op `stack_obj := stack_obj;`
     //    and NO `__pre_stack_obj_` save/restore (even if `stack_obj` moves later in the tree).
-    let before_move_call = r#"struct CursorBeforeMove {
-    count: i16,
-}
-
-impl Default for CursorBeforeMove {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for CursorBeforeMove {
-    const NAME: &str = "Cursor Before Move";
-    const GUID: u32 = 0x7F95_000E;
-}
-
-impl CursorBeforeMove {
+    let before_move_call = wrap_probe(
+        &["count: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
@@ -944,40 +839,16 @@ impl CursorBeforeMove {
         stack_obj = other;
         stack_obj.attr[0] = 1;
     }
-}
-"#;
-    let expanded =
-        expand_v2_source_to_objects("cursor_before_move.antics", before_move_call, &cfg())
-            .expect("expand cursor_before_move")
-            .remove(0)
-            .air_source();
-    let caller_at = expanded.find("tree 4301").expect("tree 4301");
-    let caller_air = &expanded[caller_at..];
-    assert!(
-        !caller_air.contains("stack_obj := stack_obj;")
-            && !caller_air.contains("__pre_stack_obj_")
-            && !caller_air.contains("__call_"),
-        "pre-move self.bump(sim) must not emit redundant swap or temp local:\n{caller_air}"
+"#,
     );
+    // The first node is the bare call, and nothing is saved.
+    let caller = &compile_named("cursor_before_move.antics", before_move_call).behaviors[&4301];
+    assert_eq!((caller.locals, caller.instructions[0].opcode), (0, 4300));
 
-    let stack_call = r#"struct CursorStackObj {
-    count: i16,
-}
-
-impl Default for CursorStackObj {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for CursorStackObj {
-    const NAME: &str = "Cursor StackObj";
-    const GUID: u32 = 0x7F95_000B;
-}
-
-impl CursorStackObj {
+    let stack_call = wrap_probe(
+        &["count: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
@@ -990,17 +861,12 @@ impl CursorStackObj {
         }
         stack_obj.bump(sim)?;
     }
-}
-"#;
-    let expanded = expand_v2_source_to_objects("cursor_stack.antics", stack_call, &cfg())
-        .expect("expand cursor_stack")
-        .remove(0)
-        .air_source();
-    let caller_at = expanded.find("tree 4301").expect("tree 4301");
-    let caller_air = &expanded[caller_at..];
-    assert!(
-        !caller_air.contains("__self_obj"),
-        "stack_obj.bump(sim) must not emit __self_obj swap:\n{caller_air}"
+"#,
+    );
+    // `stack_obj.bump(sim)` saves no self object.
+    assert_eq!(
+        compile_named("cursor_stack.antics", stack_call).behaviors[&4301].locals,
+        0
     );
     let diags = lint_v2_source(stack_call, "cursor_stack.antics").expect("lint cursor_stack");
     assert!(
@@ -1010,30 +876,16 @@ impl CursorStackObj {
         "stack_obj.bump(sim) must not warn: {diags:#?}"
     );
 
-    let dirty_field = r#"struct ClobberField {
-    count: i16,
-}
-
-impl Default for ClobberField {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for ClobberField {
-    const NAME: &str = "Clobber Field";
-    const GUID: u32 = 0x7F95_0009;
-}
-
-impl ClobberField {
+    let dirty_field = wrap_probe(
+        &["count: i16 = 0"],
+        "",
+        r#"
     #[bhav] fn caller(&self, sim: &mut Sim, other: ObjectId) {
         stack_obj = other;
         temp[0] = self.count;
     }
-}
-"#;
+"#,
+    );
     let diags = lint_v2_source(dirty_field, "clobber_field.antics").expect("lint dirty field");
     assert!(
         diags
@@ -1042,21 +894,14 @@ impl ClobberField {
         "self.count read after stack_obj clobber must still warn: {diags:#?}"
     );
 
-    let dirty_builtin = r#"#[derive(Default)]
-struct ClobberBuiltin {}
-
-impl Object for ClobberBuiltin {
-    const NAME: &str = "Clobber Builtin";
-    const GUID: u32 = 0x7F95_000A;
-}
-
-impl ClobberBuiltin {
+    let dirty_builtin = wrap_object(
+        r#"
     #[bhav] fn caller(&mut self, sim: &mut Sim, lot: &mut Lot, other: ObjectId) {
         stack_obj = other;
         self.remove();
     }
-}
-"#;
+"#,
+    );
     let diags =
         lint_v2_source(dirty_builtin, "clobber_builtin.antics").expect("lint dirty builtin");
     assert!(
@@ -1236,15 +1081,8 @@ fn round1_review_regressions_exhaustive() {
     // After moving `stack_obj = other;` unconditionally, mutating `stack_obj` is allowed under `&self`!
     compile_named(
         "sim_ro_after_move_ok",
-        r#"#[derive(Default)]
-struct AliasSimMoved {}
-
-impl Object for AliasSimMoved {
-    const NAME: &str = "Alias Sim Moved";
-    const GUID: u32 = 0x7F95_0023;
-}
-
-impl AliasSimMoved {
+        wrap_object(
+            r#"
     #[bhav] fn mut_sim(&mut self, sim: &mut Sim) {
         self.attr[0] = 1;
     }
@@ -1255,8 +1093,8 @@ impl AliasSimMoved {
         stack_obj.remove();
         stack_obj.mut_sim(sim);
     }
-}
 "#,
+        ),
     );
 
     // 3. Receiverless associated helper preserves caller's `&self` restriction (including raw,
@@ -1305,15 +1143,8 @@ impl AliasSimMoved {
     //    infers `&mut self` for both callers.
     expect_err_named(
         "inherit_mut_me_from_ro_obj",
-        r#"#[derive(Default)]
-struct InheritObj {}
-
-impl Object for InheritObj {
-    const NAME: &str = "Inherit Obj";
-    const GUID: u32 = 0x7F95_0025;
-}
-
-impl InheritObj {
+        wrap_object(
+            r#"
     #[bhav()] fn shared(me: &mut Actor) {
         me.attr[0] = 1;
     }
@@ -1321,21 +1152,14 @@ impl InheritObj {
     #[bhav] fn check(&self) {
         shared(me);
     }
-}
 "#,
+        ),
         "takes 'me' and mutates it",
     );
     expect_err_named(
         "inherit_mut_stack_from_ro_sim",
-        r#"#[derive(Default)]
-struct InheritSim {}
-
-impl Object for InheritSim {
-    const NAME: &str = "Inherit Sim";
-    const GUID: u32 = 0x7F95_0026;
-}
-
-impl InheritSim {
+        wrap_object(
+            r#"
     #[bhav()] fn shared(me: &mut Actor) {
         stack_obj.attr[0] = 1;
     }
@@ -1343,21 +1167,14 @@ impl InheritSim {
     #[bhav] fn check(&self, sim: &mut Sim) {
         shared(sim);
     }
-}
 "#,
+        ),
         "mutates 'stack_obj'",
     );
     expect_err_named(
         "inherit_calls_mut_sim_from_ro_sim",
-        r#"#[derive(Default)]
-struct InheritSimCall {}
-
-impl Object for InheritSimCall {
-    const NAME: &str = "Inherit Sim Call";
-    const GUID: u32 = 0x7F95_0027;
-}
-
-impl InheritSimCall {
+        wrap_object(
+            r#"
     #[bhav] fn mut_sim(&mut self, sim: &mut Sim) {
         self.attr[0] = 1;
     }
@@ -1369,25 +1186,20 @@ impl InheritSimCall {
     #[bhav] fn check(&self, sim: &mut Sim) {
         shared(sim);
     }
-}
 "#,
+        ),
         "mutates 'stack_obj'",
     );
     // Lifter infers `&mut self` for both ObjectSelf and SimOnObject callers of a mutating
     // `context = inherit` tree, and compiles cleanly!
-    let inherit_lift_src = r#"#[derive(Default)]
-struct InheritLift {}
-
-impl Object for InheritLift {
-    const NAME: &str = "Inherit Lift";
-    const GUID: u32 = 0x7F95_0028;
-
+    let inherit_lift_src = wrap_probe(
+        &[],
+        r#"
     fn run(&mut self) {
         self.obj_caller()?;
     }
-}
-
-impl InheritLift {
+"#,
+        r#"
     #[bhav(id = 4300)] fn shared(me: &mut Actor) -> bool {
         me.attr[0] = 1;
         stack_obj.attr[0] = 2;
@@ -1410,21 +1222,15 @@ impl InheritLift {
         temp[0] = sim.age;
         self.sim_caller(sim)?;
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("inherit_lift.antics", inherit_lift_src);
     let iff = Iff::parse(compiled.iff_bytes).expect("parse inherit iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(report.compiled, "{}", report.source);
-    assert!(
-        report.source.contains("fn shared(me: &mut Actor)"),
-        "{}",
-        report.source
-    );
-    assert!(
-        report.source.contains("fn obj_caller(&mut self)"),
-        "{}",
-        report.source
+    assert_contains_all(
+        &report.source,
+        &["fn shared(me: &mut Actor)", "fn obj_caller(&mut self)"],
     );
     assert!(
         report
@@ -1436,22 +1242,9 @@ impl InheritLift {
 
     // 5. Full 5-hook `impl Object` (`init`/`run`/`load`/`reset`/`cleanup`) lifts all 5 hooks into
     //    `impl Object` and supports `self.load()`/`self.reset()`/`self.cleanup()`.
-    let five_hooks = r#"struct FiveHooks {
-    count: i16,
-}
-
-impl Default for FiveHooks {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for FiveHooks {
-    const NAME: &str = "Five Hooks";
-    const GUID: u32 = 0x7F95_0029;
-
+    let five_hooks = wrap_probe(
+        &["count: i16 = 0"],
+        r#"
     #[id(4096)]
     fn init(&mut self) {
         self.count = 1;
@@ -1481,17 +1274,16 @@ impl Object for FiveHooks {
         self.count = 4;
         return true;
     }
-}
-
-impl FiveHooks {
+"#,
+        r#"
     #[bhav(id = 4300)]
     fn call_all(&mut self) {
         self.load()?;
         self.reset()?;
         self.cleanup()?;
     }
-}
-"#;
+"#,
+    );
     let compiled = compile_named("five_hooks.antics", five_hooks);
     let iff = Iff::parse(compiled.iff_bytes).expect("parse five_hooks iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
@@ -1522,36 +1314,18 @@ impl FiveHooks {
     // 6. Declaration collisions against built-in `self.*` methods and declared `impl Object` hooks.
     expect_err_named(
         "collide_builtin_refresh",
-        r#"#[derive(Default)]
-struct CollideRefresh {}
-
-impl Object for CollideRefresh {
-    const NAME: &str = "Collide Refresh";
-    const GUID: u32 = 0x7F95_002A;
-}
-
-impl CollideRefresh {
-    #[bhav] fn refresh(&mut self) {}
-}
-"#,
+        wrap_object("#[bhav] fn refresh(&mut self) {}"),
         "collides with built-in 'self.refresh()' method",
     );
     expect_err_named(
         "collide_helper_init",
-        r#"#[derive(Default)]
-struct CollideHelperInit {}
-
-impl Object for CollideHelperInit {
-    const NAME: &str = "Collide Helper Init";
-    const GUID: u32 = 0x7F95_002B;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&self) {}
-}
-
-impl CollideHelperInit {
-    fn init(&self) {}
-}
 "#,
+            "fn init(&self) {}",
+        ),
         "collides with lifecycle hook 'impl Object { fn init(...) }'",
     );
 
@@ -1559,20 +1333,13 @@ impl CollideHelperInit {
     //    (in object, template, and free module scope).
     expect_err_named(
         "unused_obj_helper_self",
-        r#"#[derive(Default)]
-struct UnusedObj {}
-
-impl Object for UnusedObj {
-    const NAME: &str = "Unused Obj";
-    const GUID: u32 = 0x7F95_002C;
-}
-
-impl UnusedObj {
+        wrap_object(
+            r#"
     fn unused() -> i16 {
         self.attr[0]
     }
-}
 "#,
+        ),
         "method 'unused' accesses 'self' without a receiver",
     );
     expect_err_named(
@@ -1597,18 +1364,16 @@ impl Base for UnusedTpl {}
     );
     expect_err_named(
         "unused_free_helper_self",
-        r#"fn unused() -> i16 {
+        wrap_probe_with(
+            r#"fn unused() -> i16 {
     self.attr[0]
 }
 
-#[derive(Default)]
-struct UnusedFree {}
-
-impl Object for UnusedFree {
-    const NAME: &str = "Unused Free";
-    const GUID: u32 = 0x7F95_002E;
-}
 "#,
+            &[],
+            "",
+            "",
+        ),
         "'self' is not available in a free function",
     );
 
@@ -1651,18 +1416,15 @@ impl Base for DerivedPos {
     // 9. Stale `"init/main"` diagnostic wording is updated.
     expect_err_named(
         "sim_in_run_msg",
-        r#"#[derive(Default)]
-struct RunMsg {}
-
-impl Object for RunMsg {
-    const NAME: &str = "Run Msg";
-    const GUID: u32 = 0x7F95_0030;
-
+        wrap_probe(
+            &[],
+            r#"
     fn run(&self) {
         temp[0] = sim.age;
     }
-}
 "#,
+            "",
+        ),
         "in an object lifecycle hook ('impl Object')",
     );
 }

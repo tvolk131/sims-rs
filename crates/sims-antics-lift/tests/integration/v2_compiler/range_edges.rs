@@ -1,6 +1,7 @@
 //! Range edges, folded loops, stack-object saves, shadowed builtins and local slots.
 
 use super::*;
+use crate::common::wrap_probe;
 
 const RANGE_EDGES_V2: &str = r#"struct EdgeFrame {
     e1: i16,
@@ -138,46 +139,29 @@ fn range_edges_and_folded_loops_run_live() {
         "while 1 == 1 is a loop; while 1 == 2 never runs"
     );
 
-    let expanded =
-        sims_antics::v2::expand_v2_source_to_objects("edges.antics", RANGE_EDGES_V2, &cfg)
-            .expect("expand edge frame");
-    let air = &expanded[0].air_source();
     // A literal range that runs counts bottom-tested, from its first value: the exclusive
-    // start at the minimum needs no wrap below it.
-    assert!(
-        air.contains(
-            "__v_i_0 := -32768;\n    while true {\n        my.attr[6] += 1;\n        if !__v_i_0 inc_lt -32765 {"
-        ),
-        "{air}"
+    // start at the minimum needs no wrap below it. A constant-true loop is a plain loop, and a
+    // constant-false one leaves nothing.
+    assert_same_tree(
+        RANGE_EDGES_V2,
+        &RANGE_EDGES_V2
+            .replace(
+                "for i in -32768..-32765 {\n            self.e7 += 1;\n        }",
+                "let mut i: i16 = -32768;\n        loop {\n            self.e7 += 1;\n            if !inc_lt(&mut i, -32765) {\n                break;\n            }\n        }",
+            )
+            .replace("while 1 == 1 {", "loop {")
+            .replace("        while 1 == 2 {\n            self.e12 = 99;\n        }\n", ""),
+        4096,
     );
-    assert!(
-        !air.contains("99"),
-        "a constant-false loop emits nothing:\n{air}"
-    );
-    assert!(!air.contains("1 == 1") && !air.contains("1 == 2"), "{air}");
 }
 
 #[test]
 fn stack_obj_review_cases_keep_the_self_save() {
     let cfg = PackResolverConfig::default();
-    let src = r#"struct StackCases {
-    n: i16,
-}
-
-impl Default for StackCases {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for StackCases {
-    const NAME: &str = "Stack Cases";
-    const GUID: u32 = 0x7F40_0031;
-}
-
-impl StackCases {
+    let src = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     fn set_obj(x: &mut ObjectId) {
         *x = 0;
     }
@@ -203,51 +187,41 @@ impl StackCases {
             sleep(1);
         }
     }
-}
-"#;
-    compile_v2_source("stack.antics", src, &cfg).expect("compile stack cases");
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("stack.antics", src, &cfg)
-        .expect("expand stack cases");
-    let air = &expanded[0].air_source();
-    for tree in [
-        // Nothing reads the save after the raw step (a raw block leaves `stack_obj` where it
-        // put it), so it is dropped.
-        "\"Raw Step\" {\n    if stack_obj inc_lt 3 { }\n    stack.attr[0] := 1;",
-        // The user's own `stack_obj` write stands; the self save is unread and dropped.
-        "\"Borrow\" {\n    stack_obj := 0;\n    stack.attr[0] := 2;",
-    ] {
-        assert!(air.contains(tree), "missing {tree}:\n{air}");
-    }
+"#,
+    );
+    // Nothing reads the save after the raw step (a raw block leaves `stack_obj` where it put
+    // it), so it is dropped; in `Borrow` the user's own `stack_obj` write stands and the self
+    // save is unread and dropped.
+    let obj = compile_v2_source("stack.antics", src, &cfg).expect("compile stack cases");
+    assert_eq!(
+        (obj.behaviors[&4300].locals, obj.behaviors[&4301].locals),
+        (0, 0)
+    );
+    assert_same_tree(
+        src,
+        &src.replace("set_obj(&mut stack_obj);", "stack_obj = 0;"),
+        4301,
+    );
     // A cancelled loop falls through to the deferred block and the tree's own return.
-    let cancel = &air[air.find("\"Cancel Defer\"").expect("cancel tree")..];
-    let after_loop = &cancel[cancel.find("idle(1);").expect("idle")..];
-    assert!(after_loop.contains("stack.attr[0] := 7;"), "{cancel}");
-    assert!(after_loop.contains("return true;"), "{cancel}");
+    let cancel = &obj.behaviors[&4302].instructions;
+    let last = cancel.len() - 1;
+    assert_eq!((cancel[last].on_true, cancel[last].on_false), (254, 254));
+    assert_eq!(
+        cancel[last].operands,
+        [0, 0, 7, 0, 0, 5, 1, 7],
+        "stack.attr[0] := 7"
+    );
 
     // User functions named like builtins keep winning in statement position too.
-    let src = r#"struct ShadowTwo {
-    n: i16,
-}
-
-impl Default for ShadowTwo {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for ShadowTwo {
-    const NAME: &str = "Shadow Two";
-    const GUID: u32 = 0x7F40_0032;
-
+    let src = wrap_probe(
+        &["n: i16 = 0"],
+        r#"
     fn init(&mut self) {
         self.animate(3);
         self.create_object(4);
     }
-}
-
-impl ShadowTwo {
+"#,
+        r#"
     fn animate(&mut self, x: i16) {
         self.n = x;
     }
@@ -255,14 +229,16 @@ impl ShadowTwo {
     fn create_object(&mut self, x: i16) {
         self.n = x + 10;
     }
-}
-"#;
-    let expanded = sims_antics::v2::expand_v2_source_to_objects("shadow2.antics", src, &cfg)
-        .expect("expand shadow two");
-    let air = &expanded[0].air_source();
-    assert!(air.contains("my.attr[0] := 3;"), "{air}");
-    assert!(!air.contains("animate("), "{air}");
-    assert!(!air.contains("create_object("), "{air}");
+"#,
+    );
+    assert_same_tree(
+        src,
+        &src.replace(
+            "self.animate(3);\n        self.create_object(4);",
+            "self.n = 3;\n        self.n = 4;\n        self.n += 10;",
+        ),
+        4096,
+    );
 }
 
 #[test]
@@ -276,12 +252,8 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     };
     let obj = |members: &str| obj_with("", members);
     let init = |body: &str| obj_with(&format!("    fn init(&mut self) {{ {body} }}"), "");
-    let expand = |name: &str, src: &str| {
+    let compiles = |name: &str, src: &str| {
         compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name}: {e}"));
-        sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
-            .unwrap_or_else(|e| panic!("{name}: {e}"))
-            .remove(0)
-            .air_source()
     };
     let expect_err = |name: &str, src: &str, needle: &str| {
         let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
@@ -292,28 +264,30 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     };
 
     // A user `fn animate` that writes stack_obj is followed by the clobber analysis.
-    let air = expand(
-        "shadow_clobber.antics",
-        &obj(
-            "    fn animate() {\n        stack_obj = 0;\n    }\n\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        animate();\n        self.n = 1;\n    }",
-        ),
+    let clobber = obj(
+        "    fn animate() {\n        stack_obj = 0;\n    }\n\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        animate();\n        self.n = 1;\n    }",
     );
     // The write stands (the self save it forced is unread, so the backend pass drops it).
-    assert!(
-        air.contains("stack_obj := 0;\n    stack.attr[0] := 1;"),
-        "{air}"
+    assert_same_tree(
+        &clobber,
+        &clobber.replace(
+            "        animate();\n        self.n",
+            "        stack_obj = 0;\n        self.n",
+        ),
+        4098,
     );
 
     // User functions win in value position and are not treated as local-writing builtins.
-    let air = expand(
-        "shadow_value.antics",
-        &obj_with(
-            "    fn init(&mut self) { let n: i16 = create_object(4); self.n = n; }",
-            "    fn create_object(x: i16) -> i16 { return x; }",
-        ),
+    let value = obj_with(
+        "    fn init(&mut self) { let n: i16 = create_object(4); self.n = n; }",
+        "    fn create_object(x: i16) -> i16 { return x; }",
     );
-    assert!(!air.contains("create_object("), "{air}");
-    expand(
+    assert_same_tree(
+        &value,
+        &value.replace("let n: i16 = create_object(4); self.n = n;", "self.n = 4;"),
+        4096,
+    );
+    compiles(
         "shadow_local.antics",
         &obj_with(
             "    fn init(&mut self) { for i in 0..3 { self.animate(i); } }",
@@ -322,29 +296,33 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     );
 
     // Builtin iterator names are only iterators in their call syntax.
-    expand(
+    compiles(
         "iter_name.antics",
         &init("let objects_by_guid: i16 = 1; for i in objects_by_guid..3 { self.n += i; }"),
     );
 
     // Discarded code does not shift later generated names.
-    let air = expand(
-        "dead_names.antics",
-        &init("while false { let dead = 1; } let live = 1; self.n = live; self.n += live;"),
+    let dead = init("while false { let dead = 1; } let live = 1; self.n = live; self.n += live;");
+    assert_same_tree(
+        &dead,
+        &dead.replace("while false { let dead = 1; } ", ""),
+        4096,
     );
-    assert!(air.contains("let __v_live_0 = 1;"), "{air}");
 
     // Modes that read a local name it.
-    let air = expand(
-        "create_local.antics",
+    let create = bhav_of(
         &obj(
             "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        let o: i16 = 0;\n        CreateObject::new(0x7F40_0041).at(local_pos).local(o).spawn_into_stack();\n    }",
         ),
+        4098,
     );
-    assert!(
-        air.contains("mode: local_pos, flags: 0x00, local: __v_o_0);"),
-        "{air}"
-    );
+    // Create Object (0x2a): mode `local_pos` (8), flags 0, and `o`'s word, local 0.
+    let node = create
+        .instructions
+        .iter()
+        .find(|n| n.opcode == 0x2a)
+        .expect("create");
+    assert_eq!(node.operands[4..7], [8, 0, 0]);
     expect_err(
         "create_local_missing.antics",
         &obj(

@@ -2,6 +2,9 @@
 //! the error exit (`panic!()`), `#[slot]` lets, `const` branch specialization and `#[context(inherit)]`.
 //! Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object, wrap_probe, wrap_tree};
+use crate::v2_helpers::lacks;
 use crate::v2_helpers::{compile_iff, has};
 use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics_lint::lint_v2_source;
@@ -64,14 +67,9 @@ fn relabel(iff: &Iff, id: u16, label: &str) -> Iff {
 
 #[test]
 fn lifecycle_trees_stay_blocks_with_their_header() {
-    let (lifted, trees) = lift(
-        r#"#[derive(Default)]
-struct FableKiln {}
-
-impl Object for FableKiln {
-    const NAME: &str = "Fable Kiln";
-    const GUID: u32 = 0x7E00_0120;
-
+    let (lifted, trees) = lift(wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     #[frame(args = 4, locals = 1)]
     fn run(&mut self) {
@@ -84,9 +82,9 @@ impl Object for FableKiln {
     fn init(&mut self) {
         temp[1] = 2;
     }
-}
 "#,
-    );
+        "",
+    ));
     has(
         &lifted,
         &[
@@ -146,27 +144,16 @@ impl FableSieve {
 
 #[test]
 fn builtin_locals_are_pinned_with_slot() {
-    let (lifted, _) = lift(
-        r#"#[derive(Default)]
-struct FablePlumb {}
-
-impl Object for FablePlumb {
-    const NAME: &str = "Fable Plumb";
-    const GUID: u32 = 0x7E00_0122;
-}
-
-impl FablePlumb {
-    #[bhav(id = 4300, locals = 3)]
-    fn pinned(&mut self) {
+    let (lifted, _) = lift(wrap_tree(
+        "#[bhav(id = 4300, locals = 3)] fn pinned(&mut self)",
+        r#"
         raw {
             local[2] := 14;
             find_location(mode: 1, flags: 1, local: 2);
         }
         temp[4] = 2;
-    }
-}
 "#,
-    );
+    ));
     has(
         &lifted,
         &[
@@ -274,16 +261,8 @@ impl FableScale {
 
 #[test]
 fn a_tree_both_contexts_call_is_written_inherit() {
-    let (lifted, _) = lift(
-        r#"#[derive(Default)]
-struct FableBell {}
-
-impl Object for FableBell {
-    const NAME: &str = "Fable Bell";
-    const GUID: u32 = 0x7E00_0125;
-}
-
-impl FableBell {
+    let (lifted, _) = lift(wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Ring", locals = 0)]
     fn ring(me: &mut Actor) {
         me.person[3] = 1;
@@ -301,9 +280,8 @@ impl FableBell {
         sim.motive[1] = 2;
         ring(sim);
     }
-}
 "#,
-    );
+    ));
     has(
         &lifted,
         &[
@@ -320,16 +298,8 @@ impl FableBell {
 
 #[test]
 fn argless_calls_between_sim_trees_name_the_sim() {
-    let (lifted, _) = lift(
-        r#"#[derive(Default)]
-struct FableLute {}
-
-impl Object for FableLute {
-    const NAME: &str = "Fable Lute";
-    const GUID: u32 = 0x7E00_0126;
-}
-
-impl FableLute {
+    let (lifted, _) = lift(wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Tune", locals = 0)]
     fn tune(&mut self, sim: &mut Sim) {
         sim.motive[1] = 2;
@@ -341,9 +311,8 @@ impl FableLute {
         sim.motive[3] = 1;
         self.tune(sim);
     }
-}
 "#,
-    );
+    ));
     has(&lifted, &["tune(sim)"]);
     assert!(!lifted.contains("raw"), "{lifted}");
 }
@@ -371,14 +340,9 @@ fn a_relabelled_lifecycle_tree_keeps_its_label() {
     // unless `#[bhav(label = ...)]` says otherwise: the lift keeps the label on the hook,
     // so the rebuilt tree has the original's name and both trees are proven.
     let iff = relabel(
-        &compile_iff(
-            r#"#[derive(Default)]
-struct FableClock {}
-
-impl Object for FableClock {
-    const NAME: &str = "Fable Clock";
-    const GUID: u32 = 0x7E00_0127;
-
+        &compile_iff(wrap_probe(
+            &[],
+            r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
@@ -388,9 +352,9 @@ impl Object for FableClock {
     fn init(&mut self) {
         temp[1] = 2;
     }
-}
 "#,
-        ),
+            "",
+        )),
         4200,
         "Tick",
     );
@@ -416,28 +380,14 @@ impl Object for FableClock {
 
 #[test]
 fn labels_keep_quotes_spaces_and_western_letters() {
-    let source = r#"#[derive(Default)]
-struct FableClock {}
-
-impl Object for FableClock {
-    const NAME: &str = "Fable Clock";
-    const GUID: u32 = 0x7E00_012D;
-}
-
-impl FableClock {
-    #[bhav(id = 4300, label = "A", locals = 0)]
-    fn a(&mut self) {
-        temp[0] = 1;
-    }
-}
-"#;
+    let source = wrap_tree(
+        r#"#[bhav(id = 4300, label = "A", locals = 0)] fn a(&mut self)"#,
+        "temp[0] = 1;",
+    );
     for label in ["Caf\u{e9} \"Test\"", "Grill ", "   "] {
         let (lifted, _) = lift_iff(&relabel(&compile_iff(source), 4300, label));
         let written = label.replace('"', "\\\"");
-        assert!(
-            lifted.contains(&format!("label = \"{written}\"")),
-            "{label:?}:\n{lifted}"
-        );
+        assert_contains_all(&lifted, &[&format!("label = \"{written}\"")]);
     }
     // A label the compiler cannot store (64 bytes) is cut to fit; the lift goes on.
     let long = format!("T{}", " ".repeat(62)) + "X";
@@ -451,22 +401,17 @@ impl FableClock {
 
 #[test]
 fn a_lifecycle_revision_is_kept() {
-    let (lifted, _) = lift(
-        r#"#[derive(Default)]
-struct FableLedger {}
-
-impl Object for FableLedger {
-    const NAME: &str = "Fable Ledger";
-    const GUID: u32 = 0x7E00_0128;
-
+    let (lifted, _) = lift(wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     #[frame(revision = 7)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
 "#,
-    );
+        "",
+    ));
     has(&lifted, &["revision = 7)]\n    fn run(&self) {"]);
 }
 
@@ -526,16 +471,8 @@ impl FableGauge {
 
 #[test]
 fn an_inherit_tree_reads_the_stack_objects_person_kind() {
-    let (lifted, _) = lift(
-        r#"#[derive(Default)]
-struct FableGong {}
-
-impl Object for FableGong {
-    const NAME: &str = "Fable Gong";
-    const GUID: u32 = 0x7E00_012B;
-}
-
-impl FableGong {
+    let (lifted, _) = lift(wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Ring", locals = 0)]
     fn ring(me: &mut Actor) {
         me.person[3] = 1;
@@ -552,9 +489,8 @@ impl FableGong {
         sim.motive[1] = 2;
         ring(sim);
     }
-}
 "#,
-    );
+    ));
     // The lift names the word `untyped_engine_field` suggests.
     has(&lifted, &["temp[0] = stack_obj.gender_kind;"]);
     assert!(!lifted.contains("raw {"), "{lifted}");
@@ -562,27 +498,16 @@ impl FableGong {
 
 #[test]
 fn a_beside_step_names_its_local() {
-    let (lifted, _) = lift(
-        r#"#[derive(Default)]
-struct FableHinge {}
-
-impl Object for FableHinge {
-    const NAME: &str = "Fable Hinge";
-    const GUID: u32 = 0x7E00_012C;
-}
-
-impl FableHinge {
-    #[bhav(id = 4300, locals = 3)]
-    fn near(&mut self, lot: &Lot) -> bool {
+    let (lifted, _) = lift(wrap_tree(
+        "#[bhav(id = 4300, locals = 3)] fn near(&mut self, lot: &Lot) -> bool",
+        r#"
         #[slot(2)] let side: i16 = 1;
         if !SetToNext::beside(side).step(&mut stack_obj) {
             return false;
         }
         return true;
-    }
-}
 "#,
-    );
+    ));
     has(
         &lifted,
         &[
@@ -597,15 +522,8 @@ impl FableHinge {
 fn a_tree_run_by_name_keeps_its_name_table() {
     // Run Tree By Name reads the name from this file's `STR#` 303: the lift writes the
     // table, and keeps the label of a hook the name finds.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_012E;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Pump"];
 
@@ -618,25 +536,20 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
-}
-"#;
+"#,
+    );
     let (lifted, _) = lift(source);
     has(&lifted, &["#[strings(id = 303", "\"Pump\","]);
     // `main` labelled `Tick` keeps its label: the name `Tick` still finds it.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_012F;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Tick"];
 
@@ -644,8 +557,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
-}
-"#;
+"#,
+    );
     let report = report(&relabel(&compile_iff(source), 4200, "Tick"));
     assert!(
         matches!(check_of(&report, 4301), TreeCheck::Identical)
@@ -689,15 +602,8 @@ fn a_tree_run_by_name_is_proven_only_with_the_tree_it_runs() {
     // deleted), so it is not proven; neither is a caller that runs it by name, nor
     // primitives that look up a fixed name (Go To Relative Position, Go To Routing
     // Slot, Reach) finding it.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0130;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[strings(id = 300, label = "Lines")]
     const LINES: &[&str] = &["A"];
     #[strings(id = 303, label = "Tree names")]
@@ -737,8 +643,8 @@ impl FableBellows {
     fn relative(&mut self) {
         raw { op 0x001b (0, 0, 0, 0, 0, 0, 0, 0); }
     }
-}
-"#;
+"#,
+    );
     let original = rebuild(
         &compile_iff(source),
         |c| {
@@ -768,20 +674,15 @@ impl FableBellows {
 fn a_lookup_tries_exact_names_before_ignoring_case() {
     // Labelled `mAiN`, the original's `main` is found for `Main` only after every file's
     // exact pass (a global `Main` would win); the lift keeps the label `mAiN`.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0131;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Main"];
 
@@ -789,8 +690,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
-}
-"#;
+"#,
+    );
     let report = report(&relabel(&compile_iff(source), 4200, "mAiN"));
     assert!(
         matches!(check_of(&report, 4301), TreeCheck::Identical)
@@ -804,15 +705,8 @@ impl FableBellows {
 fn a_deleted_last_chunk_names_its_tree() {
     // The VM keeps the last BHAV chunk of an ID, deleted or not, so this file's tree
     // 4300 is labelled `Gone`: the caller is proven only if the rebuilt file agrees.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0132;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Pump"];
 
@@ -825,8 +719,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let pump = iff.all(b"BHAV").find(|c| c.id == 4300).expect("pump");
     let gone = ChunkData {
@@ -918,26 +812,21 @@ fn with_callbacks(iff: &Iff, entries: &[(u16, u16)]) -> Iff {
 
 #[test]
 fn a_callback_tree_is_proven_only_where_the_rebuilt_object_runs_it() {
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0133;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) {
         temp[0] = 2;
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     // One tree as both `init` and `main`.
     let shared = with_callbacks(&iff, &[(0, 4200), (0, 4200)]);
@@ -966,15 +855,8 @@ impl FableBellows {
 fn a_functional_call_is_proven_with_the_callback_it_runs() {
     // Function 0 runs the stack object's callback 18 (`functional prep`'s action). The
     // lift registers the action and its guard again, so the call is proven.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0134;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[functional(prep, score = 10, guard = Self::can_prep)]
     fn prep(&mut self, sim: &mut Sim) -> i16 {
         return 3;
@@ -988,8 +870,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { op 0x0014 (0, 0, 0, 0, 0, 0, 0, 0); }
     }
-}
-"#;
+"#,
+    );
     let report = report(&compile_iff(source));
     assert!(
         report
@@ -1012,15 +894,8 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
     // a tree calls (they run with this object as their owner): with another link, no
     // tree of the object is proven, whatever it calls. Since v2.4 the lift writes the link
     // as `const SEMI_GLOBAL: &str = "Name";` when v2 can spell the name.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0135;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4301, label = "Caller", locals = 0)]
     fn caller(&mut self) {
         raw { op 0x2000 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
@@ -1030,8 +905,8 @@ impl FableBellows {
     fn plain(&mut self) {
         temp[0] = 1;
     }
-}
-"#;
+"#,
+    );
     let glob = |data: &[u8]| ChunkData {
         tag: *b"GLOB",
         id: 128,
@@ -1065,11 +940,7 @@ impl FableBellows {
     // A name v2 cannot write is left out, so 8192 resolves nowhere in the rebuilt object.
     let original = rebuild(&compile_iff(source), |_| {}, vec![glob(b"Fable/Globals\0")]);
     let unlinked = report(&original);
-    assert!(
-        !unlinked.source.contains("const SEMI_GLOBAL:"),
-        "{}",
-        unlinked.source
-    );
+    lacks(&unlinked.source, &["const SEMI_GLOBAL:"]);
     assert_ne!(link(&rebuilt(&unlinked)), link(&original));
     for id in [4301, 4302] {
         assert!(
@@ -1080,11 +951,7 @@ impl FableBellows {
     }
     // An empty name links nothing, like no `GLOB` at all.
     let empty = report(&rebuild(&compile_iff(source), |_| {}, vec![glob(b"\0")]));
-    assert!(
-        !empty.source.contains("const SEMI_GLOBAL:"),
-        "{}",
-        empty.source
-    );
+    lacks(&empty.source, &["const SEMI_GLOBAL:"]);
     assert!(proven(check_of(&empty, 4302)), "{:?}", empty.trees);
 }
 
@@ -1092,26 +959,21 @@ impl FableBellows {
 fn definitions_sharing_a_chunk_id_share_its_callbacks() {
     // The VM keeps one callback table per OBJD chunk ID (the last one's), so neither
     // definition runs 4200 as `main` here.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0136;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) {
         temp[0] = 2;
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
     let mut second = iff.data(objd).to_vec();
@@ -1151,15 +1013,8 @@ impl FableBellows {
 fn a_global_table_name_keeps_this_files_entry() {
     // A name from the global file's table is not known here, but this file may be the
     // global file: its own entry must not change.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0138;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Pump"];
 
@@ -1172,8 +1027,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0, global: true); }
     }
-}
-"#;
+"#,
+    );
     // The lift writes `STR#` 303 only for this file's own names, so it drops it here.
     let original = compile_iff(source);
     let report = report(&original);
@@ -1190,20 +1045,15 @@ impl FableBellows {
 fn reads_of_definitions_and_callbacks_need_the_same_tables() {
     // Expression scope 21 reads the stack object's definition words, scope 35 whether
     // its callback table names a tree; the stack object may be this object.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0139;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) {
         temp[0] = 2;
@@ -1258,8 +1108,8 @@ impl FableBellows {
     fn look(&mut self) {
         raw { op 0x0002 (0, 0, 68, 0, 0, 5, 8, 18); }
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let (init, main) = init_and_main(&iff);
     // Callback 18 runs `Pump`: the lift registers it again, and the tables match.
@@ -1268,11 +1118,7 @@ impl FableBellows {
     entries[1] = (0, main);
     entries[18] = (0, 4300);
     let slots = report(&with_callbacks(&iff, &entries));
-    assert!(
-        slots.source.contains("#[functional(prep)]"),
-        "{}",
-        slots.source
-    );
+    assert_contains_all(&slots.source, &["#[functional(prep)]"]);
     // Any primitive's operand reads through the scopes, not only Expression's: here
     // Breakpoint's condition.
     for id in [4302, 4306] {
@@ -1350,11 +1196,7 @@ impl FableBellows {
         Vec::new(),
     );
     let typed = self::report(&original);
-    assert!(
-        typed.source.contains("const OBJECT_TYPE: u16 = "),
-        "{}",
-        typed.source
-    );
+    assert_contains_all(&typed.source, &["const OBJECT_TYPE: u16 = "]);
     for id in [4300, 4308, 4309, 4310] {
         assert!(
             matches!(check_of(&typed, id), TreeCheck::Identical),
@@ -1437,26 +1279,21 @@ impl FableBellows {{
 fn an_objf_table_overrides_the_definition_words() {
     // The VM reads callbacks from OBJf when there is one: `Pump` is `main` here though
     // the OBJD words still name 4200.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_013B;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) {
         temp[0] = 2;
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let (init, main) = init_and_main(&iff);
     assert_eq!(main, 4200);
@@ -1511,15 +1348,8 @@ fn non_private_code_the_lift_drops_leaves_no_tree_proven() {
     // Lifting the global file itself: tree 4301 calls this file's global tree 256,
     // which the lift does not write. Any tree may also reach it by a name another file
     // supplies, so none is proven.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_013C;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) {
         temp[0] = 2;
@@ -1529,8 +1359,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let pump = iff.all(b"BHAV").find(|c| c.id == 4300).expect("pump");
     let global = ChunkData {
@@ -1597,15 +1427,8 @@ fn a_global_tree_runs_with_this_object_as_owner() {
     // Caller 4301 runs global tree 256, which this file does not hold. It runs with
     // this object as owner, so it may run any private tree by name: the caller is
     // proven only while every private tree is, in the same environment.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_013F;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[strings(id = 300, label = "Lines")]
     const LINES: &[&str] = &["A"];
 
@@ -1618,8 +1441,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let same = report(&iff);
     assert!(proven(check_of(&same, 4300)), "{:?}", same.trees);
@@ -1659,26 +1482,21 @@ impl FableBellows {
 #[test]
 fn a_name_entry_zero_looks_nothing_up() {
     // Entry 0 names no tree in either table, so a changed label is not seen.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_013D;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[bhav(id = 4301, label = "Caller", locals = 0)]
     fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 0, mode: 0, global: true); }
     }
-}
-"#;
+"#,
+    );
     let report = report(&relabel(&compile_iff(source), 4200, "Tick"));
     assert!(proven(check_of(&report, 4301)), "{:?}", report.trees);
 }
@@ -1687,26 +1505,21 @@ impl FableBellows {
 fn a_deleted_definition_does_not_stand_in_for_the_live_one() {
     // The VM reads the live OBJD: a deleted copy with the rebuilt bytes after it does not
     // make a changed definition word look reproduced.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_013E;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[id(4200)]
     fn run(&mut self) {
         temp[0] = 1;
     }
-}
-
-impl FableBellows {
+"#,
+        r#"
     #[bhav(id = 4301, label = "Words", locals = 0)]
     fn words(&mut self) {
         raw { op 0x0002 (0, 0, 47, 0, 0, 5, 8, 21); }
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
     // The VM's words start at the chunk's first word (the version), so word 47 is at
@@ -1763,15 +1576,8 @@ fn a_name_this_file_lacks_may_run_another_files_tree() {
     // No tree here is labelled `GlobalOnly`, so the VM goes on to the semi-global and
     // global files, and runs what it finds there with this object as owner. That tree
     // may read this object's definition, which the rebuilt object gives differently.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0140;
-}
-
-impl FableBellows {
+    let source = wrap_object(
+        r#"
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["GlobalOnly"];
 
@@ -1779,8 +1585,8 @@ impl FableBellows {
     fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
-}
-"#;
+"#,
+    );
     runs_outside(&report(&with_definition_word(source)), 4301);
 }
 
@@ -1788,21 +1594,10 @@ impl FableBellows {
 fn a_global_tree_sees_the_owners_slots() {
     // Global tree 256 may create another object of this type, whose slots come from
     // this file's SLOT table; the rebuilt object drops a container entry.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0141;
-}
-
-impl FableBellows {
-    #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller(&mut self) {
-        raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
-    }
-}
-"#;
+    let source = wrap_tree(
+        r#"#[bhav(id = 4301, label = "Caller", locals = 0)] fn caller(&mut self)"#,
+        "raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }",
+    );
     let iff = compile_iff(source);
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
     let slots = u16::from_le_bytes([iff.data(objd)[40], iff.data(objd)[41]]);
@@ -1836,21 +1631,10 @@ impl FableBellows {
 fn a_functional_call_may_run_another_objects_callback() {
     // The stack object may be another object, whose callback (a global tree) runs on
     // this thread and may read this object's definition.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0142;
-}
-
-impl FableBellows {
-    #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller(&mut self) {
-        raw { op 0x0014 (0, 0, 0, 0, 0, 0, 0, 0); }
-    }
-}
-"#;
+    let source = wrap_tree(
+        r#"#[bhav(id = 4301, label = "Caller", locals = 0)] fn caller(&mut self)"#,
+        "raw { op 0x0014 (0, 0, 0, 0, 0, 0, 0, 0); }",
+    );
     runs_outside(&report(&with_definition_word(source)), 4301);
 }
 
@@ -1859,21 +1643,10 @@ fn a_global_call_waits_on_every_private_tree() {
     // The owner's data is unchanged, but its `init` is not proven (its header is edited
     // past what the lift writes), so a caller of a global tree, which may run `init`
     // by name, is not proven either.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0143;
-}
-
-impl FableBellows {
-    #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller(&mut self) {
-        raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
-    }
-}
-"#;
+    let source = wrap_tree(
+        r#"#[bhav(id = 4301, label = "Caller", locals = 0)] fn caller(&mut self)"#,
+        "raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }",
+    );
     let iff = compile_iff(source);
     let (init, _) = init_and_main(&iff);
     let original = rebuild(
@@ -1900,21 +1673,10 @@ fn catalog_strings_and_the_portrait_are_owner_data() {
     // The VM loads `CATS` and `\0CST` presence, `BMP_` 2002 and `FWAV` event names with
     // the object; a global tree running with it as owner may see any of them. The lift
     // writes none of these chunks as given here.
-    let source = r#"#[derive(Default)]
-struct FableBellows {}
-
-impl Object for FableBellows {
-    const NAME: &str = "Fable Bellows";
-    const GUID: u32 = 0x7E00_0144;
-}
-
-impl FableBellows {
-    #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller(&mut self) {
-        raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
-    }
-}
-"#;
+    let source = wrap_tree(
+        r#"#[bhav(id = 4301, label = "Caller", locals = 0)] fn caller(&mut self)"#,
+        "raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }",
+    );
     let iff = compile_iff(source);
     assert!(proven(check_of(&report(&iff), 4301)));
     for (tag, id) in [

@@ -7,6 +7,7 @@
 //! builds fewer nodes. Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx
 //! range).
 
+use crate::common::{wrap_object_with, wrap_probe, wrap_tree, wrap_tree_with};
 use crate::v2_helpers::{compile_bytes, has, lacks};
 use sims_antics::compile_v2_source;
 use sims_antics::v2::PackResolverConfig;
@@ -69,24 +70,10 @@ fn idiomatic_and_identical(trees: &[DecompiledTree], id: u16, lifted: &str) {
 /// `body` reads it.
 fn object(guid: u32, attrs: &str, body: &str) -> String {
     let params = if body.contains("x ==") { "x: i16" } else { "" };
-    format!(
-        r#"#[derive(Default)]
-struct FableLeap {{
-    n: i16,
-    m: i16,
-}}
-
-impl Object for FableLeap {{
-    const NAME: &str = "Fable Leap";
-    const GUID: u32 = {guid:#010X};
-}}
-
-impl FableLeap {{
-    #[bhav(id = 4300, label = "Leap"{attrs})]
-    fn t(&mut self, {params}) -> bool {{ {body} }}
-}}"#
-    )
-    .replace("0X", "0x")
+    let items = format!(
+        "\n    #[bhav(id = 4300, label = \"Leap\"{attrs})]\n    fn t(&mut self, {params}) -> bool {{ {body} }}\n"
+    );
+    wrap_probe(&["n: i16", "m: i16"], "", &items).replace("0x7E00_0001", &format!("{guid:#010x}"))
 }
 
 /// Straight-line code with a yield: strict mode compares the node a yielding tree waits
@@ -172,24 +159,15 @@ fn behavioral_lift_joins_tails_past_the_node_warning() {
 
 #[test]
 fn data_word_51_is_written_light() {
-    let source = r#"#[derive(Default)]
-struct FableLeapLight {}
-
-impl Object for FableLeapLight {
-    const NAME: &str = "Fable Leap Light";
-    const GUID: u32 = 0x7E00_01A3;
-}
-
-impl FableLeapLight {
-    #[bhav(id = 4300, label = "Glow", locals = 0)]
-    fn glow(&mut self) {
+    let source = wrap_tree(
+        r#"#[bhav(id = 4300, label = "Glow", locals = 0)] fn glow(&mut self)"#,
+        r#"
         raw {
             my.data[51] := 25;
             temp[0] := stack.data[51];
         }
-    }
-}
-"#;
+"#,
+    );
     for behavioral in [false, true] {
         let (lifted, _) = lift(source, behavioral);
         has(&lifted, &["self.light = 25;", "temp[0] = stack_obj.light;"]);
@@ -199,17 +177,11 @@ impl FableLeapLight {
 
 #[test]
 fn option_calls_bind_their_value() {
-    let source = r#"use std::globals::*;
+    let source = wrap_object_with(
+        r#"use std::globals::*;
 
-#[derive(Default)]
-struct FableLeapOption {}
-
-impl Object for FableLeapOption {
-    const NAME: &str = "Fable Leap Option";
-    const GUID: u32 = 0x7E00_01A5;
-}
-
-impl FableLeapOption {
+"#,
+        r#"
     #[bhav(id = 4300, label = "Follow", locals = 0)]
     fn follow(&mut self) {
         if globals::find_companion() {
@@ -227,8 +199,8 @@ impl FableLeapOption {
         stack_obj = temp[0];
         return true;
     }
-}
-"#;
+"#,
+    );
     let (lifted, _) = lift(source, true);
     has(
         &lifted,
@@ -257,27 +229,19 @@ impl FableLeapOption {
 #[test]
 fn option_reads_stop_at_a_call() {
     // The call may change `temp[0]`: the read after it keeps its number.
-    let source = r#"use std::globals::*;
+    let source = wrap_tree_with(
+        r#"use std::globals::*;
 
-#[derive(Default)]
-struct FableLeapOptionCall {}
-
-impl Object for FableLeapOptionCall {
-    const NAME: &str = "Fable Leap Option Call";
-    const GUID: u32 = 0x7E00_01A6;
-}
-
-impl FableLeapOptionCall {
-    #[bhav(id = 4300, label = "Follow", locals = 0)]
-    fn follow(&mut self) {
+"#,
+        r#"#[bhav(id = 4300, label = "Follow", locals = 0)] fn follow(&mut self)"#,
+        r#"
         if globals::find_companion() {
             stack_obj = temp[0];
             stop_all_sounds();
             self.attr[0] = temp[0];
         }
-    }
-}
-"#;
+"#,
+    );
     let (lifted, _) = lift(source, true);
     has(
         &lifted,
@@ -292,13 +256,9 @@ impl FableLeapOptionCall {
 
 #[test]
 fn lifecycle_blocks_name_their_locals() {
-    let source = r#"#[derive(Default)]
-struct FableLeapMain {}
-
-impl Object for FableLeapMain {
-    const NAME: &str = "Fable Leap Main";
-    const GUID: u32 = 0x7E00_01A7;
-
+    let source = wrap_probe(
+        &[],
+        r#"
     #[bhav(id = 4096, locals = 1)]
     fn run(&mut self) {
         raw {
@@ -306,8 +266,9 @@ impl Object for FableLeapMain {
             my.attr[0] := local[0];
         }
     }
-}
-"#;
+"#,
+        "",
+    );
     for behavioral in [false, true] {
         let (lifted, trees) = lift(source, behavioral);
         has(&lifted, &["let slot_0: i16 = 5;"]);
@@ -350,27 +311,19 @@ fn a_body_past_the_node_limit_joins_its_tails() {
 #[test]
 fn option_reads_stop_at_a_flag_write() {
     // `temp[0] flag_set 1` writes the temp: the binding covers the read before it only.
-    let source = r#"use std::globals::*;
+    let source = wrap_tree_with(
+        r#"use std::globals::*;
 
-#[derive(Default)]
-struct FableLeapOptionFlag {}
-
-impl Object for FableLeapOptionFlag {
-    const NAME: &str = "Fable Leap Option Flag";
-    const GUID: u32 = 0x7E00_01A9;
-}
-
-impl FableLeapOptionFlag {
-    #[bhav(id = 4300, label = "Follow", locals = 0)]
-    fn follow(&mut self) {
+"#,
+        r#"#[bhav(id = 4300, label = "Follow", locals = 0)] fn follow(&mut self)"#,
+        r#"
         if globals::find_companion() {
             stack_obj = temp[0];
             temp[0].set_bit(1);
             self.attr[0] = temp[0];
         }
-    }
-}
-"#;
+"#,
+    );
     let (lifted, _) = lift(source, true);
     has(
         &lifted,
@@ -390,24 +343,10 @@ fn wide_inline_calls_get_no_pin() {
     // frame holds six, which reads its other arguments from the nodes after it: no pin may
     // move them, and the structurer does not reorder around it. The tree is proven as its
     // labeled nodes, with no pin.
-    let source = r#"struct FableLeapWide {
-    n: i16,
-}
-
-impl Default for FableLeapWide {
-    fn default() -> Self {
-        Self {
-            n: 0,
-        }
-    }
-}
-
-impl Object for FableLeapWide {
-    const NAME: &str = "Fable Leap Wide";
-    const GUID: u32 = 0x7E00_01AA;
-}
-
-impl FableLeapWide {
+    let source = wrap_probe(
+        &["n: i16 = 0"],
+        "",
+        r#"
     #[bhav(id = 4301, args = 6)]
     fn wide(&mut self, a: i16) -> bool {
         true
@@ -432,8 +371,8 @@ impl FableLeapWide {
             call 4302(temps) -> true: @n2, false: @n2;
         }
     }
-}
-"#;
+"#,
+    );
     let (lifted, _) = lift(source, false);
     lacks(&lifted, &["node_order", "share_tails"]);
 }

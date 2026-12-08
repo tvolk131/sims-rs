@@ -1,6 +1,8 @@
 //! Span error diagnostics, LIFO `defer`, short-circuit operators and `mut` reference helpers.
 
 use super::*;
+use crate::common::assert_contains_all;
+use crate::common::{wrap_probe, wrap_tree, wrap_tree_with};
 
 // ===========================================================================
 // 1. Lexer, Parser & Semantic Span Error Tests
@@ -13,15 +15,11 @@ fn v2_span_error_diagnostics() {
     // 1a. Invalid hex color
     let err = compile_v2_source(
         "bad_color.antics",
-        r#"#[derive(Default)]
-struct BadColor {}
-
-impl Object for BadColor {
-    const NAME: &str = "Bad Color";
-    const GUID: u32 = 0x7F10_0001;
-    const SPRITE: Sprite = Sprite::procedural("cot", #12345, #AABBCC, #112233);
-}
-"#,
+        wrap_probe(
+            &[],
+            r#"const SPRITE: Sprite = Sprite::procedural("cot", #12345, #AABBCC, #112233);"#,
+            "",
+        ),
         &empty_cfg,
     )
     .expect_err("5-digit hex color must fail");
@@ -50,11 +48,7 @@ impl BedBase for IncompleteCot {}
     )
     .expect_err("missing required param must fail");
     assert!(err.span.is_some(), "{err}");
-    assert!(
-        err.message
-            .contains("missing required constant 'ENERGY_STEP'"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["missing required constant 'ENERGY_STEP'"]);
 
     // 1d. Unknown parameter assignment
     let err = compile_v2_source(
@@ -79,27 +73,20 @@ impl BedBase for BadParamCot {
     )
     .expect_err("unknown param must fail");
     assert!(err.span.is_some(), "{err}");
-    assert!(
-        err.message
-            .contains("unknown template constant 'BOGUS_PARAM'"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["unknown template constant 'BOGUS_PARAM'"]);
 
     // 1f. Context safety: `sim` referenced in `init`
     let err = compile_v2_source(
         "sim_in_init.antics",
-        r#"#[derive(Default)]
-struct BadInit {}
-
-impl Object for BadInit {
-    const NAME: &str = "Bad Init";
-    const GUID: u32 = 0x7F10_0006;
-
+        wrap_probe(
+            &[],
+            r#"
     fn init(&mut self) {
         sim.motive.energy += 10;
     }
-}
 "#,
+            "",
+        ),
         &empty_cfg,
     )
     .expect_err("sim in init must fail");
@@ -109,52 +96,26 @@ impl Object for BadInit {
     // 1g. Context safety: `self.motive.energy` (Object vs Sim mismatch)
     let err = compile_v2_source(
         "self_motive.antics",
-        r#"#[derive(Default)]
-struct SelfMotive {}
-
-impl Object for SelfMotive {
-    const NAME: &str = "Self Motive";
-    const GUID: u32 = 0x7F10_0007;
-}
-
-impl SelfMotive {
-    #[interaction("Oops")]
-    fn oops(&mut self, sim: &mut Sim) {
+        wrap_tree(
+            r#"#[interaction("Oops")] fn oops(&mut self, sim: &mut Sim)"#,
+            r#"
         self.motive.energy += 10;
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("self.motive must fail");
     assert!(err.span.is_some(), "{err}");
-    assert!(
-        err.message.contains("'self' is an Object, not a Sim"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["'self' is an Object, not a Sim"]);
 
     // 1h. Context safety: `sim.occupied` (Sim vs Object state mismatch)
     let err = compile_v2_source(
         "sim_state.antics",
-        r#"struct SimState {
-    occupied: bool,
-}
-
-impl Default for SimState {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-        }
-    }
-}
-
-impl Object for SimState {
-    const NAME: &str = "Sim State";
-    const GUID: u32 = 0x7F10_0008;
-}
-
-impl SimState {
+        wrap_probe(
+            &["occupied: bool = false"],
+            "",
+            r#"
     #[interaction("Oops", guard = Self::can_oops)]
     fn oops(&mut self, sim: &mut Sim) {
         return true;
@@ -163,8 +124,8 @@ impl SimState {
     fn can_oops(&self, sim: &Sim) -> bool {
         !sim.occupied
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("sim.occupied must fail");
@@ -183,23 +144,15 @@ impl SimState {
     );
     let err = compile_v2_source(
         "import_priv.antics",
-        r#"use demo::helpers::secret_helper;
-#[derive(Default)]
-struct TryPrivate {}
-
-impl Object for TryPrivate {
-    const NAME: &str = "Try Private";
-    const GUID: u32 = 0x7F10_0009;
-}
-
-impl TryPrivate {
-    #[interaction("Run")]
-    fn run(&mut self, sim: &mut Sim) {
+        wrap_tree_with(
+            r#"use demo::helpers::secret_helper;
+"#,
+            r#"#[interaction("Run")] fn run(&mut self, sim: &mut Sim)"#,
+            r#"
         secret_helper(sim);
         return true;
-    }
-}
 "#,
+        ),
         &priv_cfg,
     )
     .expect_err("importing private fn must fail");
@@ -218,23 +171,15 @@ impl TryPrivate {
     );
     let err = compile_v2_source(
         "cycle_use.antics",
-        r#"use demo::a::fa;
-#[derive(Default)]
-struct Cycle {}
-
-impl Object for Cycle {
-    const NAME: &str = "Cycle";
-    const GUID: u32 = 0x7F10_000A;
-}
-
-impl Cycle {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+        wrap_tree_with(
+            r#"use demo::a::fa;
+"#,
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         fa(sim);
         return true;
-    }
-}
 "#,
+        ),
         &cycle_cfg,
     )
     .expect_err("cyclic use import must fail");
@@ -270,39 +215,24 @@ impl Recursive {
         &empty_cfg,
     )
     .expect_err("recursive fn cycle must fail");
-    assert!(
-        err.message.contains("recursive function call cycle"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["recursive function call cycle"]);
 
     // 1l. `return` inside `defer` rejected
     let err = compile_v2_source(
         "defer_return.antics",
-        r#"#[derive(Default)]
-struct BadDefer {}
-
-impl Object for BadDefer {
-    const NAME: &str = "Bad Defer";
-    const GUID: u32 = 0x7F10_000C;
-}
-
-impl BadDefer {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+        wrap_tree(
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         defer {
             return false;
         }
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("return inside defer must fail");
-    assert!(
-        err.message.contains("cannot exit out of a 'defer'"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["cannot exit out of a 'defer'"]);
 }
 
 // ===========================================================================

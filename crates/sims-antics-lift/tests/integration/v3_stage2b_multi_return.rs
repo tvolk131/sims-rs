@@ -1,6 +1,6 @@
 //! Multi-temp Option returns in trees, callers and verified behavioral lifts.
 
-use crate::v2_helpers::{air, compile_bytes, expect_err, lift_source};
+use crate::v2_helpers::{compile_bytes, expect_err, lift_source};
 use sims_antics::v2::format_v2_source;
 use sims_antics_lint::lint_v2_source;
 
@@ -19,6 +19,17 @@ fn object(items: &str) -> String {
     format!(
         "#[derive(Default)] struct VellumGauge {{ word: i16 }} impl Object for VellumGauge {{ const NAME: &str = \"Vellum Gauge\"; const GUID: u32 = 0x7E38_0201; }} impl VellumGauge {{ {items} }}"
     )
+}
+
+/// `PAIR` written without the tuple: it stores the temps itself and returns a `bool`.
+fn raw_pair() -> String {
+    PAIR.replace(ABI, "")
+        .replace(SIGNATURE, "-> bool")
+        .replace("return None;", "return false;")
+        .replace(
+            "return Some((x, 15));",
+            "temp[2] = x; temp[5] = 15; return true;",
+        )
 }
 
 fn caller(body: &str) -> String {
@@ -41,22 +52,6 @@ fn tuple_syntax_formats_and_round_trips() {
     );
     assert_eq!(formatted, format_v2_source(&formatted).unwrap());
     assert_eq!(compile_bytes(&source), compile_bytes(&formatted));
-}
-
-#[test]
-fn direct_stores_and_none_match_the_handwritten_tree() {
-    let typed = object(PAIR);
-    let manual = object(
-        &PAIR
-            .replace(ABI, "")
-            .replace(SIGNATURE, "-> bool")
-            .replace("return None;", "return false;")
-            .replace(
-                "return Some((x, 15));",
-                "temp[2] = x; temp[5] = 15; return true;",
-            ),
-    );
-    assert_eq!(compile_bytes(&typed), compile_bytes(&manual));
 }
 
 #[test]
@@ -88,14 +83,7 @@ fn aliasing_and_defer_match_pre_storage_snapshots() {
 
 #[test]
 fn all_destructuring_forms_bind_the_expected_temps() {
-    let raw_pair = PAIR
-        .replace(ABI, "")
-        .replace(SIGNATURE, "-> bool")
-        .replace("return None;", "return false;")
-        .replace(
-            "return Some((x, 15));",
-            "temp[2] = x; temp[5] = 15; return true;",
-        );
+    let raw_pair = raw_pair();
     for (typed, manual) in [
         (
             "let (a, b) = self.pair(3)?; self.word = a + b; return true;",
@@ -126,14 +114,15 @@ fn operands_are_snapshotted_before_the_next_call() {
     let src = with_caller(
         "let (a, _) = self.pair(3)?; let (_, b) = self.pair(8)?; self.word = a + b; return true;",
     );
-    let lowered = air(&src);
-    let copies = |temp: &str| {
-        lowered
-            .lines()
-            .any(|line| line.trim_start().starts_with("let ") && line.ends_with(temp))
-    };
-    assert!(copies(" = temp[2];"), "{lowered}");
-    assert!(!copies(" = temp[5];"), "{lowered}");
+    // `a` is copied out of `temp[2]` before the second call; `b`, read after it, is not.
+    let by_hand = object(&format!(
+        "{} {}",
+        raw_pair(),
+        caller(
+            "self.pair(3)?; let a = temp[2]; self.pair(8)?; self.word = a + temp[5]; return true;"
+        )
+    ));
+    assert_eq!(compile_bytes(&src), compile_bytes(&by_hand));
 }
 
 #[test]
@@ -145,11 +134,13 @@ fn extern_tuple_return_uses_the_same_abi() {
             "let (a, b) = ext::pair(3)?; self.word = a + b; return true;"
         ))
     );
-    let lowered = air(&src);
-    assert!(
-        lowered.contains("300") && lowered.contains("temp[2]") && lowered.contains("temp[5]"),
-        "{lowered}"
+    let by_hand = format!(
+        "extern mod ext {{ #[id(300)] fn pair(x: i16) -> bool; }}\n{}",
+        object(&caller(
+            "ext::pair(3)?; let a = temp[2]; let b = temp[5]; self.word = a + b; return true;"
+        ))
     );
+    assert_eq!(compile_bytes(&src), compile_bytes(&by_hand));
 }
 
 #[test]
@@ -242,14 +233,7 @@ fn inline_and_specialized_bindings_do_not_capture_each_other() {
 
 #[test]
 fn behavioral_lift_adopts_a_verified_tuple() {
-    let raw_pair = PAIR
-        .replace(ABI, "")
-        .replace(SIGNATURE, "-> bool")
-        .replace("return None;", "return false;")
-        .replace(
-            "return Some((x, 15));",
-            "temp[2] = x; temp[5] = 15; return true;",
-        );
+    let raw_pair = raw_pair();
     let source = object(&format!(
         "{raw_pair} {}",
         caller(
@@ -288,10 +272,24 @@ fn tuple_method_can_restore_an_explicit_cursor() {
         return true;
     }"#,
     );
-    let lowered = air(&src);
-    assert!(lowered.contains("__pre_stack_obj_"), "{lowered}");
-    assert!(lowered.contains("stack_obj := __self_obj;"), "{lowered}");
-    compile_bytes(&src);
+    // The call runs on the tree's own object and the cursor the step left is put back.
+    let by_hand = src
+        .replace("    #[ret(temp = [2, 5])]\n", "")
+        .replace(
+            "-> Option<(i16, i16)> {",
+            "-> bool {",
+        )
+        .replace("return None;", "return false;")
+        .replace(
+            "return Some((actor.age as i16, 15));",
+            "temp[2] = actor.age as i16; temp[5] = 15; return true;",
+        )
+        .replace(
+            "if let Some((a, b)) = self.pair(actor) {\n            stack_obj.attr[0] = a + b;",
+            "let entry = stack_obj; let _ = SetToNext::all().step(); let pre = stack_obj; stack_obj = entry; let mut ok = 0; if self.pair(actor) { ok = 1; } stack_obj = pre; if ok != 0 {\n            stack_obj.attr[0] = temp[2] + temp[5];",
+        )
+        .replacen("        let _ = SetToNext::all().step();\n", "", 1);
+    assert_eq!(compile_bytes(&src), compile_bytes(&by_hand));
 }
 
 #[test]

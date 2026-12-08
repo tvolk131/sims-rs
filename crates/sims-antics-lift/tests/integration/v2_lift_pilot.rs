@@ -1,5 +1,7 @@
 //! Synthetic round trips for additional v2 lift spellings and resource labels.
 
+use crate::common::assert_contains_all;
+use crate::common::{wrap_object, wrap_object_with, wrap_probe, wrap_tree, wrap_tree_with};
 use crate::v2_helpers::compile_iff;
 use sims_antics::compile_v2_source;
 use sims_antics::v2::PackResolverConfig;
@@ -45,16 +47,8 @@ fn round_trip(iff: &Iff, options: &DecompileV2Options) -> String {
 
 #[test]
 fn lifts_dialog_action_label_destroy_and_animation() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableKiosk {}
-
-impl Object for FableKiosk {
-    const NAME: &str = "Fable Kiosk";
-    const GUID: u32 = 0x7E00_00A0;
-}
-
-impl FableKiosk {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300)]
     fn confirm(&mut self, lot: &mut Lot) {
         Dialog::yes_no(2, 3).show()?;
@@ -77,9 +71,8 @@ impl FableKiosk {
             action_string(table: 432, index: 5) pad 0xff;
         }
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "Dialog::yes_no(2, 3).show()?;",
@@ -96,24 +89,13 @@ impl FableKiosk {
 
 #[test]
 fn lifts_stack_sprite_flags() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableTiles {}
-
-impl Object for FableTiles {
-    const NAME: &str = "Fable Tiles";
-    const GUID: u32 = 0x7E00_00A1;
-}
-
-impl FableTiles {
-    #[bhav(id = 4300)]
-    fn update_tiles(&mut self) {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300)] fn update_tiles(&mut self)",
+        r#"
         stack_obj.sprite_flags[3] = 1;
         temp[3] = stack_obj.sprite_flags[6];
-    }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     assert!(
         lifted.contains("stack_obj.sprite_flags[3] = 1;"),
@@ -127,22 +109,15 @@ impl FableTiles {
 
 #[test]
 fn lifts_literal_private_calls_and_names_library_calls() {
-    let iff = compile_iff(
+    let iff = compile_iff(wrap_object_with(
         r#"extern mod services {
     #[id(305)] fn choose(a: i16, b: i16) -> bool;
     #[id(306)] fn older() -> bool;
     #[id(307)] fn fallback() -> bool;
 }
 
-#[derive(Default)]
-struct FableCalculator {}
-
-impl Object for FableCalculator {
-    const NAME: &str = "Fable Calculator";
-    const GUID: u32 = 0x7E00_00A2;
-}
-
-impl FableCalculator {
+"#,
+        r#"
     #[bhav(id = 4300)]
     fn compute(&mut self, a: i16, b: i16, c: i16, d: i16) -> bool {
         temp[3] = a;
@@ -174,9 +149,8 @@ impl FableCalculator {
     fn forwards_temps(&mut self) {
         raw { call 4300(temps); }
     }
-}
 "#,
-    );
+    ));
     let opts = DecompileV2Options {
         library_arities: BTreeMap::from([(305, 2), (306, 0), (307, 0)]),
         library_names: BTreeMap::from([
@@ -200,16 +174,8 @@ impl FableCalculator {
 
 #[test]
 fn bcon_and_sound_identifiers_follow_resource_labels() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableRinger {}
-
-impl Object for FableRinger {
-    const NAME: &str = "Fable Ringer";
-    const GUID: u32 = 0x7E00_00A3;
-}
-
-impl FableRinger {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bcon(id = 4100, label = "Dial")]
     mod Dial {
         const first: i16 = 2;
@@ -234,9 +200,8 @@ impl FableRinger {
         play_sound(ORIGINAL);
         play_sound(OTHER);
     }
-}
 "#,
-    );
+    ));
     let mut tuning_labels = vec![0; 4];
     tuning_labels.extend([2, 0, 0, 0]);
     tuning_labels.extend(b"NCRT");
@@ -345,23 +310,10 @@ impl FableDial {
 
 #[test]
 fn cli_uses_explicit_global_labels() {
-    let library_object = compile_iff(
-        r#"#[derive(Default)]
-struct FableAux {}
-
-impl Object for FableAux {
-    const NAME: &str = "Fable Aux";
-    const GUID: u32 = 0x7E00_00A6;
-}
-
-impl FableAux {
-    #[bhav(id = 4300, label = "Dial - Adjust")]
-    fn choose(&mut self) -> bool {
-        return true;
-    }
-}
-"#,
-    );
+    let library_object = compile_iff(wrap_tree(
+        r#"#[bhav(id = 4300, label = "Dial - Adjust")] fn choose(&mut self) -> bool"#,
+        "return true;",
+    ));
     let behavior = library_object.get(b"BHAV", 4300).expect("library tree");
     let global_bytes = sims_formats::iff::write(&[ChunkData {
         tag: *b"BHAV",
@@ -371,29 +323,19 @@ impl FableAux {
         data: library_object.data(behavior).to_vec(),
     }])
     .expect("write global IFF");
-    let caller = compile_iff(
+    let caller = compile_iff(wrap_tree_with(
         r#"extern mod aux {
     #[id(305)] fn use_dial() -> bool;
 }
 
-#[derive(Default)]
-struct FableRemote {}
-
-impl Object for FableRemote {
-    const NAME: &str = "Fable Remote";
-    const GUID: u32 = 0x7E00_00A7;
-}
-
-impl FableRemote {
-    #[bhav(id = 4300)]
-    fn dial(&mut self) {
+"#,
+        "#[bhav(id = 4300)] fn dial(&mut self)",
+        r#"
         if aux::use_dial() {
             temp[2] = 42;
         }
-    }
-}
 "#,
-    );
+    ));
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("v2-lift-pilot");
     std::fs::create_dir_all(&dir).expect("create test directory");
     let globals_path = dir.join("pilot-globals.iff");
@@ -413,22 +355,17 @@ impl FableRemote {
         String::from_utf8_lossy(&output.stderr)
     );
     let lifted = String::from_utf8(output.stdout).expect("source");
-    assert!(lifted.contains("fn dial_adjust() -> bool;"), "{lifted}");
-    assert!(lifted.contains("globals::dial_adjust()"), "{lifted}");
+    assert_contains_all(
+        &lifted,
+        &["fn dial_adjust() -> bool;", "globals::dial_adjust()"],
+    );
 }
 
 #[test]
 fn trees_showing_text_prove_through_lifted_strings() {
     // The lift writes the tables the trees show text from as `strings` members.
-    let source = r#"#[derive(Default)]
-struct FableSign {}
-
-impl Object for FableSign {
-    const NAME: &str = "Fable Sign";
-    const GUID: u32 = 0x7E00_00A4;
-}
-
-impl FableSign {
+    let source = wrap_object(
+        r#"
     #[strings(id = 301, label = "Dialog prim string set")]
     const DLG: &[&str] = &["Go on? $Local:0", "Sign \"A\""];
     #[strings(id = 431, label = "Action labels")]
@@ -448,8 +385,8 @@ impl FableSign {
     fn plain(&mut self) {
         temp[0] = 1;
     }
-}
-"#;
+"#,
+    );
     let iff = compile_iff(source);
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for line in [
@@ -517,15 +454,8 @@ fn check_of(iff: &Iff, id: u16) -> (TreeCheck, String) {
 
 #[test]
 fn tables_the_vm_reads_another_way_are_not_written() {
-    let source = r#"#[derive(Default)]
-struct FableNotice {}
-
-impl Object for FableNotice {
-    const NAME: &str = "Fable Notice";
-    const GUID: u32 = 0x7E00_00A6;
-}
-
-impl FableNotice {
+    let source = wrap_object(
+        r#"
     #[strings(id = 301, label = "Dialog prim string set")]
     const DLG: &[&str] = &["Alpha"];
 
@@ -533,8 +463,8 @@ impl FableNotice {
     fn confirm(&mut self) {
         Dialog::ok(1, 1).show()?;
     }
-}
-"#;
+"#,
+    );
     // A version -3 entry: language, text, comment.
     let entry = |language: u8, text: &str| {
         let mut out = vec![language];
@@ -577,9 +507,9 @@ impl FableNotice {
             TreeCheck::Inconclusive(w) => assert!(w.contains("STR# 301"), "{w}"),
             other => panic!("tree 4300: {other:?}\n{source}"),
         }
-        assert!(
-            source.contains(&format!("// strings 301 is not written: {why}.")),
-            "{source}"
+        assert_contains_all(
+            &source,
+            &[&format!("// strings 301 is not written: {why}.")],
         );
     }
 }
@@ -624,16 +554,8 @@ fn retagged(iff: &Iff, from: ([u8; 4], u16), to: [u8; 4]) -> Iff {
 
 #[test]
 fn fallback_text_tables_and_tableless_dialogs() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableBoard {}
-
-impl Object for FableBoard {
-    const NAME: &str = "Fable Board";
-    const GUID: u32 = 0x7E00_00A5;
-}
-
-impl FableBoard {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[strings(id = 301, label = "Dialog prim string set")]
     const DLG: &[&str] = &["Go on?"];
     #[strings(id = 431, label = "Notes")]
@@ -653,9 +575,8 @@ impl FableBoard {
     fn pick(&mut self) {
         Dialog::kind(5).show()?;
     }
-}
 "#,
-    );
+    ));
     // The original's loader falls back on a legacy `CST` 301 and a `CTSS` 431.
     let iff = retagged(&iff, (*b"STR#", 301), *b"\0CST");
     let iff = retagged(&iff, (*b"STR#", 431), *b"CTSS");
@@ -685,16 +606,8 @@ impl FableBoard {
 
 #[test]
 fn zero_node_trees_lift_as_frame_empty() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableEmpty {}
-
-impl Object for FableEmpty {
-    const NAME: &str = "Fable Empty";
-    const GUID: u32 = 0x7E00_00B0;
-}
-
-impl FableEmpty {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300, label = "start fire", args = 4, empty)]
     fn start_fire(&mut self) {}
 
@@ -702,28 +615,19 @@ impl FableEmpty {
     fn other(&mut self) {
         temp[0] = 1;
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
-    assert!(
-        lifted.contains("revision = 0, empty)]\n    pub fn start_fire(&self) {}"),
-        "{lifted}"
+    assert_contains_all(
+        &lifted,
+        &["revision = 0, empty)]\n    pub fn start_fire(&self) {}"],
     );
 }
 
 #[test]
 fn lifts_suit_burn_and_look_primitives() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableCostumeStand {}
-
-impl Object for FableCostumeStand {
-    const NAME: &str = "Fable Costume Stand";
-    const GUID: u32 = 0x7E00_00B0;
-}
-
-impl FableCostumeStand {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300)]
     fn adjust(&mut self) {
         ChangeSuit::remove(3, 1).run();
@@ -736,9 +640,8 @@ impl FableCostumeStand {
     fn trim(&mut self) {
         raw { change_suit(index: 4, scope: 1) pad(7: 0xff); }
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "ChangeSuit::remove(3, 1).run();",
@@ -753,16 +656,8 @@ impl FableCostumeStand {
 
 #[test]
 fn lifts_literal_drop_slots_and_supported_routing_modes() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableParcelRack {}
-
-impl Object for FableParcelRack {
-    const NAME: &str = "Fable Parcel Rack";
-    const GUID: u32 = 0x7E00_00B1;
-}
-
-impl FableParcelRack {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300, args = 1)]
     fn place(&mut self) {
         if Route::to_param(0).flags(1).run() {
@@ -775,9 +670,8 @@ impl FableParcelRack {
     fn parameter_slot(&mut self) {
         raw { drop_onto(param[0], 2); }
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "if Route::to(param_0).flags(RouteFlags::Exact).run() {",
@@ -792,16 +686,8 @@ impl FableParcelRack {
 
 #[test]
 fn lifts_location_local_and_generic_calls() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableSurveyKit {}
-
-impl Object for FableSurveyKit {
-    const NAME: &str = "Fable Survey Kit";
-    const GUID: u32 = 0x7E00_00B2;
-}
-
-impl FableSurveyKit {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300, locals = 2)]
     fn survey(&mut self) {
         raw {
@@ -822,9 +708,8 @@ impl FableSurveyKit {
         }
         temp[4] = 2;
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "slot_1 = 12;",
@@ -841,16 +726,8 @@ impl FableSurveyKit {
 
 #[test]
 fn lifts_relationship_locals_and_other_value_operands() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableMatchbook {}
-
-impl Object for FableMatchbook {
-    const NAME: &str = "Fable Matchbook";
-    const GUID: u32 = 0x7E00_00B3;
-}
-
-impl FableMatchbook {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300, args = 1, locals = 2)]
     fn score(&mut self) {
         raw {
@@ -871,9 +748,8 @@ impl FableMatchbook {
             relationship(column: 1, dir: 0, flags: 4, value: param[0]);
         }
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "Rel::between(stack_obj, slot_0).column(RelColumn::Lifetime).get(&mut slot_1);",
@@ -888,24 +764,13 @@ impl FableMatchbook {
     // Temps, parameters and (with flag 4) literals are values v2 names too, and `#[slot]`
     // pins the named locals: nothing stays raw.
     assert_eq!(lifted.matches("raw {").count(), 0, "{lifted}");
-    assert!(
-        lifted.contains("#[slot(1)] let mut slot_1: i16;"),
-        "{lifted}"
-    );
+    assert_contains_all(&lifted, &["#[slot(1)] let mut slot_1: i16;"]);
 }
 
 #[test]
 fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableBellCabinet {}
-
-impl Object for FableBellCabinet {
-    const NAME: &str = "Fable Bell Cabinet";
-    const GUID: u32 = 0x7E00_00B4;
-}
-
-impl FableBellCabinet {
+    let iff = compile_iff(wrap_object(
+        r#"
     const TRILL: Sound = Sound::preset("ui_click", "Fable-Trill", 6);
 
     #[bhav(id = 4300)]
@@ -919,9 +784,8 @@ impl FableBellCabinet {
     fn reserved(&mut self) {
         raw { play_sound(6, flags: 255); }
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "PlaySound::new(FABLE_TRILL).on(stack_obj).flags(5).play();",
@@ -936,24 +800,13 @@ impl FableBellCabinet {
 
 #[test]
 fn lifts_job_data_with_the_staged_career_and_level() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableLedger {}
-
-impl Object for FableLedger {
-    const NAME: &str = "Fable Ledger";
-    const GUID: u32 = 0x7E00_00B5;
-}
-
-impl FableLedger {
-    #[bhav(id = 4300)]
-    fn lookup(&mut self) {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300)] fn lookup(&mut self)",
+        r#"
         temp[3] = job_data(4, 2, 5);
         temp[4] = job_data(temp[0], 3, 6);
-    }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "temp[3] = job_data(4, 2, 5);",
@@ -966,16 +819,8 @@ impl FableLedger {
 
 #[test]
 fn lifts_distance_with_and_without_a_stack_object_move() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableRangeMeter {}
-
-impl Object for FableRangeMeter {
-    const NAME: &str = "Fable Range Meter";
-    const GUID: u32 = 0x7E00_00B6;
-}
-
-impl FableRangeMeter {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300)]
     fn measure(&mut self) {
         temp[7] = Distance::to(stack_obj).from(self).temp(3).get();
@@ -992,9 +837,8 @@ impl FableRangeMeter {
         raw { get_distance_to(temp[0]); }
         temp[7] = 2;
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "temp[7] = Distance::to(stack_obj).from(self.id).temp(3).get();",
@@ -1008,28 +852,17 @@ impl FableRangeMeter {
 
 #[test]
 fn lifts_sim_attributes_data_container_and_personality() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableProfileCard {}
-
-impl Object for FableProfileCard {
-    const NAME: &str = "Fable Profile Card";
-    const GUID: u32 = 0x7E00_00B7;
-}
-
-impl FableProfileCard {
-    #[bhav(id = 4300)]
-    fn profile(&mut self, sim: &mut Sim) {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300)] fn profile(&mut self, sim: &mut Sim)",
+        r#"
         sim.attr[3] = 1;
         sim.data[4] = sim.attr[3];
         temp[2] = sim.container;
         sim.personality.nice = sim.personality.active;
         sim.personality.playful = sim.personality.outgoing;
         sim.personality.neat = 6;
-    }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "sim.attr[3] = 1;",
@@ -1046,18 +879,9 @@ impl FableProfileCard {
 
 #[test]
 fn lifts_handle_flags_and_preserves_numeric_flag_operations() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableSwitchboard {}
-
-impl Object for FableSwitchboard {
-    const NAME: &str = "Fable Switchboard";
-    const GUID: u32 = 0x7E00_00B8;
-}
-
-impl FableSwitchboard {
-    #[bhav(id = 4300)]
-    fn switch(&mut self) {
+    let iff = compile_iff(wrap_tree(
+        "#[bhav(id = 4300)] fn switch(&mut self)",
+        r#"
         stack_obj.flags = self.flags;
         if stack_obj.flags.is_empty() {
             self.flags = stack_obj.flags;
@@ -1066,10 +890,8 @@ impl FableSwitchboard {
             stack.data[8] flag_set 13;
             if stack.data[8] flag_test 13 { stack.data[8] flag_clear 13; }
         }
-    }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "stack_obj.flags = self.flags;",
@@ -1086,19 +908,10 @@ impl FableSwitchboard {
 
 #[test]
 fn comparisons_returned_whole_lift_as_return() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableGauge {
-    _pad_0: [i16; 2],
-    level: i16,
-}
-
-impl Object for FableGauge {
-    const NAME: &str = "Fable Gauge";
-    const GUID: u32 = 0x7E00_00B1;
-}
-
-impl FableGauge {
+    let iff = compile_iff(wrap_probe(
+        &["_pad_0: [i16; 2]", "level: i16"],
+        "",
+        r#"
     #[bhav(id = 4300, label = "Full")]
     fn full(&mut self) -> bool {
         return self.level > 3;
@@ -1130,9 +943,8 @@ impl FableGauge {
         }
         return true;
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     // `return !(c);` is the `if` returning false then true: the same node and exits.
     for spelling in [
@@ -1178,16 +990,8 @@ fn redundant_bool_return_suggestions_prove_equivalent() {
 
 #[test]
 fn an_empty_string_table_lifts_empty() {
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FableSign {}
-
-impl Object for FableSign {
-    const NAME: &str = "Fable Sign";
-    const GUID: u32 = 0x7E00_00B3;
-}
-
-impl FableSign {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[strings(id = 431, label = "Empty")]
     const EMPTY: &[&str] = &[];
 
@@ -1195,9 +999,8 @@ impl FableSign {
     fn label(&mut self) {
         action_label(431, 1);
     }
-}
 "#,
-    );
+    ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     assert!(
         lifted
@@ -1210,15 +1013,8 @@ impl FableSign {
 fn picker_dialogs_read_no_strings() {
     // A lot picker (kind 5) returns before formatting any text: an unliftable `STR#` 301
     // does not make its tree inconclusive.
-    let source = r#"#[derive(Default)]
-struct FableMap {}
-
-impl Object for FableMap {
-    const NAME: &str = "Fable Map";
-    const GUID: u32 = 0x7E00_00B4;
-}
-
-impl FableMap {
+    let source = wrap_object(
+        r#"
     #[strings(id = 301, label = "Dialog prim string set")]
     const DLG: &[&str] = &["Alpha"];
 
@@ -1226,8 +1022,8 @@ impl FableMap {
     fn pick(&mut self) {
         Dialog::kind(5).message(1).show()?;
     }
-}
-"#;
+"#,
+    );
     let mut table = vec![0xFD, 0xFF, 2, 0];
     for (language, text) in [(1u8, "Alpha"), (2, "Alphe")] {
         table.push(language);
@@ -1255,21 +1051,12 @@ impl FableMap {
 #[test]
 fn a_lifecycle_tree_written_plain_says_so() {
     // An empty tree as the object's main: no `main` block holds it.
-    let iff = compile_iff(
-        r#"#[derive(Default)]
-struct FablePlinth {}
-
-impl Object for FablePlinth {
-    const NAME: &str = "Fable Plinth";
-    const GUID: u32 = 0x7E00_00B5;
-}
-
-impl FablePlinth {
+    let iff = compile_iff(wrap_object(
+        r#"
     #[bhav(id = 4300, label = "Rest", empty)]
     fn rest(&mut self) {}
-}
 "#,
-    );
+    ));
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").unwrap();
     let mut data = iff.data(objd).to_vec();
     // Word 3 (main), after the 4-byte header.

@@ -5,6 +5,7 @@
 //! strict and in behavioral mode. Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx
 //! range).
 
+use crate::common::{wrap_object, wrap_object_with, wrap_tree};
 use crate::v2_helpers::{compile_iff, has, lacks};
 use sims_antics_lift::{
     DecompileV2Options, DecompileV2Report, TreeCheck, decompile_iff_to_v2_report,
@@ -55,17 +56,9 @@ fn lift_both(source: &str) -> [String; 2] {
 
 #[test]
 fn an_else_holding_only_an_if_is_else_if() {
-    let source = r#"#[derive(Default)]
-struct FablePolishGate {}
-
-impl Object for FablePolishGate {
-    const NAME: &str = "Fable Polish Gate";
-    const GUID: u32 = 0x7E00_0170;
-}
-
-impl FablePolishGate {
-    #[bhav(id = 4300)]
-    fn gate(&mut self) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300)] fn gate(&mut self)",
+        r#"
         if temp[0] == 1 {
             temp[1] = 1;
         } else {
@@ -82,9 +75,8 @@ impl FablePolishGate {
             }
             temp[3] = 7;
         }
-    }
-}
-"#;
+"#,
+    );
     for lifted in lift_both(source) {
         // Indentation aside: a behavioral lift keeps the temps in `unsafe { }`.
         let flat: String = lifted.lines().map(str::trim).collect::<Vec<_>>().join("\n");
@@ -98,15 +90,8 @@ impl FablePolishGate {
 
 #[test]
 fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
-    let source = r#"#[derive(Default)]
-struct FablePolishNames {}
-
-impl Object for FablePolishNames {
-    const NAME: &str = "Fable Polish Names";
-    const GUID: u32 = 0x7E00_0171;
-}
-
-impl FablePolishNames {
+    let source = wrap_object(
+        r#"
     const CHIME: Sound = Sound::fwav(0, "fable_chime");
 
     #[bhav(id = 4300, label = "Have A Meal")]
@@ -144,8 +129,8 @@ impl FablePolishNames {
     fn chime_tree(&mut self) {
         play_sound(CHIME, stack_obj);
     }
-}
-"#;
+"#,
+    );
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -170,18 +155,12 @@ impl FablePolishNames {
 
 #[test]
 fn motives_constants_and_imports_take_their_paths() {
-    let source = r#"use std::flags::Expansions;
+    let source = wrap_object_with(
+        r#"use std::flags::Expansions;
 use std::flags::ObjectFlags;
 
-#[derive(Default)]
-struct FablePolishPaths {}
-
-impl Object for FablePolishPaths {
-    const NAME: &str = "Fable Polish Paths";
-    const GUID: u32 = 0x7E00_0172;
-}
-
-impl FablePolishPaths {
+"#,
+        r#"
     #[bcon(id = 4096, label = "Tuning")]
     mod Tuning {
         const E0: i16 = 5;
@@ -206,8 +185,8 @@ impl FablePolishPaths {
             temp[3] = 1;
         }
     }
-}
-"#;
+"#,
+    );
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -225,24 +204,15 @@ impl FablePolishPaths {
 
 #[test]
 fn a_negated_call_drops_its_parentheses() {
-    let source = r#"#[derive(Default)]
-struct FablePolishCount {}
-
-impl Object for FablePolishCount {
-    const NAME: &str = "Fable Polish Count";
-    const GUID: u32 = 0x7E00_0173;
-}
-
-impl FablePolishCount {
-    #[bhav(id = 4300)]
-    fn count(&mut self) {
+    let source = wrap_tree(
+        "#[bhav(id = 4300)] fn count(&mut self)",
+        r#"
         temp[0] = 0;
         while !inc_lt(&mut temp[0], 6) {
             temp[1] = 1;
         }
-    }
-}
-"#;
+"#,
+    );
     for lifted in lift_both(source) {
         lacks(&lifted, &["!(inc_lt("]);
         has(&lifted, &["!inc_lt(&mut temp[0], 6)"]);

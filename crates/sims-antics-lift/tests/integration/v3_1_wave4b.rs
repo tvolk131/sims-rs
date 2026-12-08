@@ -7,6 +7,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E3B_xxxx`) here is synthetic.
 
+use crate::common::assert_same_bytes;
 use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
 
 /// An object holding `items`.
@@ -24,15 +25,6 @@ fn act(body: &str) -> String {
     object_with(&format!(
         "{CALLEES}    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n"
     ))
-}
-
-#[track_caller]
-fn assert_same_bytes(sugar: &str, raw: &str) {
-    assert_eq!(
-        compile_bytes(sugar),
-        compile_bytes(raw),
-        "--- sugar ---\n{sugar}\n--- raw ---\n{raw}"
-    );
 }
 
 #[test]
@@ -252,25 +244,16 @@ fn temp_binding_names_each_store_read_later() {
 
 #[test]
 fn a_temps_word_bound_at_its_place_stores_nothing() {
-    for (sugar, raw) in [
-        // Each word stored on each branch, in any order.
-        (
-            "        #[temp(0)]\n        let word_0: i16;\n        #[temp(1)]\n        let word_1: i16;\n        if self.level == 0 {\n            word_0 = 3;\n            word_1 = 4;\n        } else {\n            word_1 = 6;\n            word_0 = 5;\n        }\n        self.turn(temps(word_0, word_1));\n        true\n",
-            "        if self.level == 0 {\n            temp[0] = 3;\n            temp[1] = 4;\n        } else {\n            temp[1] = 6;\n            temp[0] = 5;\n        }\n        self.turn(temps);\n        true\n",
-        ),
-        // A bound word beside a staged one: only the staged one is stored at the call.
-        (
+    // A bound word beside a staged one: only the staged one is stored at the call. (Words
+    // bound on each branch are in `temp_binding_names_branch_stores`.)
+    assert_same_bytes(
+        &act(
             "        #[temp(1)]\n        let word_1: i16;\n        if self.level == 0 {\n            word_1 = 3;\n        } else {\n            word_1 = 4;\n        }\n        self.turn(temps(7, word_1));\n        true\n",
+        ),
+        &act(
             "        if self.level == 0 {\n            temp[1] = 3;\n        } else {\n            temp[1] = 4;\n        }\n        temp[0] = 7;\n        self.turn(temps);\n        true\n",
         ),
-        // Stored out of order.
-        (
-            "        #[temp(1)]\n        let word_1 = 2;\n        #[temp(0)]\n        let word_0 = 1;\n        self.turn(temps(word_0, word_1));\n        true\n",
-            "        temp[1] = 2;\n        temp[0] = 1;\n        self.turn(temps);\n        true\n",
-        ),
-    ] {
-        assert_same_bytes(&act(sugar), &act(raw));
-    }
+    );
 }
 
 #[test]

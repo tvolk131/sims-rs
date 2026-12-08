@@ -1,6 +1,8 @@
 //! Interop with original objects: `extern mod`, `extern bcon`, sparse states and standalone trees.
 
 use super::*;
+use crate::common::assert_contains_all;
+use crate::v2_helpers::lacks;
 
 // ---------------------------------------------------------------------------
 // PR C: Maxis interop (`extern mod` / `extern bcon`), sparse states, named BCON
@@ -201,17 +203,12 @@ fn maxis_interop_extern_calls_bcon_tables_sparse_states_and_trees_lower_exactly(
 
     // Sparse state: `glow @ 9` keeps its exact slot, auto states fill 0..=7, attributes = 10,
     // and the uninitialized explicit slot is NOT zeroed by init.
-    assert!(
-        air.contains("attr[7] = fridge_hits, attr[9] = glow"),
-        "attribute map:\n{air}"
-    );
+    // attribute map
+    assert_contains_all(air, &["attr[7] = fridge_hits, attr[9] = glow"]);
     assert_eq!(expanded[0].manifest.attributes, 10);
     assert!(!air.contains("my.attr[9] := 0;"), "{air}");
-    assert!(
-        air.contains("my.attr[7] := 0;"),
-        "auto states still zero:\n{air}"
-    );
-    assert!(air.contains("my.attr[9] := 5;"), "{air}");
+    // auto states still zero
+    assert_contains_all(air, &["my.attr[7] := 0;", "my.attr[9] := 5;"]);
 
     // Named private BCON table (list form, numeric operands) + extern bcon (no chunk).
     assert!(
@@ -223,10 +220,8 @@ fn maxis_interop_extern_calls_bcon_tables_sparse_states_and_trees_lower_exactly(
         "lamp_tuning.bright:\n{air}"
     );
     assert!(air.contains("my.attr[4] := bcon[16521];"), "{air}");
-    assert!(
-        !air.contains("bcon 257"),
-        "extern bcon must not emit a chunk:\n{air}"
-    );
+    // extern bcon must not emit a chunk
+    lacks(air, &["bcon 257"]);
 
     // extern mod: literal call (const args incl. a private BCON value), temps call, temp
     // binding, `?` on Result / Result<T> (#[ret(temp = 1)]), and direct return capture.
@@ -243,21 +238,15 @@ fn maxis_interop_extern_calls_bcon_tables_sparse_states_and_trees_lower_exactly(
     }
 
     // Standalone trees: pinned id, derived ident, real (non-inlined) calls, Sim tree params.
-    assert!(
-        air.contains("tree 4143 \"CT - Is Fridge\" {\n    return true;\n}"),
-        "{air}"
+    assert_contains_all(
+        air,
+        &[
+            "tree 4143 \"CT - Is Fridge\" {\n    return true;\n}",
+            "tree 4098 \"Quality Score\" {\n    if my.attr[0] > 0 {\n        temp[0] := my.attr[0];\n        temp[0] *= 24;\n        temp[0] /= 5;\n        temp[0] += 1;\n    } else {\n        temp[0] := 0;\n    }\n    return true;\n}",
+            "tree 4099 \"Bump Hits\" (args: 1) {\n    stack.attr[7] += param[0];",
+            "if call 4099(2) {\n    }",
+        ],
     );
-    assert!(
-        air.contains(
-            "tree 4098 \"Quality Score\" {\n    if my.attr[0] > 0 {\n        temp[0] := my.attr[0];\n        temp[0] *= 24;\n        temp[0] /= 5;\n        temp[0] += 1;\n    } else {\n        temp[0] := 0;\n    }\n    return true;\n}"
-        ),
-        "{air}"
-    );
-    assert!(
-        air.contains("tree 4099 \"Bump Hits\" (args: 1) {\n    stack.attr[7] += param[0];"),
-        "{air}"
-    );
-    assert!(air.contains("if call 4099(2) {\n    }"), "{air}");
 
     // Bytecode shapes.
     let obj = compile_v2_source("lamp.antics", INTEROP_LAMP_V2, &cfg).expect("compile lamp");
@@ -385,18 +374,11 @@ impl SparseHoles {
         "{air}"
     );
     assert_eq!(expanded[0].manifest.attributes, 8);
-    assert!(
-        air.contains("my.attr[1] := 0;"),
-        "auto state zeroed:\n{air}"
-    );
-    assert!(
-        air.contains("my.attr[2] := 1;"),
-        "explicit slot with initializer:\n{air}"
-    );
-    assert!(
-        !air.contains("my.attr[0] := 0;"),
-        "explicit uninitialized slot untouched:\n{air}"
-    );
+    // auto state zeroed
+    // explicit slot with initializer
+    assert_contains_all(air, &["my.attr[1] := 0;", "my.attr[2] := 1;"]);
+    // explicit uninitialized slot untouched
+    lacks(air, &["my.attr[0] := 0;"]);
     // Read-only temp-bound params alias their temp in place (0 locals); positional params read
     // `param[i]`.
     assert!(
@@ -764,9 +746,5 @@ fn maxis_interop_negative_diagnostics() {
     );
     let src = "use test_pack::base::Base;\nfn check() -> bool { return true; }\n\n#[derive(Default)]\nstruct Derived {\n    x: i16,\n}\n\nimpl Object for Derived {\n    const NAME: &str = \"Derived\";\n    const GUID: u32 = 0x7F30_0021;\n    fn init(&mut self) { if check() { self.x = 1; } }\n}\n\nimpl Base for Derived {}\n";
     let err = compile_v2_source("derived.antics", src, &cfg).expect_err("shadowed helper");
-    assert!(
-        err.message
-            .contains("collides with helper function 'check'"),
-        "{err}"
-    );
+    assert_contains_all(&err.message, &["collides with helper function 'check'"]);
 }

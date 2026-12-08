@@ -2,31 +2,27 @@
 //! move, and in-place stores into such a cell whose operand may move the cursor. All sources
 //! and names are synthetic. See `docs/decisions/20261130-antics-cursor-soundness.md`.
 
-use crate::v2_helpers::expect_err;
-use sims_antics::compile_v2_source;
-use sims_antics::v2::PackResolverConfig;
+use crate::v2_helpers::{compile_object, expect_err};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The `.air` body of tree 4200 (its lines up to the closing brace); also checks the object
-/// builds.
-fn tree_air(src: &str) -> String {
-    compile_v2_source("v29c.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"));
-    let all = sims_antics::v2::expand_v2_source_to_objects(
-        "v29c.antics",
-        src,
-        &PackResolverConfig::default(),
-    )
-    .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-    .remove(0)
-    .air_source();
-    let start = all
-        .find("tree 4200 ")
-        .unwrap_or_else(|| panic!("no tree 4200 in\n{all}"));
-    let body = &all[start..];
-    body[..body.find("\n}").map_or(body.len(), |e| e + 2)].to_owned()
+/// Asserts that tree 4200 of `object(sugar)` builds as that of `object(by_hand)`, the same
+/// tree with what the lowering adds written out.
+#[track_caller]
+fn same_tree(sugar: &str, by_hand: &str) {
+    let tree = |items: &str| format!("{:?}", compile_object(&object(items)).behaviors[&4200]);
+    assert_eq!(tree(sugar), tree(by_hand), "{sugar}\nvs\n{by_hand}");
 }
+
+/// A Sim tree 4200 taking `other`.
+const SIM: &str = "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId)";
+
+/// A Sim tree 4200 on a lot taking `other`.
+const SIM_LOT: &str =
+    "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId)";
+
+/// The step of `objects_of::<Self>()` into `p`.
+const STEP: &str = "SetToNext::guid(0x7F40_0911).step(&mut p)";
 
 /// A synthetic object with `items` as members, beside `mv(o)` (moves the cursor) and
 /// `change(o)` (moves it and returns 9).
@@ -65,8 +61,8 @@ fn run_specs(name: &str, object: &str, cases: &str) -> String {
     text
 }
 
-/// The unlock through the lock's snapshot of the cursor.
-const UNLOCK: &str = "stack_obj := __lock_obj_0;\n";
+/// The unlock of the lock's snapshot `lock` of the cursor, through `pre`.
+const UNLOCK: &str = "pre = stack_obj; stack_obj = lock; stack_obj.attr[2] = 0; stack_obj = pre;";
 
 mod locks {
     use super::*;
@@ -75,15 +71,11 @@ mod locks {
     #[test]
     fn a_move_in_the_body_unlocks_the_locked_object() {
         for body in ["mv(other);", "stack_obj = other;"] {
-            let t = tree_air(&object(&format!(
-                "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {{ with lock(self.busy) {{ {body} temp[0] = 1; }} }}"
-            )));
-            let lock = t.find("stack.attr[2] := 1;\n    let __lock_obj_0 = stack_obj;");
-            let moved = t.find("stack_obj := param[0];");
-            assert!(lock.is_some() && lock < moved, "{t}");
-            assert!(
-                t.contains(&format!("{UNLOCK}    stack.attr[2] := 0;")),
-                "{t}"
+            same_tree(
+                &format!("{SIM} {{ with lock(self.busy) {{ {body} temp[0] = 1; }} }}"),
+                &format!(
+                    "{SIM} {{ stack_obj.attr[2] = 1; let lock = stack_obj; {body} temp[0] = 1; let mut pre: ObjectId; {UNLOCK} }}"
+                ),
             );
         }
     }
@@ -91,27 +83,34 @@ mod locks {
     /// Every exit unlocks through the snapshot: `return`, `break`, `continue` and the end.
     #[test]
     fn every_exit_unlocks_the_locked_object() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) -> bool {\n        with lock(self.busy) {\n            stack_obj = other;\n            if temp[1] > 0 {\n                return false;\n            }\n            temp[0] = 1;\n        }\n        return true;\n    }",
-        ));
-        assert_eq!(t.matches(UNLOCK).count(), 2, "{t}");
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        while temp[2] < 3 {\n            with lock(self.busy) {\n                stack_obj = other;\n                if temp[1] > 0 {\n                    break;\n                }\n                if temp[3] > 0 {\n                    continue;\n                }\n                temp[0] = 1;\n            }\n            temp[2] += 1;\n        }\n    }",
-        ));
-        assert_eq!(t.matches(UNLOCK).count(), 3, "{t}");
-        assert_eq!(t.matches("stack.attr[2] := 0;").count(), 3, "{t}");
+        same_tree(
+            &format!(
+                "{SIM} -> bool {{ with lock(self.busy) {{ stack_obj = other; if temp[1] > 0 {{ return false; }} temp[0] = 1; }} return true; }}"
+            ),
+            &format!(
+                "{SIM} -> bool {{ stack_obj.attr[2] = 1; let lock = stack_obj; stack_obj = other; let mut pre: ObjectId; if temp[1] > 0 {{ {UNLOCK} return false; }} temp[0] = 1; {UNLOCK} return true; }}"
+            ),
+        );
+        same_tree(
+            &format!(
+                "{SIM} {{ while temp[2] < 3 {{ with lock(self.busy) {{ stack_obj = other; if temp[1] > 0 {{ break; }} if temp[3] > 0 {{ continue; }} temp[0] = 1; }} temp[2] += 1; }} }}"
+            ),
+            &format!(
+                "{SIM} {{ while temp[2] < 3 {{ stack_obj.attr[2] = 1; let lock = stack_obj; stack_obj = other; let mut pre: ObjectId; if temp[1] > 0 {{ {UNLOCK} break; }} if temp[3] > 0 {{ {UNLOCK} continue; }} temp[0] = 1; {UNLOCK} temp[2] += 1; }} }}"
+            ),
+        );
     }
 
     /// A `&mut` alias of the cursor written in the body is a move too.
     #[test]
     fn a_cursor_alias_in_the_body_is_a_move() {
-        let t = tree_air(&object(
-            "    fn inner(&mut self, q: &mut ObjectId, o: ObjectId) {\n        with lock(self.busy) {\n            *q = o;\n        }\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        self.inner(&mut stack_obj, other);\n    }",
-        ));
-        assert!(t.contains("let __lock_obj_1 = stack_obj;"), "{t}");
-        assert!(
-            t.contains("stack_obj := __lock_obj_1;\n    stack.attr[2] := 0;"),
-            "{t}"
+        same_tree(
+            &format!(
+                "    fn inner(&mut self, q: &mut ObjectId, o: ObjectId) {{ with lock(self.busy) {{ *q = o; }} }}\n{SIM} {{ self.inner(&mut stack_obj, other); }}"
+            ),
+            &format!(
+                "{SIM} {{ let mut o = other; stack_obj.attr[2] = 1; let lock = stack_obj; stack_obj = o; o = stack_obj; stack_obj = lock; stack_obj.attr[2] = 0; stack_obj = o; }}"
+            ),
         );
     }
 
@@ -120,13 +119,9 @@ mod locks {
     #[test]
     fn a_body_that_leaves_the_cursor_keeps_the_plain_lock() {
         for body in ["let k = other.attr[0]; temp[0] = k;", "temp[0] = 1;"] {
-            let t = tree_air(&object(&format!(
-                "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {{ with lock(self.busy) {{ {body} }} }}"
-            )));
-            assert!(!t.contains("__lock_obj"), "{t}");
-            assert!(
-                t.ends_with("stack.attr[2] := 0;\n    return true;\n}"),
-                "{t}"
+            same_tree(
+                &format!("{SIM} {{ with lock(self.busy) {{ {body} }} }}"),
+                &format!("{SIM} {{ stack_obj.attr[2] = 1; {body} stack_obj.attr[2] = 0; }}"),
             );
         }
     }
@@ -171,54 +166,44 @@ mod object_loops {
     /// `break` and the `else` block's exhaustion edge.
     #[test]
     fn exits_put_back_the_cursor_the_loop_started_on() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, lot: &Lot, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
-        ));
-        assert!(
-            t.contains("stack_obj := param[0];\n    let __pre_stack_obj_0 = stack_obj;"),
-            "{t}"
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self, lot: &Lot, other: ObjectId)";
+        same_tree(
+            &format!(
+                "{tree} {{ stack_obj = other; for p in objects_of::<Self>() {{ p.m = 2; }} stack_obj.attr[0] = 4; }}"
+            ),
+            &format!(
+                "{tree} {{ stack_obj = other; let pre = stack_obj; let mut p: ObjectId = 0; while {STEP} {{ let inner = stack_obj; stack_obj = p; stack_obj.attr[1] = 2; stack_obj = inner; }} stack_obj = pre; stack_obj.attr[0] = 4; }}"
+            ),
         );
-        assert!(
-            t.contains("    }\n    stack_obj := __pre_stack_obj_0;\n    stack.attr[0] := 4;"),
-            "{t}"
+        same_tree(
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; for p in objects_of::<Self>() {{ if p.m > 0 {{ break; }} p.m = 2; }} else {{ temp[0] = 1; }} }}"
+            ),
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; let pre = stack_obj; let mut p: ObjectId = 0; loop {{ if {STEP} {{ let mut inner = stack_obj; stack_obj = p; let m = stack_obj.attr[1]; stack_obj = inner; if m > 0 {{ stack_obj = pre; break; }} inner = stack_obj; stack_obj = p; stack_obj.attr[1] = 2; stack_obj = inner; continue; }} stack_obj = pre; temp[0] = 1; break; }} }}"
+            ),
         );
-        assert!(!t.contains("__saved_stack_obj"), "{t}");
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            if p.m > 0 {\n                break;\n            }\n            p.m = 2;\n        } else {\n            temp[0] = 1;\n        }\n    }",
-        ));
-        assert_eq!(
-            t.matches("stack_obj := __pre_stack_obj_0;").count(),
-            2,
-            "{t}"
-        );
-        assert!(!t.contains("__self_obj"), "{t}");
     }
 
     /// A labelled `break` out of the loop and an inline `return` from it restore the same.
     #[test]
     fn jumps_out_of_the_loop_put_back_the_cursor_too() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        'o: while temp[1] < 2 {\n            for p in objects_of::<Self>() {\n                if p.m > 0 {\n                    break 'o;\n                }\n                p.m = 2;\n            }\n            temp[1] += 1;\n        }\n    }",
-        ));
-        assert_eq!(
-            t.matches("stack_obj := __pre_stack_obj_1;").count(),
-            2,
-            "{t}"
+        same_tree(
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; 'o: while temp[1] < 2 {{ for p in objects_of::<Self>() {{ if p.m > 0 {{ break 'o; }} p.m = 2; }} temp[1] += 1; }} }}"
+            ),
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; 'o: while temp[1] < 2 {{ let pre = stack_obj; let mut p: ObjectId = 0; while {STEP} {{ let mut inner = stack_obj; stack_obj = p; let m = stack_obj.attr[1]; stack_obj = inner; if m > 0 {{ stack_obj = pre; break 'o; }} inner = stack_obj; stack_obj = p; stack_obj.attr[1] = 2; stack_obj = inner; }} stack_obj = pre; temp[1] += 1; }} }}"
+            ),
         );
-        assert!(!t.contains("__self_obj"), "{t}");
-        let t = tree_air(&object(
-            "    fn find(o: ObjectId) -> i16 {\n        stack_obj = o;\n        for p in objects_of::<Self>() {\n            if p.m > 0 {\n                return 3;\n            }\n        }\n        return 1;\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        temp[0] = find(other);\n    }",
-        ));
-        assert!(!t.contains("__self_obj"), "{t}");
         // The save before the loop, and its restore on the way to the return check.
-        let loop_at = t.find("let __inline_v_p").expect(&t);
-        let saved_line = t[..loop_at].trim_end().lines().last().expect(&t).trim();
-        let saved = saved_line.strip_suffix(" := stack_obj;").expect(&t);
-        assert!(
-            t.contains(&format!(
-                "    }}\n        stack_obj := {saved};\n        if __fn_ret_2 != 0 {{"
-            )),
-            "{t}"
+        same_tree(
+            &format!(
+                "    fn find(o: ObjectId) -> i16 {{ stack_obj = o; for p in objects_of::<Self>() {{ if p.m > 0 {{ return 3; }} }} return 1; }}\n{SIM_LOT} {{ temp[0] = find(other); }}"
+            ),
+            &format!(
+                "{SIM_LOT} {{ let mut o = other; let mut r = 0; let mut done = 0; loop {{ stack_obj = o; o = stack_obj; let mut p: ObjectId = 0; while {STEP} {{ let inner = stack_obj; stack_obj = p; let m = stack_obj.attr[1]; stack_obj = inner; if m > 0 {{ r = 3; done = 1; break; }} }} stack_obj = o; if done != 0 {{ break; }} r = 1; done = 1; break; }} temp[0] = r; }}"
+            ),
         );
     }
 
@@ -226,12 +211,13 @@ mod object_loops {
     /// puts the cursor back.
     #[test]
     fn a_break_past_a_diverging_else_puts_back_the_cursor() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            if temp[0] > 0 {\n                mv(p);\n                break;\n            }\n        } else {\n            return;\n        }\n        self.n = 4;\n    }",
-        ));
-        assert!(
-            t.contains("    }\n    stack_obj := __pre_stack_obj_0;\n    stack.attr[0] := 4;"),
-            "{t}"
+        same_tree(
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; for p in objects_of::<Self>() {{ if temp[0] > 0 {{ mv(p); break; }} }} else {{ return; }} self.n = 4; }}"
+            ),
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; let pre = stack_obj; let mut p: ObjectId = 0; loop {{ if {STEP} {{ if temp[0] > 0 {{ stack_obj = p; break; }} continue; }} return; }} stack_obj = pre; stack_obj.attr[0] = 4; }}"
+            ),
         );
     }
 
@@ -239,20 +225,13 @@ mod object_loops {
     /// makes the outer loop restore on exhaustion.
     #[test]
     fn nested_loops_each_put_back_their_own_cursor() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            for q in objects_of::<Self>() {\n                q.m = 2;\n            }\n            p.m = 1;\n        } else {\n            temp[3] = 1;\n        }\n    }",
-        ));
-        assert!(
-            t.contains("let __pre_stack_obj_2 = stack_obj;\n            let __v_q_3 = 0;"),
-            "{t}"
-        );
-        assert!(
-            t.contains("            }\n            stack_obj := __pre_stack_obj_2;"),
-            "{t}"
-        );
-        assert!(
-            t.contains("stack_obj := __pre_stack_obj_0;\n        temp[3] := 1;"),
-            "{t}"
+        same_tree(
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; for p in objects_of::<Self>() {{ for q in objects_of::<Self>() {{ q.m = 2; }} p.m = 1; }} else {{ temp[3] = 1; }} }}"
+            ),
+            &format!(
+                "{SIM_LOT} {{ stack_obj = other; let pre = stack_obj; let mut p: ObjectId = 0; loop {{ if {STEP} {{ let mut pre_q = stack_obj; let mut q: ObjectId = 0; while SetToNext::guid(0x7F40_0911).step(&mut q) {{ let inner = stack_obj; stack_obj = q; stack_obj.attr[1] = 2; stack_obj = inner; }} stack_obj = pre_q; pre_q = stack_obj; stack_obj = p; stack_obj.attr[1] = 1; stack_obj = pre_q; continue; }} stack_obj = pre; temp[3] = 1; break; }} }}"
+            ),
         );
     }
 
@@ -260,37 +239,36 @@ mod object_loops {
     /// does not (the cursor the loop starts on is still the entry object).
     #[test]
     fn raw_moves_count_only_before_the_loop() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot) {\n        raw { stack_obj := 9; }\n        for p in objects_of::<Self>() {\n            p.m = 2;\n        }\n    }",
-        ));
-        assert!(
-            t.contains("stack_obj := 9;\n    let __pre_stack_obj_0 = stack_obj;"),
-            "{t}"
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot)";
+        same_tree(
+            &format!(
+                "{tree} {{ raw {{ stack_obj := 9; }} for p in objects_of::<Self>() {{ p.m = 2; }} }}"
+            ),
+            &format!(
+                "{tree} {{ raw {{ stack_obj := 9; }} let pre = stack_obj; let mut p: ObjectId = 0; while {STEP} {{ let inner = stack_obj; stack_obj = p; stack_obj.attr[1] = 2; stack_obj = inner; }} stack_obj = pre; }}"
+            ),
         );
-        assert!(
-            t.contains("    }\n    stack_obj := __pre_stack_obj_0;"),
-            "{t}"
-        );
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot) {\n        for p in objects_of::<Self>() {\n            raw { stack_obj := 9; }\n        } else {\n            temp[1] = 1;\n        }\n    }",
-        ));
-        assert!(!t.contains("__pre_stack_obj"), "{t}");
-        assert!(
-            t.contains("stack_obj := __self_obj;\n        temp[1] := 1;"),
-            "{t}"
+        same_tree(
+            &format!(
+                "{tree} {{ for p in objects_of::<Self>() {{ raw {{ stack_obj := 9; }} }} else {{ temp[1] = 1; }} }}"
+            ),
+            &format!(
+                "{tree} {{ let entry = stack_obj; let mut p: ObjectId = 0; loop {{ if {STEP} {{ raw {{ stack_obj := 9; }} continue; }} stack_obj = entry; temp[1] = 1; break; }} }}"
+            ),
         );
     }
 
     /// A loop in a tree that never moves the cursor still restores the entry object.
     #[test]
     fn a_tree_that_keeps_the_cursor_restores_the_entry_object() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, lot: &Lot) { for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
-        ));
-        assert!(!t.contains("__pre_stack_obj"), "{t}");
-        assert!(
-            t.contains("stack_obj := __saved_stack_obj;\n    stack.attr[0] := 4;"),
-            "{t}"
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self, lot: &Lot)";
+        same_tree(
+            &format!(
+                "{tree} {{ for p in objects_of::<Self>() {{ p.m = 2; }} stack_obj.attr[0] = 4; }}"
+            ),
+            &format!(
+                "{tree} {{ let saved = stack_obj; let mut p: ObjectId = 0; while {STEP} {{ stack_obj = p; stack_obj.attr[1] = 2; stack_obj = saved; }} stack_obj = saved; stack_obj.attr[0] = 4; }}"
+            ),
         );
     }
 
@@ -363,11 +341,16 @@ mod in_place_stores {
             ),
             "'.set(..)': the argument may move 'stack_obj'",
         );
-        // A foreign read is put back before the store.
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.wall_placement.set(if other.attr[0] > 0 { WallPlacement::NoCorner } else { WallPlacement::NoWallLeft }); }",
-        ));
-        assert!(t.contains("stack.data[13] |= __ifv_0;"), "{t}");
+        // A foreign read is put back before the store: the value is worked out first.
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId)";
+        same_tree(
+            &format!(
+                "{tree} {{ stack_obj.wall_placement.set(if other.attr[0] > 0 {{ WallPlacement::NoCorner }} else {{ WallPlacement::NoWallLeft }}); }}"
+            ),
+            &format!(
+                "{tree} {{ let saved = stack_obj; let mut v: i16; stack_obj = other; v = stack_obj.attr[0]; stack_obj = saved; if v > 0 {{ v = 16; }} else {{ v = 2048; }} stack_obj.data[13] |= v; }}"
+            ),
+        );
     }
 
     /// `random(&mut x, n)` names `x` before `n` runs.
@@ -379,10 +362,14 @@ mod in_place_stores {
             ),
             "random(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of",
         );
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { random(&mut self.n, change(other)); }",
-        ));
-        assert!(t.contains("stack_obj := param[0];"), "{t}");
+        // The range's move still runs.
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId)";
+        same_tree(
+            &format!("{tree} {{ random(&mut self.n, change(other)); }}"),
+            &format!(
+                "{tree} {{ let mut o: i16; stack_obj = other; o = 9; random(&mut self.n, o); }}"
+            ),
+        );
     }
 
     /// `=` and `op=` evaluate the value first and then the place, as Rust does: the store goes
@@ -390,18 +377,16 @@ mod in_place_stores {
     /// right.
     #[test]
     fn assignments_evaluate_the_value_first() {
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.attr[0] = change(other); }",
-        ));
-        assert!(
-            t.contains("stack_obj := param[0];\n    stack.attr[0] := 9;"),
-            "{t}"
+        let tree = "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId)";
+        same_tree(
+            &format!("{tree} {{ stack_obj.attr[0] = change(other); }}"),
+            &format!("{tree} {{ stack_obj = other; stack_obj.attr[0] = 9; }}"),
         );
-        let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.attr[0] = stack_obj.attr[1] + change(other); }",
-        ));
-        let read = t.find("= stack.attr[1];").expect(&t);
-        let moved = t.find("stack_obj := param[0];").expect(&t);
-        assert!(read < moved, "{t}");
+        same_tree(
+            &format!("{tree} {{ stack_obj.attr[0] = stack_obj.attr[1] + change(other); }}"),
+            &format!(
+                "{tree} {{ let mut a = stack_obj.attr[1]; let mut o: i16; stack_obj = other; o = 9; a += o; stack_obj.attr[0] = a; }}"
+            ),
+        );
     }
 }

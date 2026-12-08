@@ -48,18 +48,13 @@ fn rule_count(diags: &[LintDiagnostic], rule: &str) -> usize {
 
 mod guard_and_nested_if_collapse {
     use super::*;
+    use crate::common::assert_contains_all;
+    use crate::common::{wrap_object, wrap_tree};
 
     #[test]
     fn or_break_continue_and_labelled_break_compile_to_exact_same_bytes_as_separate_guards() {
-        let separate = r#"#[derive(Default)]
-struct V210SeparateLoopGuards {}
-
-impl Object for V210SeparateLoopGuards {
-    const NAME: &str = "V2.10 Separate Loop Guards";
-    const GUID: u32 = 0x7E00_0301;
-}
-
-impl V210SeparateLoopGuards {
+        let separate = wrap_object(
+            r#"
     #[bhav(id = 4300, label = "LoopBreak", locals = 0)]
     fn loop_break(&mut self) -> bool {
         loop {
@@ -96,17 +91,10 @@ impl V210SeparateLoopGuards {
         }
         return true;
     }
-}
-"#;
-        let combined = r#"#[derive(Default)]
-struct V210SeparateLoopGuards {}
-
-impl Object for V210SeparateLoopGuards {
-    const NAME: &str = "V2.10 Separate Loop Guards";
-    const GUID: u32 = 0x7E00_0301;
-}
-
-impl V210SeparateLoopGuards {
+"#,
+        );
+        let combined = wrap_object(
+            r#"
     #[bhav(id = 4300, label = "LoopBreak", locals = 0)]
     fn loop_break(&mut self) -> bool {
         loop {
@@ -134,8 +122,8 @@ impl V210SeparateLoopGuards {
         }
         return true;
     }
-}
-"#;
+"#,
+        );
         assert_eq!(
             compile_iff(separate),
             compile_iff(combined),
@@ -145,15 +133,8 @@ impl V210SeparateLoopGuards {
 
     #[test]
     fn lifter_collapses_diverging_guard_chains_and_nested_ifs_byte_identically() {
-        let src = r#"#[derive(Default)]
-struct V210LiftCollapse {}
-
-impl Object for V210LiftCollapse {
-    const NAME: &str = "V2.10 Lift Collapse";
-    const GUID: u32 = 0x7E00_0302;
-}
-
-impl V210LiftCollapse {
+        let src = wrap_object(
+            r#"
     #[bhav(id = 4300, label = "GuardChain", locals = 0)]
     fn guard_chain(&mut self) -> bool {
         if temp[0] == 1 {
@@ -190,8 +171,8 @@ impl V210LiftCollapse {
         }
         return true;
     }
-}
-"#;
+"#,
+        );
         let iff = compile_iff(src);
         for behavioral in [false, true] {
             let report = lift_iff(&iff, behavioral);
@@ -209,11 +190,8 @@ impl V210LiftCollapse {
                 "expected collapsed nested if chain (behavioral={behavioral}):\n{}",
                 report.source
             );
-            assert!(
-                report.source.contains("if temp[0] == 1 || temp[1] == 2 {"),
-                "expected collapsed loop break guard chain (behavioral={behavioral}):\n{}",
-                report.source
-            );
+            // expected collapsed loop break guard chain (behavioral=)
+            assert_contains_all(&report.source, &["if temp[0] == 1 || temp[1] == 2 {"]);
             if !behavioral {
                 assert!(
                     report
@@ -240,17 +218,9 @@ impl V210LiftCollapse {
 
     #[test]
     fn lint_flags_collapsible_guard_chain_and_respects_boundaries() {
-        let positive = r#"#[derive(Default)]
-struct V210LintGuardsPositive {}
-
-impl Object for V210LintGuardsPositive {
-    const NAME: &str = "V2.10 Lint Guards Positive";
-    const GUID: u32 = 0x7E00_0303;
-}
-
-impl V210LintGuardsPositive {
-    #[bhav(id = 4300)]
-    fn f(&mut self) -> bool {
+        let positive = wrap_tree(
+            "#[bhav(id = 4300)] fn f(&mut self) -> bool",
+            r#"
         if temp[0] == 1 {
             return false;
         }
@@ -270,9 +240,8 @@ impl V210LintGuardsPositive {
             sleep(1);
         }
         return true;
-    }
-}
-"#;
+"#,
+        );
         let diags = lint(positive);
         assert_eq!(
             rule_count(&diags, COLLAPSIBLE_GUARD_CHAIN),
@@ -280,17 +249,9 @@ impl V210LintGuardsPositive {
             "expected 1 finding for the 3-guard return chain and 1 for the 2-guard break chain: {diags:#?}"
         );
 
-        let negative = r#"#[derive(Default)]
-struct V210LintGuardsNegative {}
-
-impl Object for V210LintGuardsNegative {
-    const NAME: &str = "V2.10 Lint Guards Negative";
-    const GUID: u32 = 0x7E00_0304;
-}
-
-impl V210LintGuardsNegative {
-    #[bhav(id = 4300)]
-    fn f(&mut self) -> bool {
+        let negative = wrap_tree(
+            "#[bhav(id = 4300)] fn f(&mut self) -> bool",
+            r#"
         // Separated by comment: must not fire.
         if temp[0] == 1 {
             return false;
@@ -323,9 +284,8 @@ impl V210LintGuardsNegative {
             return false;
         }
         return true;
-    }
-}
-"#;
+"#,
+        );
         let diags = lint(negative);
         assert_eq!(
             rule_count(&diags, COLLAPSIBLE_GUARD_CHAIN),
@@ -336,17 +296,9 @@ impl V210LintGuardsNegative {
 
     #[test]
     fn lint_flags_collapsible_if_once_per_nest_and_respects_boundaries() {
-        let positive = r#"#[derive(Default)]
-struct V210LintNestedPositive {}
-
-impl Object for V210LintNestedPositive {
-    const NAME: &str = "V2.10 Lint Nested Positive";
-    const GUID: u32 = 0x7E00_0305;
-}
-
-impl V210LintNestedPositive {
-    #[bhav(id = 4300)]
-    fn f(&mut self) -> bool {
+        let positive = wrap_tree(
+            "#[bhav(id = 4300)] fn f(&mut self) -> bool",
+            r#"
         if temp[0] == 1 {
             if temp[1] == 2 {
                 if temp[2] == 3 {
@@ -358,9 +310,8 @@ impl V210LintNestedPositive {
             }
         }
         return true;
-    }
-}
-"#;
+"#,
+        );
         let diags = lint(positive);
         assert_eq!(
             rule_count(&diags, COLLAPSIBLE_IF),
@@ -368,17 +319,9 @@ impl V210LintNestedPositive {
             "4-deep nested if should emit exactly 1 collapsible_if diagnostic: {diags:#?}"
         );
 
-        let negative = r#"#[derive(Default)]
-struct V210LintNestedNegative {}
-
-impl Object for V210LintNestedNegative {
-    const NAME: &str = "V2.10 Lint Nested Negative";
-    const GUID: u32 = 0x7E00_0306;
-}
-
-impl V210LintNestedNegative {
-    #[bhav(id = 4300)]
-    fn f(&mut self) -> bool {
+        let negative = wrap_tree(
+            "#[bhav(id = 4300)] fn f(&mut self) -> bool",
+            r#"
         // Intervening comment: must not fire.
         if temp[0] == 1 {
             // Explain inner check.
@@ -416,9 +359,8 @@ impl V210LintNestedNegative {
             temp[3] = 9;
         }
         return true;
-    }
-}
-"#;
+"#,
+        );
         let diags = lint(negative);
         assert_eq!(
             rule_count(&diags, COLLAPSIBLE_IF),
@@ -434,15 +376,8 @@ impl V210LintNestedNegative {
         // `.air` condition and returns `Ok(None)`. Fallback lowering must re-lower `some_test()`
         // without triggering a spurious duplicate-declaration error in a tree that formats
         // `$Local:0`.
-        let src = r#"#[derive(Default)]
-struct V210TransactionalShortCircuit {}
-
-impl Object for V210TransactionalShortCircuit {
-    const NAME: &str = "V2.10 Transactional Short Circuit";
-    const GUID: u32 = 0x7E00_0307;
-}
-
-impl V210TransactionalShortCircuit {
+        let src = wrap_object(
+            r#"
     fn some_test() -> bool {
         let local_val: i16 = temp[0];
         return local_val == 1;
@@ -474,8 +409,8 @@ impl V210TransactionalShortCircuit {
         temp[4] = shown;
         return true;
     }
-}
-"#;
+"#,
+        );
         let compiled = compile_v2_source("synthetic.antics", src, &PackResolverConfig::default())
             .expect(
                 "failed short-circuit trial must roll back cleanly without duplicate-decl error",
@@ -488,17 +423,9 @@ impl V210TransactionalShortCircuit {
     fn lint_skips_collapses_that_would_add_locals_or_change_bytes() {
         // 1. Pinned `locals = 1` inside `repeat 4 cancel_on_abort`: merging the two `break`
         //    guards would require `__cond` (2 locals) and fail compilation.
-        let cancel_src = r#"#[derive(Default)]
-struct V210CancelLoopPinned {}
-
-impl Object for V210CancelLoopPinned {
-    const NAME: &str = "V2.10 Cancel Loop Pinned";
-    const GUID: u32 = 0x7E00_0308;
-}
-
-impl V210CancelLoopPinned {
-    #[bhav(id = 4300, label = "CancelGuards", locals = 1)]
-    fn cancel_guards(&mut self, sim: &mut Sim) -> bool {
+        let cancel_src = wrap_tree(
+            r#"#[bhav(id = 4300, label = "CancelGuards", locals = 1)] fn cancel_guards(&mut self, sim: &mut Sim) -> bool"#,
+            r#"
         for _ in 0..4 cancel_on_abort {
             if temp[0] == 1 {
                 break;
@@ -509,9 +436,8 @@ impl V210CancelLoopPinned {
             temp[2] = 1;
         }
         return true;
-    }
-}
-"#;
+"#,
+        );
         let _ = compile_iff(cancel_src);
         let cancel_diags = lint(cancel_src);
         assert_eq!(
@@ -521,15 +447,8 @@ impl V210CancelLoopPinned {
         );
 
         // 2. Nested `if` with `run_functional`: merging would allocate `__cond`.
-        let functional_nested = r#"#[derive(Default)]
-struct V210FunctionalNested {}
-
-impl Object for V210FunctionalNested {
-    const NAME: &str = "V2.10 Functional Nested";
-    const GUID: u32 = 0x7E00_0309;
-}
-
-impl V210FunctionalNested {
+        let functional_nested = wrap_object(
+            r#"
     #[functional(prep, id = 4300)]
     fn prep(&mut self) {
         return true;
@@ -544,8 +463,8 @@ impl V210FunctionalNested {
         }
         return true;
     }
-}
-"#;
+"#,
+        );
         let _ = compile_iff(functional_nested);
         let nested_diags = lint(functional_nested);
         assert_eq!(
@@ -556,15 +475,8 @@ impl V210FunctionalNested {
 
         // 3. Separate `run_functional` return guards (and their strict lift) must not trigger
         //    `collapsible_guard_chain` because `run_functional` forces `__cond`.
-        let functional_guards = r#"#[derive(Default)]
-struct V210FunctionalGuards {}
-
-impl Object for V210FunctionalGuards {
-    const NAME: &str = "V2.10 Functional Guards";
-    const GUID: u32 = 0x7E00_030A;
-}
-
-impl V210FunctionalGuards {
+        let functional_guards = wrap_object(
+            r#"
     #[functional(prep, id = 4300)]
     fn prep(&mut self) {
         return true;
@@ -580,8 +492,8 @@ impl V210FunctionalGuards {
         }
         return false;
     }
-}
-"#;
+"#,
+        );
         let iff = compile_iff(functional_guards);
         let guard_diags = lint(functional_guards);
         assert_eq!(
@@ -608,15 +520,8 @@ impl V210FunctionalGuards {
         use sims_vm::{DEFINITION_WORDS, Interpreter, Library, Program, Status, Stream};
         use std::collections::BTreeMap;
 
-        let src = r#"#[derive(Default)]
-struct V210LastResultVM {}
-
-impl Object for V210LastResultVM {
-    const NAME: &str = "V2.10 Last Result VM";
-    const GUID: u32 = 0x7E00_030B;
-}
-
-impl V210LastResultVM {
+        let src = wrap_object(
+            r#"
     #[interaction("RunFound")]
     fn runfound(&mut self, sim: &mut Sim) {
         temp[7] = 1;
@@ -659,8 +564,8 @@ impl V210LastResultVM {
         gosub_found_action();
         return true;
     }
-}
-"#;
+"#,
+        );
         let compiled = compile_v2_source("synthetic.antics", src, &PackResolverConfig::default())
             .expect("compile VM fixture");
         // Non-negated `||` break and overwritten-`last_result` `||` break both compile with 0 locals.
@@ -915,15 +820,8 @@ impl V210LastResultVM {
         //    - Tree 4301: `if helper(sim) && temp[6] == 9 { ... } temp[6] = 2;` where `helper` is
         //      an inline TailCondition helper whose prefix loop breaks via a negated `||` before
         //      `return observe(sim)` (must NOT inherit the caller's `temp[6] = 2` continuation!).
-        let vm_src = r#"#[derive(Default)]
-struct V210Round2VM {}
-
-impl Object for V210Round2VM {
-    const NAME: &str = "V2.10 Round 2 VM";
-    const GUID: u32 = 0x7E00_030C;
-}
-
-impl V210Round2VM {
+        let vm_src = wrap_object(
+            r#"
     #[interaction("RunFound")]
     fn runfound(&mut self, sim: &mut Sim) {
         temp[7] = 1;
@@ -992,8 +890,8 @@ impl V210Round2VM {
         stack_obj.attr[200] = 1;
         return true;
     }
-}
-"#;
+"#,
+        );
         let compiled =
             compile_v2_source("synthetic.antics", vm_src, &PackResolverConfig::default())
                 .expect("compile Round 2 VM fixture");
@@ -1246,17 +1144,9 @@ impl V210Round2VM {
         );
 
         // 4 (Low #1): Rejected outer `if true` must NOT hide valid inner `collapsible_if`.
-        let outer_true_src = r#"#[derive(Default)]
-struct V210RejectedOuterIf {}
-
-impl Object for V210RejectedOuterIf {
-    const NAME: &str = "V2.10 Rejected Outer If";
-    const GUID: u32 = 0x7E00_030D;
-}
-
-impl V210RejectedOuterIf {
-    #[bhav(id = 4300)]
-    fn f(&mut self) -> bool {
+        let outer_true_src = wrap_tree(
+            "#[bhav(id = 4300)] fn f(&mut self) -> bool",
+            r#"
         if true {
             if temp[0] == 1 {
                 if temp[1] == 2 {
@@ -1267,9 +1157,8 @@ impl V210RejectedOuterIf {
             }
         }
         return true;
-    }
-}
-"#;
+"#,
+        );
         let diags = lint(outer_true_src);
         let ci: Vec<_> = diags.iter().filter(|d| d.rule == COLLAPSIBLE_IF).collect();
         assert_eq!(
@@ -1284,17 +1173,9 @@ impl V210RejectedOuterIf {
 
         // 5 (Low #2): Committed transactional trial must rebase `stmt_marks` so context-dependent
         //    diagnostics point at the `if` condition line, not the inner `break` line.
-        let inherit_span_src = r#"#[derive(Default)]
-struct V210RebasedStmtMarks {}
-
-impl Object for V210RebasedStmtMarks {
-    const NAME: &str = "V2.10 Rebased Stmt Marks";
-    const GUID: u32 = 0x7E00_030E;
-}
-
-impl V210RebasedStmtMarks {
-    #[bhav(id = 4300)]
-    fn f(me: &mut Actor) -> bool {
+        let inherit_span_src = wrap_tree(
+            "#[bhav(id = 4300)] fn f(me: &mut Actor) -> bool",
+            r#"
         temp[2] = 1;
         while temp[3] == 0 {
             if temp[0] == 1 || self.attr[0] == 2 {
@@ -1303,9 +1184,8 @@ impl V210RebasedStmtMarks {
             temp[3] = 1;
         }
         return true;
-    }
-}
-"#;
+"#,
+        );
         let err = compile_v2_source(
             "synthetic.antics",
             inherit_span_src,
@@ -1324,6 +1204,8 @@ impl V210RebasedStmtMarks {
 
 mod behavioral_negation_flip {
     use super::*;
+    use crate::common::assert_contains_all;
+    use crate::common::{wrap_probe, wrap_tree};
 
     #[test]
     fn behavioral_flips_provable_negations_in_compound_headers_and_bisects_observable_ones() {
@@ -1340,17 +1222,9 @@ mod behavioral_negation_flip {
         //   (making the tree `Equivalent`, not `Identical`).
         // Include an unreachable dead node in `raw` so the original IFF has an extra dead node
         // that behavioral mode drops cleanly, giving `TreeCheck::Equivalent` (not `Identical`).
-        let src = r#"#[derive(Default)]
-struct V210FlipNegations {}
-
-impl Object for V210FlipNegations {
-    const NAME: &str = "V2.10 Flip Negations";
-    const GUID: u32 = 0x7E00_0310;
-}
-
-impl V210FlipNegations {
-    #[bhav(id = 4300, label = "MixedFlips", locals = 1)]
-    fn mixed_flips(&mut self) -> bool {
+        let src = wrap_tree(
+            r#"#[bhav(id = 4300, label = "MixedFlips", locals = 1)] fn mixed_flips(&mut self) -> bool"#,
+            r#"
         raw {
             @n0: expr(temp[6] := 0) -> true: @n2, false: error;
             @n1: expr(temp[6] := 9) -> true: @n2, false: error;
@@ -1368,9 +1242,8 @@ impl V210FlipNegations {
         }
         temp[5] = 7;
         return true;
-    }
-}
-"#;
+"#,
+        );
         let iff = compile_iff(src);
 
         // Strict mode keeps every `!(a op b)` byte-identical.
@@ -1405,15 +1278,11 @@ impl V210FlipNegations {
             "tree 4300 should be proven Equivalent in behavioral mode: {:?}",
             t4300.check
         );
-        assert!(
-            beh.source.contains("temp[0] != 1 && temp[1] >= 5"),
-            "behavioral mode should flip both provable negations in the compound header:\n{}",
-            beh.source
-        );
-        assert!(
-            beh.source.contains("!(temp[4] == 0)"),
-            "behavioral mode must keep observable negation before `return false;`:\n{}",
-            beh.source
+        // behavioral mode should flip both provable negations in the compound header
+        // behavioral mode must keep observable negation before `return false;`
+        assert_contains_all(
+            &beh.source,
+            &["temp[0] != 1 && temp[1] >= 5", "!(temp[4] == 0)"],
         );
         assert!(
             beh.trees
@@ -1431,13 +1300,9 @@ impl V210FlipNegations {
         // (`TreeCheck::Inconclusive`) even though `verify/live.rs` formally proves its BHAV
         // code `Equivalent`. Its provably-equivalent negation must still flip in behavioral
         // mode without changing the reported verdict.
-        let src = r#"#[derive(Default)]
-struct V210SettledGapFlip {}
-
-impl Object for V210SettledGapFlip {
-    const NAME: &str = "V2.10 Settled Gap Flip";
-    const GUID: u32 = 0x7E00_0311;
-
+        let src = wrap_probe(
+            &[],
+            r#"
     #[id(4097)]
     fn run(&mut self) -> bool {
         let mut x: i16 = 0;
@@ -1447,8 +1312,9 @@ impl Object for V210SettledGapFlip {
         temp[1] = x;
         return true;
     }
-}
-"#;
+"#,
+            "",
+        );
         let iff_bytes = compile_iff(src);
         let mut iff = Iff::parse(iff_bytes).expect("parse IFF");
         for chunk in &mut iff.chunks {
@@ -1485,11 +1351,8 @@ impl Object for V210SettledGapFlip {
             main_tree.check, strict_main.check,
             "flipping a negation in a settled-gap tree must preserve the exact TreeCheck reason"
         );
-        assert!(
-            beh.source.contains("if temp[0] <= 3 {"),
-            "behavioral mode should flip formally-verified negation even when a settled gap masks report:\n{}",
-            beh.source
-        );
+        // behavioral mode should flip formally-verified negation even when a settled gap masks report
+        assert_contains_all(&beh.source, &["if temp[0] <= 3 {"]);
         assert!(
             !beh.trees
                 .iter()
@@ -1501,25 +1364,16 @@ impl Object for V210SettledGapFlip {
 
     #[test]
     fn behavioral_flip_keeps_an_identical_tree_proven() {
-        let src = r#"#[derive(Default)]
-struct V210KeepIdentical {}
-
-impl Object for V210KeepIdentical {
-    const NAME: &str = "V2.10 Keep Identical";
-    const GUID: u32 = 0x7E00_0312;
-}
-
-impl V210KeepIdentical {
-    #[bhav(id = 4300, label = "ExactTree", locals = 0)]
-    fn exact_tree(&mut self) -> bool {
+        let src = wrap_tree(
+            r#"#[bhav(id = 4300, label = "ExactTree", locals = 0)] fn exact_tree(&mut self) -> bool"#,
+            r#"
         if !(temp[0] > 3) {
             temp[1] = 1;
         }
         temp[2] = 9;
         return true;
-    }
-}
-"#;
+"#,
+        );
         let iff = compile_iff(src);
         let beh = lift_iff(&iff, true);
         let t4300 = beh
@@ -1540,20 +1394,14 @@ impl V210KeepIdentical {
 
 mod verified_engine_words {
     use super::*;
+    use crate::common::{wrap_tree, wrap_tree_with};
+    use crate::v2_helpers::lacks;
 
     #[test]
     fn route_side_bitflags_and_named_person_words_compile_byte_identically_to_raw_indices() {
-        let raw_src = r#"#[derive(Default)]
-struct V210PersonWords {}
-
-impl Object for V210PersonWords {
-    const NAME: &str = "V2.10 Person Words";
-    const GUID: u32 = 0x7E00_0320;
-}
-
-impl V210PersonWords {
-    #[bhav(id = 4300, label = "CheckWords", locals = 0)]
-    fn check_words(&mut self, sim: &mut Sim) -> bool {
+        let raw_src = wrap_tree(
+            r#"#[bhav(id = 4300, label = "CheckWords", locals = 0)] fn check_words(&mut self, sim: &mut Sim) -> bool"#,
+            r#"
         if sim.person[37] == 1 {
             temp[0] = 1;
         }
@@ -1596,22 +1444,14 @@ impl V210PersonWords {
         sim.person[73] = 0;
         sim.person[84] = 0;
         return true;
-    }
-}
-"#;
-        let named_src = r#"use std::flags::RouteSide;
+"#,
+        );
+        let named_src = wrap_tree_with(
+            r#"use std::flags::RouteSide;
 
-#[derive(Default)]
-struct V210PersonWords {}
-
-impl Object for V210PersonWords {
-    const NAME: &str = "V2.10 Person Words";
-    const GUID: u32 = 0x7E00_0320;
-}
-
-impl V210PersonWords {
-    #[bhav(id = 4300, label = "CheckWords", locals = 0)]
-    fn check_words(&mut self, sim: &mut Sim) -> bool {
+"#,
+            r#"#[bhav(id = 4300, label = "CheckWords", locals = 0)] fn check_words(&mut self, sim: &mut Sim) -> bool"#,
+            r#"
         if sim.route_side == RouteSide::Front {
             temp[0] = 1;
         }
@@ -1654,9 +1494,8 @@ impl V210PersonWords {
         sim.footprint_extension = 0;
         sim.carried = 0;
         return true;
-    }
-}
-"#;
+"#,
+        );
         assert_eq!(
             compile_iff(raw_src),
             compile_iff(named_src),
@@ -1687,17 +1526,9 @@ impl V210PersonWords {
 
     #[test]
     fn lifter_spells_person37_with_route_side_and_new_person_words_cleanly() {
-        let raw_src = r#"#[derive(Default)]
-struct V210LiftRouteSide {}
-
-impl Object for V210LiftRouteSide {
-    const NAME: &str = "V2.10 Lift RouteSide";
-    const GUID: u32 = 0x7E00_0321;
-}
-
-impl V210LiftRouteSide {
-    #[bhav(id = 4300, label = "RouteSideCheck", locals = 0)]
-    fn route_side_check(&mut self, sim: &mut Sim) -> bool {
+        let raw_src = wrap_tree(
+            r#"#[bhav(id = 4300, label = "RouteSideCheck", locals = 0)] fn route_side_check(&mut self, sim: &mut Sim) -> bool"#,
+            r#"
         if sim.person[37] == 16 {
             sim.person[73] = 0;
         }
@@ -1707,16 +1538,12 @@ impl V210LiftRouteSide {
         temp[0] = sim.person[62];
         temp[1] = sim.person[84];
         return true;
-    }
-}
-"#;
+"#,
+        );
         let iff = compile_iff(raw_src);
         let report = lift_iff(&iff, false);
-        assert!(
-            !report.source.contains("use std::flags"),
-            "RouteSide is a prelude type, so no import:\n{}",
-            report.source
-        );
+        // RouteSide is a prelude type, so no import
+        lacks(&report.source, &["use std::flags"]);
         assert!(
             report
                 .source
@@ -1758,17 +1585,9 @@ impl V210LiftRouteSide {
 
     #[test]
     fn stack_obj_me_and_neighbor_person_words_compile_byte_identically() {
-        let raw_src = r#"#[derive(Default)]
-struct V210HandleAndNeighborWords {}
-
-impl Object for V210HandleAndNeighborWords {
-    const NAME: &str = "V2.10 Handle And Neighbor Words";
-    const GUID: u32 = 0x7E00_0322;
-}
-
-impl V210HandleAndNeighborWords {
-    #[bhav(id = 4300, label = "HandleWords", locals = 0)]
-    fn handle_words(&mut self, sim: &mut Sim) -> bool {
+        let raw_src = wrap_tree(
+            r#"#[bhav(id = 4300, label = "HandleWords", locals = 0)] fn handle_words(&mut self, sim: &mut Sim) -> bool"#,
+            r#"
         if me.person[37] == 4 {
             me.person[68] = 0;
         }
@@ -1781,22 +1600,14 @@ impl V210HandleAndNeighborWords {
         temp[3] = stack_obj.neighbor.person[60];
         temp[4] = stack_obj.neighbor.person[67];
         return true;
-    }
-}
-"#;
-        let named_src = r#"use std::flags::RouteSide;
+"#,
+        );
+        let named_src = wrap_tree_with(
+            r#"use std::flags::RouteSide;
 
-#[derive(Default)]
-struct V210HandleAndNeighborWords {}
-
-impl Object for V210HandleAndNeighborWords {
-    const NAME: &str = "V2.10 Handle And Neighbor Words";
-    const GUID: u32 = 0x7E00_0322;
-}
-
-impl V210HandleAndNeighborWords {
-    #[bhav(id = 4300, label = "HandleWords", locals = 0)]
-    fn handle_words(&mut self, sim: &mut Sim) -> bool {
+"#,
+            r#"#[bhav(id = 4300, label = "HandleWords", locals = 0)] fn handle_words(&mut self, sim: &mut Sim) -> bool"#,
+            r#"
         if me.route_side == RouteSide::Right {
             me.no_room = 0;
         }
@@ -1809,9 +1620,8 @@ impl V210HandleAndNeighborWords {
         temp[3] = stack_obj.neighbor.skin_tone;
         temp[4] = stack_obj.neighbor.home_house;
         return true;
-    }
-}
-"#;
+"#,
+        );
         assert_eq!(
             compile_iff(raw_src),
             compile_iff(named_src),

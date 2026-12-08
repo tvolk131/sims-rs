@@ -3,7 +3,9 @@
 //! with its semi-global trees declared in `extern "Name" mod semi_globals`. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_bytes;
+use crate::v2_helpers::lacks;
 use sims_antics_lift::{
     DecompileV2Options, DecompileV2Report, TreeCheck, TreeStyle, decompile_iff_to_v2_report,
 };
@@ -77,10 +79,7 @@ fn a_semi_global_link_and_its_calls_are_lifted() {
         );
         assert!(!lifted.contains("extern mod semi_globals"), "{lifted}");
         // The call itself is kept, with its argument, and the tree proven.
-        assert!(
-            lifted.contains("semi_globals::semi_global_8201(1)?;\n"),
-            "{lifted}"
-        );
+        assert_contains_all(lifted, &["semi_globals::semi_global_8201(1)?;\n"]);
         let t = report.trees.iter().find(|t| t.id == 4200).expect("tree");
         assert_eq!(t.raw_statements, 0, "{lifted}");
         assert!(
@@ -134,10 +133,6 @@ fn semi_global_trees_of_unknown_width_declare_it_in_the_library_block() {
 fn an_object_without_a_link_gets_none() {
     let source = "struct V24LiftFinaleNoLink {\n    n: i16,\n}\n\nimpl Default for V24LiftFinaleNoLink {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V24LiftFinaleNoLink {\n    const NAME: &str = \"V2.4 Lift Finale No Link\";\n    const GUID: u32 = 0x7E00_01AD;\n}\n\nimpl V24LiftFinaleNoLink {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        self.n = 1;\n    }\n}\n";
     let report = lift(source, false);
-    assert!(
-        !report.source.contains("const SEMI_GLOBAL:"),
-        "{}",
-        report.source
-    );
+    lacks(&report.source, &["const SEMI_GLOBAL:"]);
     assert_eq!(glob(compile_bytes(&report.source)), None);
 }

@@ -1,6 +1,7 @@
 //! `raw` blocks: bare calls, directives, parameters, and consts named or written in them.
 
 use super::*;
+use crate::common::assert_contains_all;
 
 // --- raw_bare_call_false_exit -------------------------------------------------------------
 
@@ -117,8 +118,7 @@ fn raw_calls_with_their_own_edges_or_nested_in_an_arm() {
 fn a_sim_tree_reading_param_in_raw_without_frame_args_is_flagged() {
     let source = sim_tree("        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;");
     let d = one(&source, "missing_sim_frame_args");
-    assert!(d.message.contains("`param[1]`"), "{d:?}");
-    assert!(d.message.contains("declares no argument words"), "{d:?}");
+    assert_contains_all(&d.message, &["`param[1]`", "declares no argument words"]);
     assert!(
         d.help.as_deref().unwrap().contains("#[frame(args = 2)]"),
         "{d:?}"

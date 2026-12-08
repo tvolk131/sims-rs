@@ -3,9 +3,12 @@
 //! enough for it, and the native spellings added for lifted code. All sources and library names
 //! are synthetic.
 
-use crate::v2_helpers::{air, compile_object, expect_err, tree_lines};
+use crate::common::wrap_probe;
+use crate::equiv_helpers::behavioral;
+use crate::v2_helpers::{compile_object, expect_err};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
 use sims_antics::{CompiledObject, compile_air};
+use sims_antics_verify::verify::{EquivResult, LiveContext, check_bhav_live_equivalent};
 use sims_formats::behavior::Instruction;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +20,14 @@ fn as_nodes(instructions: &[Instruction]) -> Vec<Node> {
         .iter()
         .map(|i| (i.opcode, i.on_true, i.on_false, i.operands))
         .collect()
+}
+
+/// Tree 4200 of `src`.
+fn tree(src: &str) -> sims_antics::ir::BhavChunk {
+    compile_object(src)
+        .behaviors
+        .remove(&4200)
+        .expect("tree 4200")
 }
 
 /// Tree 4200's nodes.
@@ -31,36 +42,15 @@ fn obj(items: &str, body: &str) -> String {
 
 /// [`obj`] whose tree `t` declares the contexts `ctx` after its receiver (`", lot: &Lot"`).
 fn obj_in(ctx: &str, items: &str, body: &str) -> String {
-    format!(
-        r#"struct V27Probe {{
-    n: i16,
-    m: i16,
-    k: i16,
-    busy: bool,
-}}
-
-impl Default for V27Probe {{
-    fn default() -> Self {{
-        Self {{
-            n: 0,
-            m: 0,
-            k: 0,
-            busy: false,
-        }}
-    }}
-}}
-
-impl Object for V27Probe {{
-    const NAME: &str = "V2.7 Probe";
-    const GUID: u32 = 0x7F40_0700;
-}}
-
-impl V27Probe {{
-    {items}
-    #[bhav(id = 4200)] fn t(&mut self{ctx}) {{ {body} }}
-}}
-"#
-    )
+    let fields = [
+        "n: i16 = 0",
+        "m: i16 = 0",
+        "k: i16 = 0",
+        "busy: bool = false",
+    ];
+    let items =
+        format!("\n    {items}\n    #[bhav(id = 4200)] fn t(&mut self{ctx}) {{ {body} }}\n");
+    wrap_probe(&fields, "", &items).to_owned()
 }
 
 /// A scratch directory for this process (left in place: tests never delete).
@@ -95,6 +85,7 @@ fn run_specs(name: &str, object: &str, cases: &str) -> String {
 
 mod labels {
     use super::*;
+    use crate::common::wrap_probe;
 
     /// The VM runs each labelled jump where Rust would: out of a range loop to the next
     /// iteration of the loop around it, through a `repeat`'s counter step, through an inclusive
@@ -102,30 +93,15 @@ mod labels {
     /// out of a block through a lock's release.
     #[test]
     fn labelled_jumps_run_as_in_rust() {
-        let object = r#"struct V27Labels {
-    n: i16,
-    m: i16,
-    k: i16,
-    busy: bool,
-}
-
-impl Default for V27Labels {
-    fn default() -> Self {
-        Self {
-            n: 0,
-            m: 0,
-            k: 0,
-            busy: false,
-        }
-    }
-}
-
-impl Object for V27Labels {
-    const NAME: &str = "V2.7 Labels";
-    const GUID: u32 = 0x7F40_0702;
-}
-
-impl V27Labels {
+        let object = wrap_probe(
+            &[
+                "n: i16 = 0",
+                "m: i16 = 0",
+                "k: i16 = 0",
+                "busy: bool = false",
+            ],
+            "",
+            r#"
     #[bhav(id = 4200)] fn nested(&mut self) {
         'outer: while self.n < 10 {
             self.n += 1;
@@ -193,8 +169,8 @@ impl V27Labels {
         }
         self.k = 2;
     }
-}
-"#;
+"#,
+        );
         let text = run_specs(
             "labels",
             object,
@@ -255,17 +231,17 @@ expect = { attrs = { k = 2, busy = 0 } }
         let branch = compile_object(&obj("", "if self.m != 1 { self.n = 2; } self.k = 3;"));
         assert_eq!(nodes(&block).len(), nodes(&branch).len());
 
-        // A label nothing names leaves the `.air` as without it (the single-pass loop still
-        // unwraps).
-        let unnamed = air(&obj("", "'u: loop { self.n = 1; break; } self.k = 3;"));
+        // A label nothing names builds as without it (the single-pass loop still unwraps).
         assert_eq!(
-            tree_lines(&unnamed, "t"),
-            tree_lines(
-                &air(&obj("", "loop { self.n = 1; break; } self.k = 3;")),
-                "t"
-            )
+            nodes(&compile_object(&obj(
+                "",
+                "'u: loop { self.n = 1; break; } self.k = 3;"
+            ))),
+            nodes(&compile_object(&obj(
+                "",
+                "loop { self.n = 1; break; } self.k = 3;"
+            )))
         );
-        assert!(!unnamed.contains("'"), "{unnamed}");
     }
 
     /// A labelled jump that leaves an object `for` puts the entry stack object back first, as
@@ -278,34 +254,31 @@ expect = { attrs = { k = 2, busy = 0 } }
             "",
             "'r: for _ in 0..4 { self.n += 1; for p in objects_of::<Self>() { if p.n == 1 { continue 'r; } p.m = 2; } }",
         );
-        let lines = tree_lines(&air(&src), "t");
-        let at = lines
-            .iter()
-            .position(|l| l.starts_with("continue '"))
-            .unwrap_or_else(|| panic!("{lines:#?}"));
-        assert_eq!(
-            lines[at - 2],
-            "stack_obj := __saved_stack_obj;",
-            "{lines:#?}"
+        // The jump builds what a plain `break` of the inner loop builds here (it puts the
+        // cursor back and steps the counter).
+        let by_break = obj_in(
+            ", lot: &Lot",
+            "",
+            "'r: for _ in 0..4 { self.n += 1; for p in objects_of::<Self>() { if p.n == 1 { break; } p.m = 2; } }",
         );
-        assert!(
-            lines[at - 1].ends_with(" += 1;"),
-            "the counter step: {lines:#?}"
-        );
+        let (a, b) = (tree(&src), tree(&by_break));
+        let ctx = LiveContext::default();
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let r = check_bhav_live_equivalent(x, &ctx, y, &ctx, &behavioral());
+            assert!(matches!(r, EquivResult::Equivalent { .. }), "{r:?}");
+        }
 
         let src = obj(
             "",
             "'a: while self.n < 3 { defer { self.m = 7; } 'b: { defer { self.m = 8; } if self.n == 1 { break 'a; } self.n += 1; } }",
         );
-        let lines = tree_lines(&air(&src), "t");
-        let at = lines
-            .iter()
-            .position(|l| l.starts_with("break '"))
-            .unwrap_or_else(|| panic!("{lines:#?}"));
+        // The cleanups run innermost first before the jump, as written out here.
         assert_eq!(
-            lines[at - 2..at],
-            ["my.attr[1] := 8;", "my.attr[1] := 7;"],
-            "{lines:#?}"
+            nodes(&compile_object(&src)),
+            nodes(&compile_object(&obj(
+                "",
+                "'a: while self.n < 3 { if self.n == 1 { self.m = 8; self.m = 7; break 'a; } self.n += 1; self.m = 8; self.m = 7; }",
+            )))
         );
     }
 
@@ -388,16 +361,15 @@ expect = { attrs = { k = 2, busy = 0 } }
 
     #[test]
     fn labels_inside_handlers_and_defers() {
-        let lines = tree_lines(
-            &air(&obj(
+        let handler = "for event in Anim::new(3).table(1).event_param() { 'h: loop { if event == 2 { break 'h; } self.n += 1; } }";
+        assert_eq!(
+            nodes(&compile_object(&obj("", handler))),
+            nodes(&compile_object(&obj(
                 "",
-                "for event in Anim::new(3).table(1).event_param() { 'h: loop { if event == 2 { break 'h; } self.n += 1; } }",
-            )),
-            "t",
-        );
-        assert!(
-            lines.iter().any(|l| l.starts_with("break '__l_h_")),
-            "{lines:#?}"
+                &handler
+                    .replace("'h: loop", "loop")
+                    .replace("break 'h", "break")
+            )))
         );
         compile_object(&obj(
             "",
@@ -543,6 +515,7 @@ mod nesting {
 
 mod spellings {
     use super::*;
+    use crate::common::wrap_object;
 
     /// Asserts that each native spelling builds the same BHAV (header and every node: opcode,
     /// edges, all eight operand bytes) as the `raw { .. }` `.air` it stands for. Each pair is
@@ -596,8 +569,7 @@ impl V27Spellings {{
             assert_eq!(
                 (a.kind, a.args, a.locals, as_nodes(&a.instructions)),
                 (b.kind, b.args, b.locals, as_nodes(&b.instructions)),
-                "{native}\nvs raw {raw}\n{}",
-                air(&src)
+                "{native}\nvs raw {raw}"
             );
         }
     }
@@ -699,18 +671,13 @@ impl V27Spellings {{
         // A binding named `bcon` is an ordinary value, not the numbered form.
         expect_err(&obj("", "let bcon = 3; temp[0] = bcon[1];"), "indexed");
         // A runtime read: a call argument is copied out first, in source order (it may fault).
-        let lines = tree_lines(
-            &air(&obj(
-                "#[bhav(id = 4300)] fn g(&mut self, a: i16, b: i16) {}",
-                "self.g(self.n, bcon[129]);",
-            )),
-            "t",
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.ends_with(":= bcon[129];") || l.ends_with("= bcon[129];")),
-            "{lines:?}"
+        let g = "#[bhav(id = 4300)] fn g(&mut self, a: i16, b: i16) {}";
+        assert_eq!(
+            nodes(&compile_object(&obj(g, "self.g(self.n, bcon[129]);"))),
+            nodes(&compile_object(&obj(
+                g,
+                "let b = bcon[129]; self.g(self.n, b);"
+            )))
         );
     }
 
@@ -766,10 +733,12 @@ impl V27Spellings {{
             )],
         );
         // `self` reads its definition through the stack object, as a named field does.
-        let lines = tree_lines(&air(&obj("", "temp[1] = self.definition[3];")), "t");
-        assert!(
-            lines.contains(&"temp[1] := scope(21, 3);".to_owned()),
-            "{lines:?}"
+        assert_eq!(
+            nodes(&compile_object(&obj("", "temp[1] = self.definition[3];"))),
+            nodes(&compile_object(&obj(
+                "",
+                "stack_obj = self; temp[1] = stack_obj.definition[3];"
+            )))
         );
         expect_err(&obj("", "stack_obj.definition[3] = 1;"), "read-only");
         expect_err(
@@ -798,15 +767,8 @@ impl V27Spellings {{
         );
         // A held place would read the argument word after code that may rewrite it.
         expect_err(
-            r#"#[derive(Default)]
-struct V27Held {}
-
-impl Object for V27Held {
-    const NAME: &str = "V2.7 Held";
-    const GUID: u32 = 0x7F40_0703;
-}
-
-impl V27Held {
+            wrap_object(
+                r#"
     fn bump(x: &mut i16) {
         *x += 1;
     }
@@ -814,8 +776,8 @@ impl V27Held {
     #[bhav(id = 4200, args = 1)] fn t(&mut self, p0: i16) {
         bump(&mut stack_obj.attr[p0]);
     }
-}
 "#,
+            ),
             "cannot be held",
         );
     }

@@ -2,7 +2,9 @@
 //! its tree's layout is written native with `#[bhav(.., keep_layout)]`. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::compile_bytes;
+use crate::v2_helpers::lacks;
 use sims_antics_lift::{
     DecompileV2Options, DecompileV2Report, TreeCheck, decompile_iff_to_v2_report,
 };
@@ -56,11 +58,7 @@ fn the_last_layout_anchor_is_written_native_with_keep_layout() {
             "{lifted}"
         );
         let behavioral = lift(&source, true);
-        assert!(
-            !behavioral.source.contains("raw {"),
-            "{}",
-            behavioral.source
-        );
+        lacks(&behavioral.source, &["raw {"]);
     }
 }
 
@@ -76,10 +74,7 @@ fn a_catalog_arity_wider_than_a_byte_is_declared_unknown() {
         };
         let report = lift_with(source, behavioral, options);
         let lifted = &report.source;
-        assert!(
-            lifted.contains("#[id(8205)] #[frame(args = unknown)] fn "),
-            "{lifted}"
-        );
+        assert_contains_all(lifted, &["#[id(8205)] #[frame(args = unknown)] fn "]);
         let t = report.trees.iter().find(|t| t.id == 4200).expect("tree");
         assert!(
             matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent),

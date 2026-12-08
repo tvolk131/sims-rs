@@ -1,6 +1,7 @@
 //! Review round 2 regressions and symlinked paths.
 
 use super::*;
+use crate::common::{wrap_probe, wrap_probe_with, wrap_tree_with};
 
 #[test]
 fn sol_r2_regressions() {
@@ -9,28 +10,15 @@ fn sol_r2_regressions() {
     // R2 P1-1: void helper containing `break` called inside caller's `repeat ... cancel_on_abort` must be rejected!
     let err = compile_v2_source(
         "r2_p1_1.antics",
-        r#"fn stop() {
+        wrap_probe_with(
+            r#"fn stop() {
     break;
 }
 
-struct BreakEscape {
-    count: i16,
-}
-
-impl Default for BreakEscape {
-    fn default() -> Self {
-        Self {
-            count: 0,
-        }
-    }
-}
-
-impl Object for BreakEscape {
-    const NAME: &str = "Break Escape";
-    const GUID: u32 = 0x7F32_0001;
-}
-
-impl BreakEscape {
+"#,
+            &["count: i16 = 0"],
+            "",
+            r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         for _ in 0..2 cancel_on_abort {
@@ -41,8 +29,8 @@ impl BreakEscape {
         }
         return true;
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("break inside helper with no helper-local loop must fail");
@@ -51,24 +39,10 @@ impl BreakEscape {
     // R2 P1-2: re-entrant `with lock(self.busy)` inside `defer` registered under `with lock(self.busy)` must fail!
     let err = compile_v2_source(
         "r2_p1_2.antics",
-        r#"struct DeferRelock {
-    busy: bool,
-}
-
-impl Default for DeferRelock {
-    fn default() -> Self {
-        Self {
-            busy: false,
-        }
-    }
-}
-
-impl Object for DeferRelock {
-    const NAME: &str = "Defer Relock";
-    const GUID: u32 = 0x7F32_0002;
-}
-
-impl DeferRelock {
+        wrap_probe(
+            &["busy: bool = false"],
+            "",
+            r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         with lock(self.busy) {
@@ -79,8 +53,8 @@ impl DeferRelock {
         }
         return true;
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("re-entrant lock inside defer while outer lock is still held must fail");
@@ -89,24 +63,10 @@ impl DeferRelock {
     // Non-overlapping `defer { with lock(self.busy) {} }` registered OUTSIDE `with lock(self.busy)` is allowed!
     compile_v2_source(
         "r2_p1_2_ok.antics",
-        r#"struct DeferRelockOk {
-    busy: bool,
-}
-
-impl Default for DeferRelockOk {
-    fn default() -> Self {
-        Self {
-            busy: false,
-        }
-    }
-}
-
-impl Object for DeferRelockOk {
-    const NAME: &str = "Defer Relock Ok";
-    const GUID: u32 = 0x7F32_0003;
-}
-
-impl DeferRelockOk {
+        wrap_probe(
+            &["busy: bool = false"],
+            "",
+            r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         defer {
@@ -117,8 +77,8 @@ impl DeferRelockOk {
         }
         return true;
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect("defer outside lock runs after unlock and may reacquire lock");
@@ -126,24 +86,10 @@ impl DeferRelockOk {
     // R2 P1-3: `raw` block with explicit branch targets (`-> true: true, false: true`) or unbranched `call` under `with lock` must fail!
     let err = compile_v2_source(
         "r2_p1_3_branch.antics",
-        r#"struct RawBranch {
-    busy: bool,
-}
-
-impl Default for RawBranch {
-    fn default() -> Self {
-        Self {
-            busy: false,
-        }
-    }
-}
-
-impl Object for RawBranch {
-    const NAME: &str = "Raw Branch";
-    const GUID: u32 = 0x7F32_0004;
-}
-
-impl RawBranch {
+        wrap_probe(
+            &["busy: bool = false"],
+            "",
+            r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         with lock(self.busy) {
@@ -151,8 +97,8 @@ impl RawBranch {
         }
         return true;
     }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("raw branch exiting tree under with lock must fail");
@@ -160,24 +106,7 @@ impl RawBranch {
 
     let err = compile_v2_source(
         "r2_p1_3_call.antics",
-        r#"struct RawCall {
-    busy: bool,
-}
-
-impl Default for RawCall {
-    fn default() -> Self {
-        Self {
-            busy: false,
-        }
-    }
-}
-
-impl Object for RawCall {
-    const NAME: &str = "Raw Call";
-    const GUID: u32 = 0x7F32_0005;
-}
-
-impl RawCall {
+        wrap_probe(&["busy: bool = false"], "", r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {
         with lock(self.busy) {
@@ -185,8 +114,7 @@ impl RawCall {
         }
         return true;
     }
-}
-"#,
+"#),
         &empty_cfg,
     )
     .expect_err("raw unbranched call under with lock must fail");
@@ -290,27 +218,19 @@ impl raw for RawIdent {
     // R2 P2-3: `Object` and `ObjectId` helper params reject plain `i16` locals!
     let err = compile_v2_source(
         "r2_p2_3_obj.antics",
-        r#"fn write_obj(o: Object) {
+        wrap_tree_with(
+            r#"fn write_obj(o: Object) {
     o.attr[0] = 1;
 }
 
-#[derive(Default)]
-struct BadObjArg {}
-
-impl Object for BadObjArg {
-    const NAME: &str = "Bad Obj Arg";
-    const GUID: u32 = 0x7F32_0009;
-}
-
-impl BadObjArg {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+"#,
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         let n: i16 = 5;
         write_obj(n);
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("i16 must not be accepted as Object parameter");
@@ -318,27 +238,19 @@ impl BadObjArg {
 
     let err = compile_v2_source(
         "r2_p2_3_oid.antics",
-        r#"fn accept_id(id: ObjectId) {
+        wrap_tree_with(
+            r#"fn accept_id(id: ObjectId) {
     let x = id;
 }
 
-#[derive(Default)]
-struct BadOidArg {}
-
-impl Object for BadOidArg {
-    const NAME: &str = "Bad Oid Arg";
-    const GUID: u32 = 0x7F32_000A;
-}
-
-impl BadOidArg {
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+"#,
+            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
+            r#"
         let n: i16 = 5;
         accept_id(n);
         return true;
-    }
-}
 "#,
+        ),
         &empty_cfg,
     )
     .expect_err("i16 must not be accepted as ObjectId parameter");
@@ -347,13 +259,9 @@ impl BadOidArg {
     // R2 P2-5: implicit tile DGRP ID skips explicit tile DGRP ID `103` without colliding!
     let mixed_dgrp = compile_v2_source(
         "r2_p2_5.antics",
-        r#"#[derive(Default)]
-struct MixedTileDGRP {}
-
-impl Object for MixedTileDGRP {
-    const NAME: &str = "Mixed Tile DGRP";
-    const GUID: u32 = 0x7F32_000B;
-    const MASTER_ID: u16 = 1;
+        wrap_probe(
+            &[],
+            r#"    const MASTER_ID: u16 = 1;
     const GRAPHICS: &[Sprite] = &[
         Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
         Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
@@ -379,8 +287,9 @@ impl Object for MixedTileDGRP {
             shape: "cot"
         },
     ];
-}
 "#,
+            "",
+        ),
         &empty_cfg,
     )
     .expect("implicit tile dgrp_id must skip reserved explicit id 103");

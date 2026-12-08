@@ -1,6 +1,8 @@
 //! Error cases, broken pipes, FIFOs, odd paths and names, frame sizes, and bulk failures.
 
 use super::*;
+use crate::common::assert_contains_all;
+use crate::v2_helpers::lacks;
 
 #[test]
 fn lift_error_cases_return_nonzero_without_panicking() {
@@ -382,17 +384,12 @@ fn lift_0x8002_high_byte_locals_matches_vm_frame_dimensions() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("locals: 0"),
-        "must preserve effective 0 locals (not promote to 255):\n{stdout}"
-    );
-    assert!(
-        stdout.contains("op 0x0002"),
-        "out-of-bounds local[0] with locals: 0 must stay as inline raw op:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("// verify-equiv: Equivalent"),
-        "inline raw op with locals: 0 is genuinely trace-equivalent to 0x0100 locals:\n{stdout}"
+    // must preserve effective 0 locals (not promote to 255)
+    // out-of-bounds local[0] with locals: 0 must stay as inline raw op
+    // inline raw op with locals: 0 is genuinely trace-equivalent to 0x0100 locals
+    assert_contains_all(
+        &stdout,
+        &["locals: 0", "op 0x0002", "// verify-equiv: Equivalent"],
     );
 }
 
@@ -446,14 +443,9 @@ fn lift_bulk_returns_nonzero_when_any_bhav_is_malformed() {
         "bulk lift must fail when a BHAV fails to parse"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("ValidTree"),
-        "valid BHAV should still be emitted:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("failed to parse BHAV"),
-        "malformed BHAV comment should be emitted:\n{stdout}"
-    );
+    // valid BHAV should still be emitted
+    // malformed BHAV comment should be emitted
+    assert_contains_all(&stdout, &["ValidTree", "failed to parse BHAV"]);
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("failed to parse 1 BHAV"),
         "stderr: {}",
@@ -547,10 +539,8 @@ fn lift_handles_non_utf8_unix_path_without_panicking() {
         .output()
         .expect("run lift with non-UTF-8 path");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !stderr.contains("panicked"),
-        "CLI panicked on non-UTF-8 path: {stderr}"
-    );
+    // CLI panicked on non-UTF-8 path
+    lacks(&stderr, &["panicked"]);
     if created {
         assert!(out.status.success(), "stderr: {stderr}");
         assert!(String::from_utf8_lossy(&out.stdout).contains("my.attr[0] := 7"));

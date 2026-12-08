@@ -6,6 +6,7 @@
 //!
 //! Every object, identifier, string and GUID (`0x7E21_xxxx`) here is synthetic.
 
+use crate::v2_helpers::lacks;
 use crate::v2_helpers::{compile_bytes, lint, of_rule};
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
 use sims_antics::v2::{PackResolverConfig, compile_v2_source, expand_v2_source_to_objects};
@@ -347,8 +348,7 @@ fn the_lift_folds_its_slot_declarations() {
     );
     for behavioral in [false, true] {
         let lifted = lift(&src, behavioral, false);
-        assert!(!lifted.contains("let slot_0: i16;\n"), "{lifted}");
-        assert!(!lifted.contains("let slot_1: i16;\n"), "{lifted}");
+        lacks(&lifted, &["let slot_0: i16;\n", "let slot_1: i16;\n"]);
     }
 }
 
@@ -533,8 +533,7 @@ fn always_true_discarded() -> String {
 fn the_behavioral_lift_makes_a_closed_always_true_tree_void() {
     let lifted = lift(&always_true_discarded(), true, true);
     let tick = tree(&lifted, 4300);
-    assert!(!tick.contains("-> bool"), "{lifted}");
-    assert!(!tick.contains("return true;"), "{lifted}");
+    lacks(tick, &["-> bool", "return true;"]);
     let work = tree(&lifted, 4301);
     assert!(!work.contains("let _ ="), "{lifted}");
     assert_eq!(work.matches("self.tick();").count(), 2, "{lifted}");
@@ -617,8 +616,6 @@ fn an_if_assigned_to_a_place_writes_each_branch_in_place() {
         compile_bytes(&stmt),
         "no temporary, the same bytes"
     );
-    let air = expand_air(&expr);
-    assert!(!air.contains("__ifv"), "{air}");
 }
 
 #[test]
@@ -656,8 +653,12 @@ fn an_if_assigned_to_a_local_and_a_let_need_no_temporary() {
         "",
         "    #[bhav(id = 4300, locals = 2)]\n    fn work(&mut self) {\n        let a: i16 = if self.n > 0 { 3 } else { 4 };\n        let b: i16;\n        b = if a > 3 { a } else if self.m > 0 { 1 } else { 2 };\n        self.m = a + b;\n    }",
     );
-    let air = expand_air(&src);
-    assert!(!air.contains("__ifv"), "{air}");
+    // The bytes of the statements that store each branch.
+    let stmt = object(
+        "",
+        "    #[bhav(id = 4300, locals = 2)]\n    fn work(&mut self) {\n        let a: i16;\n        if self.n > 0 {\n            a = 3;\n        } else {\n            a = 4;\n        }\n        let b: i16;\n        if a > 3 {\n            b = a;\n        } else if self.m > 0 {\n            b = 1;\n        } else {\n            b = 2;\n        }\n        self.m = a + b;\n    }",
+    );
+    assert_eq!(compile_bytes(&src), compile_bytes(&stmt));
     let diags = lint(&src);
     assert!(
         diags

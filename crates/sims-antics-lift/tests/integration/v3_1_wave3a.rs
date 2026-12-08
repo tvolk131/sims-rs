@@ -8,6 +8,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E3A_xxxx`) here is synthetic.
 
+use crate::common::assert_contains_all;
 use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics_lint::{LintInput, fix_v2_cursor_handles};
@@ -102,10 +103,7 @@ fn an_object_pattern_needs_a_cursor_builtin() {
     let err = compile_err(&act(
         "        let Some(o: Object) = random(3) else {\n            return false;\n        };\n        o.attr[1] = 1;\n        true\n",
     ));
-    assert!(
-        err.contains("leave the object they find or make in the cursor"),
-        "{err}"
-    );
+    assert_contains_all(&err, &["leave the object they find or make in the cursor"]);
 }
 
 #[test]
@@ -144,9 +142,9 @@ fn the_behavioral_lift_writes_option_handles() {
             && lifted.contains(".spawn() else {"),
         "{lifted}"
     );
-    assert!(
-        lifted.contains("if let Some(obj: Object) = find_best_object(prep) {"),
-        "{lifted}"
+    assert_contains_all(
+        &lifted,
+        &["if let Some(obj: Object) = find_best_object(prep) {"],
     );
     assert!(!lifted.contains("stack_obj"), "{lifted}");
 }

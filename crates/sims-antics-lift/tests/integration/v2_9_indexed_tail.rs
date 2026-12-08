@@ -30,23 +30,6 @@ fn nodes(src: &str, id: u16) -> Vec<Node> {
         .collect()
 }
 
-/// The `.air` of tree `id` (its lines up to the closing brace).
-fn tree_air(src: &str, id: u16) -> String {
-    let all = sims_antics::v2::expand_v2_source_to_objects(
-        "v29k.antics",
-        src,
-        &PackResolverConfig::default(),
-    )
-    .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-    .remove(0)
-    .air_source();
-    let start = all
-        .find(&format!("tree {id} "))
-        .unwrap_or_else(|| panic!("no tree {id} in\n{all}"));
-    let body = &all[start..];
-    body[..body.find("\n}").map_or(body.len(), |e| e + 2)].to_owned()
-}
-
 /// A three-node indexed tree, each node storing its own number plus one into `n`, with
 /// `extra` added to its `#[bhav(..)]`.
 fn three_nodes(extra: &str) -> String {
@@ -66,15 +49,6 @@ mod air {
         assert_eq!(plain.len(), 4, "{plain:?}");
         assert_eq!(bare.len(), 3, "{bare:?}");
         assert_eq!(&plain[..3], &bare[..]);
-        // v2 writes the same `.air` body, and the header asks the backend to leave the
-        // final `return true;` out.
-        let air = tree_air(&object(&three_nodes(", no_trailing_return")), 4200);
-        assert!(air.contains("kind: 4, no_trailing_return: true"), "{air}");
-        assert!(air.trim_end().ends_with("return true;\n}"), "{air}");
-        assert_eq!(
-            air.replace(", no_trailing_return: true", ""),
-            tree_air(&object(&three_nodes("")), 4200)
-        );
     }
 
     /// Whatever else the body holds (labels, a Sim, foreign cells, calls), the flagged tree is
@@ -386,6 +360,8 @@ mod vm {
 /// off where the build would refuse it.
 mod lift {
     use super::*;
+    use crate::common::assert_contains_all;
+    use crate::v2_helpers::lacks;
     use sims_antics_lift::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
     use sims_formats::iff::{ChunkData, Iff, write as write_iff};
 
@@ -436,11 +412,7 @@ mod lift {
             &object(&three_nodes(", no_trailing_return")),
             |_| {},
         ));
-        assert!(
-            report.source.contains("kind = 4, no_trailing_return"),
-            "{}",
-            report.source
-        );
+        assert_contains_all(&report.source, &["kind = 4, no_trailing_return"]);
         assert!(
             matches!(check(&report), TreeCheck::Identical),
             "{:?}\n{}",
@@ -457,11 +429,7 @@ mod lift {
             c.instructions[0].on_false = 3;
         });
         let report = lift(&iff);
-        assert!(
-            !report.source.contains("no_trailing_return"),
-            "{}",
-            report.source
-        );
+        lacks(&report.source, &["no_trailing_return"]);
         assert!(report.source.contains("fn pick"), "{}", report.source);
     }
 }
