@@ -16,7 +16,9 @@
 //! the same bytes (it builds the very nodes `f(temps)` and `temps(..)` build).
 //!
 //! A word staged into the temp of a `#[temp(k)]` binding in scope is stored by name
-//! (`roll = v;`): the binding's register may not be named by number.
+//! (`roll = v;`): the binding's register may not be named by number. A `#[temp(k)]`
+//! parameter takes no store (one makes it a local copy, which builds other bytes), so such a
+//! call is left to the typed pass.
 
 use super::*;
 use sims_antics::v2::lexer::{Token, TokenKind as K, tokenize};
@@ -458,6 +460,13 @@ fn site(src: &Src, p: &PassThrough) -> Option<Site> {
         let k = u8::try_from(n).ok()?;
         match src.binding_at(i, k) {
             Some((name, _)) if a == b && value == name => {}
+            // A store into a `#[temp(k)]` parameter makes the parameter a local copy (other
+            // bytes), and its temp may not be named by number: no spelling.
+            Some((_, decl))
+                if src.tree.encl[decl].is_some_and(|o| src.kind(o) == Some(&K::LParen)) =>
+            {
+                return None;
+            }
             // A word read by number keeps the store in `unsafe { }`.
             Some((name, _)) => stores.push((
                 ["temp[", "param[", "local["]
@@ -550,41 +559,6 @@ fn site(src: &Src, p: &PassThrough) -> Option<Site> {
     Some(Site { rewrites, span })
 }
 
-/// `text` with `mut` on each `#[temp(k)]` parameter a pass-through's `temps(..)` stores a
-/// word into ([`site`] stores it by name): no bytes change.
-pub(super) fn with_param_muts(text: &str) -> String {
-    let Some(src) = Src::new(text) else {
-        return text.to_owned();
-    };
-    let mut at: BTreeSet<usize> = BTreeSet::new();
-    for p in pass_throughs(&src) {
-        for (n, &(a, b)) in p.staged.iter().enumerate() {
-            let Some((name, decl)) = u8::try_from(n)
-                .ok()
-                .and_then(|k| src.binding_at(p.temps, k))
-            else {
-                continue;
-            };
-            let param = src.tree.encl[decl].is_some_and(|o| src.kind(o) == Some(&K::LParen));
-            if param
-                && !src.ident(decl - 1, "mut")
-                && !(a == b && src.slice(a, b) == Some(name))
-                && let Some(start) = src.start(decl)
-            {
-                at.insert(start);
-            }
-        }
-    }
-    let rewrites: Vec<Rewrite> = at
-        .into_iter()
-        .map(|a| Rewrite {
-            range: a..a,
-            text: "mut ".to_owned(),
-        })
-        .collect();
-    apply_groups(text, &[rewrites])
-}
-
 /// Each `#[temp(k)] let` binding no code reads by name any more (a pass-through reads its
 /// temp, unnamed) named `_name`: one group a binding. Its writes stay; the name alone changes.
 pub(super) fn unread_binding_groups(text: &str) -> Vec<Vec<Rewrite>> {
@@ -670,7 +644,6 @@ impl Model {
             if !text.contains("temps") {
                 break;
             }
-            text = with_param_muts(&text);
             let groups = with_temps_groups(&text);
             if groups.is_empty() {
                 break;
@@ -705,7 +678,6 @@ mod tests {
     fn spell(text: &str) -> String {
         let mut text = text.to_owned();
         for _ in 0..WITH_TEMPS_ROUNDS {
-            text = with_param_muts(&text);
             let groups = with_temps_groups(&text);
             if groups.is_empty() {
                 break;
@@ -783,12 +755,11 @@ mod tests {
     }
 
     #[test]
-    fn a_temp_parameter_stored_into_takes_mut() {
-        let text =
-            "impl A {\n    fn f(&self, #[temp(0)] w: i16) {\n        g(temps(3));\n    }\n}\n";
+    fn a_store_into_a_temp_parameter_has_no_spelling() {
+        let text = "impl A {\n    fn f(&self, #[temp(0)] w: i16) {\n        g(temps(3));\n        g(temps(w));\n    }\n}\n";
         assert_eq!(
             spell(text),
-            "impl A {\n    fn f(&self, #[temp(0)] mut w: i16) {\n        w = 3; unsafe { call_with_temps!(g()); }\n    }\n}\n"
+            "impl A {\n    fn f(&self, #[temp(0)] w: i16) {\n        g(temps(3));\n        unsafe { call_with_temps!(g()); }\n    }\n}\n"
         );
     }
 }
