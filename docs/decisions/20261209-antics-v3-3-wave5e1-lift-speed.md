@@ -164,14 +164,36 @@ Its answers are the lint's own, so no output changes. Two unit tests check six t
 
 | Mode | Main, instructions | Branch, instructions | Change | Files identical |
 | --- | ---: | ---: | ---: | ---: |
-| Behavioral | 3.504 × 10¹² | 3.325 × 10¹² | −5.1% | 49 / 49 |
-| Strict | 2.908 × 10¹² | FULL_STRICT_SAMPLE | | 49 / 49 |
+| Behavioral | 3.504 × 10¹² | 3.328 × 10¹² | −5.0% | 49 / 49 |
+| Strict | 2.908 × 10¹² | 2.891 × 10¹² | −0.6% | 49 / 49 |
 
 Wall and user time on the sample moved within the machine's noise (§2.1).
 
 ### 4.2 Full corpus (1,191 objects, `--jobs 4`)
 
-FULL_RESULTS
+Main and the branch each ran once per mode, one after the other, under the load noted. The
+full runs used the first commit's binary. The review fixes change only nested scopes and
+the guards' thread bound, and the CLI lift reaches neither; the final binary reproduces the
+sample (§4.1).
+
+| Mode | Measure | Main | Branch | Change |
+| --- | --- | ---: | ---: | ---: |
+| Behavioral | Instructions retired | 4.468 × 10¹³ | 4.264 × 10¹³ | −4.6% (1.05×) |
+| | User CPU | 3,437 s | 3,097 s | −9.9% |
+| | Wall | 1,032 s (load 22) | 803 s (load 15) | −22% |
+| | Max RSS | 2.91 GB | 2.98 GB | +2% |
+| Strict | Instructions retired | 3.241 × 10¹³ | 3.212 × 10¹³ | −0.9% |
+| | User CPU | 2,365 s | 2,447 s | +3.4% |
+| | Wall | 626 s (load 9) | 699 s (load 20) | +12% |
+| | Max RSS | 3.07 GB | 2.88 GB | −6% |
+
+Only instructions retired is a like-for-like comparison. The wall and user figures moved
+with the machine's load in both directions, so they bound the noise more than they
+measure the change.
+
+Phase breakdown after the change: the memo removes the repeated whole-file lints. Those
+were 20% of the 104 s of whole-file lints on the behavioral sample (§2.2). The verifier,
+the compiler builds and the other lint modes are unchanged.
 
 Each file of the branch's lift is byte-identical to main's lift (the v93-6g corpus), in both
 modes. So the proof counts and `check-corpus` results are main's.
