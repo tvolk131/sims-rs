@@ -57,6 +57,7 @@ mod file_scope;
 mod fixes;
 mod if_cleanups;
 mod layout;
+mod memo;
 mod temp_args;
 mod temp_binding;
 pub use layout::LAYOUT_BUDGET;

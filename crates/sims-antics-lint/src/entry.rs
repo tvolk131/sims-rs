@@ -4,7 +4,7 @@ use super::*;
 
 /// Controls which byte-checked proof stages [`lint_v2_sources_inner`] runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LintMode {
+pub(super) enum LintMode {
     /// All lint rules and all byte-checked proof stages.
     Full,
     /// Only `UNTYPED_ENGINE_FIELD` byte proofs (isolated `field_budget`/`joint_budget`).
@@ -326,8 +326,9 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
     }
 
     let mut out = Vec::new();
+    let mut recording: Option<super::memo::Recording> = None;
     for (input, ast, tokens, expr_syntax) in &parsed {
-        if !sims_antics::v2::take_trial_build() {
+        if !super::memo::take_build() {
             return Ok(Vec::new());
         }
         let directives = Directives::scan(&input.source, tokens);
@@ -363,6 +364,16 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 &input.source,
             )
         {
+            // A run of one file whose build gave an incremental base may be kept, and one
+            // kept is answered with its builds charged again (`memo`).
+            if let [_] = inputs
+                && let Some(base) = &built.base
+            {
+                if let Some(kept) = super::memo::answer(mode, input, base) {
+                    return Ok(kept);
+                }
+                recording = Some(super::memo::Recording::start(mode, input, base));
+            }
             let frames = BTreeMap::from([(built.compiled.name.clone(), air_frames(&built.air))]);
             let self_attr_indices =
                 BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
@@ -422,7 +433,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         .into_iter()
                         .enumerate()
                         .map(|(i, e)| {
-                            if i > 0 && !sims_antics::v2::take_trial_build() {
+                            if i > 0 && !super::memo::take_build() {
                                 return None;
                             }
                             sims_antics::v2::compile_expanded_v2_object_for_check(e).ok()
@@ -780,5 +791,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         (&a.file, a.line, a.column, a.rule).cmp(&(&b.file, b.line, b.column, b.rule))
     });
     out.dedup();
+    if let Some(recording) = recording {
+        recording.keep(&out);
+    }
     Ok(out)
 }
