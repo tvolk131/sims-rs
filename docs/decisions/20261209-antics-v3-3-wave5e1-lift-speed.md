@@ -7,7 +7,8 @@
   - new `decompile/lint_memo.rs`;
   - `decompile/{ladder, inherit, headers, idioms, polish, temps, unpin}.rs` (whole-file lint
     calls go through the memo; the scope and its pauses);
-  - one new unit test in `decompile/tests/ladder.rs`.
+  - two new unit tests in `decompile/tests/ladder.rs`, and the budget note on
+    `decompile_iff_to_v2_report`.
 
   `sims-antics`, `sims-antics-lint`, `sims-antics-verify` and `open-pack/` are not changed.
 - **Bound:** zero output change. Every lifted file is byte-identical to main's lift, in
@@ -77,15 +78,16 @@ The sampling profile shows the same split at the leaves:
 The behavioral passes lint the same text again and again. Each tried rewrite lints its
 `before` text, and a kept rewrite's `after` is the next try's `before`. On the sample, 231 of
 the 1,165 whole-file lints (20%) were of a text already linted in that lift. A whole-file
-lint is the costliest lint mode: it runs every byte-checked proof, and each proof is a
-build.
+lint is the costliest lint mode: it runs the byte-checked proofs (up to its caps), and each
+proof is a build.
 
 `lint_memo::lint_full(text)` is `lint_v2_source(text, "decompiled.antics")`, kept per text:
 
 - **Scope.** The memo is on inside a `LintMemoScope`, which
   `decompile_iff_to_v2_report_inner` opens once it has set the lift's modes (ambient
   params, lift syntax, overlay). A lint is a function of its text and the thread's state, so
-  the scope fixes the modes, and the memo ends with the lift.
+  the scope fixes the modes, and the memo ends with the lift. A scope opened inside a pause
+  starts paused. The guards cannot leave their thread (`!Send`).
 - **Pauses.** It answers nothing, and keeps nothing, inside a `LintMemoPause`. Two scopes
   open one:
   - each strict callee-inherit trial, alongside its `TrialBudgetGuard`. A lint there
@@ -93,19 +95,25 @@ build.
     memo answer would skip;
   - `plain_headers`, which lints with ambient params off. (It uses the no-byte-trials mode
     today, so the pause is a guard for later edits.)
+- **The trial budget.** The lift owns its thread's budget: it runs with none, and its
+  strict trials start and clear their own. That was already so before this wave, since each
+  trial's `start` and `finish` replace any caller budget. `decompile_iff_to_v2_report` now
+  says so, because a budget cannot be read without being charged, so the memo could not
+  honor a caller's budget either.
 - **Bounds and errors.** It keeps the 32 most recently used texts, since a lift's file runs
   to a few hundred kilobytes. A failed lint is not kept.
 - **Call sites.** Every whole-file lint call in the lift goes through it: slot unpinning,
   behavioral fixes and void functions, the stale-negation allows, the frame-group and late
   lint fixes, and the zero-temp passes.
 
-Its answers are the lint's own, so no output changes. The unit test checks five things:
+Its answers are the lint's own, so no output changes. Two unit tests check six things:
 
 - a memo answer equals the lint's;
 - a memo answer charges no build;
 - a paused memo runs the lint;
 - a lint run while paused is not kept;
-- the memo ends with its scope.
+- the memo ends with its scope;
+- a scope opened inside a pause keeps nothing until the pause ends.
 
 ### 3.2 Measured and dropped
 
@@ -175,5 +183,8 @@ modes. So the proof counts and `check-corpus` results are main's.
   so the gain there is small.
 - A new lift pass that lints a whole file should call `lint_memo::lint_full`. A scope that
   changes a thread mode, or starts a trial budget, should open a `LintMemoPause`.
+- **Reopen** if the lint comes to read thread state that the scope does not fix: a new mode
+  guard, or a cache whose content changes a result. Reopen too if the lift is to run under
+  a budget its caller sets.
 - The large levers are in the compiler (incremental fallbacks), the linter (proof builds)
   and the allocator (§3.3). They belong to the tracks that own those crates.

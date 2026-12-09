@@ -269,6 +269,29 @@ fn the_lint_memo_answers_a_text_again_only_in_its_scope_and_never_while_paused()
 }
 
 #[test]
+fn a_lint_memo_scope_opened_inside_a_pause_stays_paused() {
+    let src = "#[derive(Default)]\nstruct V33NestedMemo {}\n\nimpl Object for V33NestedMemo {\n    const NAME: &str = \"V3.3 Nested Memo\";\n    const GUID: u32 = 0x7E00_05E3;\n}\n\nimpl V33NestedMemo {\n    #[bhav(id = 4300)] fn a(&mut self) {\n        temp[0] = 1;\n        return true;\n    }\n}\n";
+    let runs = |src: &str| {
+        let guard = sims_antics::v2::TrialBudgetGuard::start(0);
+        let _ = lint_memo::lint_full(src);
+        guard.finish().1
+    };
+    let outer = lint_memo::LintMemoScope::open();
+    let pause = lint_memo::LintMemoPause::open();
+    let inner = lint_memo::LintMemoScope::open();
+    assert!(runs(src), "the inner scope's first lint runs");
+    assert!(
+        runs(src),
+        "the outer pause holds in the inner scope: nothing is kept"
+    );
+    drop(inner);
+    drop(pause);
+    assert!(runs(src), "nothing the paused scope linted was kept");
+    assert!(!runs(src), "unpaused, the outer scope keeps what it finds");
+    drop(outer);
+}
+
+#[test]
 fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
     // Strict fixture where callee `4310` is initially eligible for `context = inherit`
     // (called from Sim-context `4300`) and drops `inherit` on its own ladder, while caller

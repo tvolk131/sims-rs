@@ -7,6 +7,11 @@
 //! opens once it has set its modes, and off inside a [`LintMemoPause`], which every scope
 //! that changes them, or starts a budget ([`sims_antics::v2::TrialBudgetGuard`]), opens: a
 //! lint there charges the budget, and what it reports depends on what is left.
+//!
+//! A lift owns its thread's trial budget: it runs with none
+//! ([`super::decompile_iff_to_v2_report`]), and its strict trials start and clear their own.
+//! A budget its caller holds on the same thread is not one the lift honors, and the memo
+//! does not see it either (no budget is read without being charged).
 
 use sims_antics_lint::LintDiagnostic;
 use std::cell::RefCell;
@@ -28,15 +33,27 @@ thread_local! {
     static LINT_MEMO: RefCell<Option<LintMemo>> = const { RefCell::new(None) };
 }
 
-/// RAII scope of one lift in which [`lint_full`] keeps what it finds.
+/// The guards' marker: a guard stays on the thread whose memo it opened or paused.
+type ThreadBound = std::marker::PhantomData<*const ()>;
+
+/// RAII scope of one lift in which [`lint_full`] keeps what it finds. A scope opened while
+/// an outer one is paused starts paused, until that pause ends (which is after this scope).
 pub(super) struct LintMemoScope {
     previous: Option<LintMemo>,
+    _thread: ThreadBound,
 }
 
 impl LintMemoScope {
     pub(super) fn open() -> Self {
         Self {
-            previous: LINT_MEMO.with(|m| m.replace(Some(LintMemo::default()))),
+            previous: LINT_MEMO.with(|m| {
+                let paused = m.borrow().as_ref().map_or(0, |memo| memo.paused);
+                m.replace(Some(LintMemo {
+                    paused,
+                    ..LintMemo::default()
+                }))
+            }),
+            _thread: std::marker::PhantomData,
         }
     }
 }
@@ -48,7 +65,7 @@ impl Drop for LintMemoScope {
 }
 
 /// RAII scope in which [`lint_full`] neither reads nor keeps a memo.
-pub(super) struct LintMemoPause(());
+pub(super) struct LintMemoPause(ThreadBound);
 
 impl LintMemoPause {
     pub(super) fn open() -> Self {
@@ -57,7 +74,7 @@ impl LintMemoPause {
                 memo.paused += 1;
             }
         });
-        Self(())
+        Self(std::marker::PhantomData)
     }
 }
 
