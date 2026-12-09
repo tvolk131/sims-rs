@@ -1136,6 +1136,7 @@ pub(super) fn lower_object_with(
         trees: BTreeMap::new(),
         lifecycle_trees: BTreeMap::new(),
         enum_tables: RefCell::default(),
+        person_object: object_type == PERSON_OBJECT_TYPE,
     };
     let env = {
         let mut env = env;

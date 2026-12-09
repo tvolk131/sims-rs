@@ -629,6 +629,9 @@ struct ObjectEnv<'a> {
     /// The enums `check_definite_init` sees, by `(owner_module, allow_local)`: built once per
     /// object, not once per tree.
     enum_tables: RefCell<BTreeMap<(String, bool), Rc<EnumTable>>>,
+    /// The object is a person (`const OBJECT_TYPE: u16 = 2`): in its own trees `self` is a
+    /// person, so `self.<person word>` names `my.person[N]` (v3.3 Wave 7B-1).
+    person_object: bool,
 }
 
 /// Each enum in scope by name, with its variants' names ([`ObjectEnv::check_definite_init`]).

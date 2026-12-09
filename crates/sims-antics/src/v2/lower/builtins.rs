@@ -360,6 +360,18 @@ impl<'a> TreeLowerer<'a> {
         }
         match fname {
             "remove_object" => Ok(Some(self.format_remove_object_call(args, span)?)),
+            "is_using_stack_obj" => Ok(Some(self.format_is_using_stack_obj(args, span)?)),
+            // Opcode 10 (`.air` `tutorial(mode)`): mode 0 takes the ownership of interface
+            // events, true only when no object holds it; mode 1 gives it up, true only for the
+            // owner (`sims-vm` `primitives/events.rs`). Any other mode is a native error, so
+            // the two modes are the two builtins (v3.3 Wave 7B-1).
+            "take_interface_events" | "release_interface_events" => {
+                if !args.is_empty() {
+                    return Err(Error::at(span, format!("{fname}() takes no arguments")));
+                }
+                let mode = i16::from(fname == "release_interface_events");
+                Ok(Some(Call::new("tutorial").arg(mir::Opnd::Int(mode))))
+            }
             "breakpoint" => match args {
                 [] => Ok(Some(Call::new("breakpoint"))),
                 [a] => {
@@ -782,6 +794,41 @@ impl<'a> TreeLowerer<'a> {
         }
         self.emit_temp_moves(moves, in_place);
         Ok(())
+    }
+
+    /// `is_using_stack_obj()` / `is_using_stack_obj(person)` (v3.3 Wave 7B-1): Test Sim
+    /// Interacting With, whether the running person, or the person whose object ID `person`
+    /// holds, lists the stack object among the objects it uses (`sims-vm`
+    /// `primitives/interacting.rs`: operand byte 0 is 1 with an operand at bytes 1..=3, 0 for
+    /// the running person). The primitive raises a native error when `me` is no person, so an
+    /// object's own tree (`me` the object) may call it only when the object is a person.
+    fn format_is_using_stack_obj(&mut self, args: &[CallArg], span: Span) -> Result<Call> {
+        if matches!(self.tree_ctx, TreeContext::ObjectSelf) && !self.env.person_object {
+            return Err(Error::at(
+                span,
+                "is_using_stack_obj() asks the running person: in an object's own tree 'me' is the object, which the primitive refuses (call it from a tree a Sim runs)",
+            ));
+        }
+        match args {
+            [] => Ok(Call::new("test_sim_interacting_with")),
+            [person] => {
+                let (air, ty) = self.lower_value_expr(&person.value)?;
+                if !(ty.is_object_handle() || i16_like(&ty)) {
+                    return Err(Error::at(
+                        person.span,
+                        format!(
+                            "is_using_stack_obj(person): 'person' must be an object handle or an i16 object ID, found '{}'",
+                            self.env.display_value_type(&ty)
+                        ),
+                    ));
+                }
+                Ok(Call::new("test_sim_interacting_with").arg(air))
+            }
+            _ => Err(Error::at(
+                span,
+                "is_using_stack_obj() takes at most 1 argument (the person; none for the running person)",
+            )),
+        }
     }
 
     /// `x.is_type(GUID)` on an object handle: `test_object_type(guid, object: x)`.

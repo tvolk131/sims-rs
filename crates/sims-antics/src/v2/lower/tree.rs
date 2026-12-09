@@ -625,6 +625,17 @@ impl<'a> TreeLowerer<'a> {
         name == "self"
     }
 
+    /// Whether `name` is `self` naming a person: the running object in a person object's own
+    /// tree (`const OBJECT_TYPE: u16 = 2`, an object-context tree, where `self` is `my`). There
+    /// `self.visitor_kind`, `self.priority`, `self.skill.creativity`, .. name its person cells,
+    /// the `my.` cells `me.<field>` names where `me` is a Sim (v3.3 Wave 7B-1). The object's
+    /// states and object-data words keep their meaning first.
+    pub(super) fn self_is_person(&self, name: &str) -> bool {
+        self.env.person_object
+            && matches!(self.tree_ctx, TreeContext::ObjectSelf)
+            && self.is_self_ident(name)
+    }
+
     /// Checks whether reading through the implicit `self` keyword is permitted in the active
     /// receiver context (an explicit `obj: Object` parameter bound to `Binding::SelfHandle` is
     /// already passed explicitly and bypasses this check).

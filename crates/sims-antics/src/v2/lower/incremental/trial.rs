@@ -340,6 +340,7 @@ impl IncrementalV2Base {
             trees: self.captured.trees.clone(),
             lifecycle_trees: self.captured.lifecycle_trees.clone(),
             enum_tables: RefCell::default(),
+            person_object: self.captured.units.person_object,
         };
 
         // The cursor parameters the trial's trees are desugared against: the base's, with each

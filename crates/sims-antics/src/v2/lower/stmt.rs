@@ -18,6 +18,7 @@ mod option_helper;
 pub(in crate::v2::lower) use option_helper::OPTION_NONE;
 mod random_value;
 pub(in crate::v2::lower) use random_value::RANDOM_NEVER_FAILS;
+mod rel_value;
 
 use combinators::iter_combinator;
 pub(in crate::v2::lower) use combinators::{is_object_search, iter_combinator_misuse};
@@ -79,6 +80,10 @@ impl<'a> TreeLowerer<'a> {
     fn lower_checked_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {
         self.reject_ambient_params(stmt)?;
         self.check_with_temps_callees(stmt)?;
+        // `let x = Rel::..().get();` and the `try_get()` patterns: the out-parameter form.
+        if let Some(stmts) = self.rewrite_rel_value_form(stmt)? {
+            return stmts.iter().try_for_each(|s| self.lower_desugared_stmt(s));
+        }
         // `f(..).is_some()` / `.is_none()` lower as the conditions `f(..)` / `!f(..)`.
         if let Some(rewritten) = self.rewrite_option_tests(stmt)? {
             return self.lower_desugared_stmt(&rewritten);
