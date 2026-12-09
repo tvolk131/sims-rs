@@ -267,7 +267,7 @@ impl FileLinter<'_> {
 
     /// One past the `}` closing the block whose `{` is at byte `open`, by the lexer's tokens:
     /// comments (nested ones too), strings and `raw` blocks hold no brace that counts.
-    fn block_end(&self, open: usize) -> Option<usize> {
+    pub(super) fn block_end(&self, open: usize) -> Option<usize> {
         let first = self
             .tokens
             .iter()

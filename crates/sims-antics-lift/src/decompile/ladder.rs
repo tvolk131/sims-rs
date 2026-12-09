@@ -471,6 +471,12 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // A `Rel` read's out-parameter as the value form naming it (v3.3 Wave 7C-2), with the
+    // draws: before the passes that move a `let` or settle its `mut`.
+    let text = model.rel_values(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let text = model.range_loops(text, &recompiled, had_loops);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));

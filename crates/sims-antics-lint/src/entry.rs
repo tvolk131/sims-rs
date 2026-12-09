@@ -14,6 +14,8 @@ pub(super) enum LintMode {
     SpellingsOnly,
     /// [`Self::SpellingsOnly`] for `prefer_random_value` alone: the lift's last spelling but one.
     RandomValues,
+    /// [`Self::SpellingsOnly`] for `prefer_rel_value` alone: the lift's `Rel` value forms.
+    RelValues,
     /// [`Self::SpellingsOnly`] for `manual_range_loop` alone: the lift's last spelling.
     RangeLoops,
     /// [`Self::SpellingsOnly`] for `never_loop` alone: the lift's rewrite of a `while` its
@@ -100,6 +102,13 @@ pub fn lint_v2_spellings(source: &str, filename: &str) -> Result<Vec<LintDiagnos
 /// every pass that reads the statement form.
 pub fn lint_v2_random_values(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_one(source, filename, LintMode::RandomValues)
+}
+
+/// `prefer_rel_value`'s byte-checked proposals and the other rules' diagnostics of one file,
+/// as [`lint_v2_spellings`] finds them (v3.3 Wave 7C-2): the lift writes the value forms of
+/// `Rel` reads after every pass that reads or moves their out-parameter's `let`.
+pub fn lint_v2_rel_values(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_one(source, filename, LintMode::RelValues)
 }
 
 /// `manual_range_loop`'s byte-checked proposals and the other rules' diagnostics of one
@@ -659,6 +668,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 }
                 LintMode::SpellingsOnly
                 | LintMode::RandomValues
+                | LintMode::RelValues
                 | LintMode::RangeLoops
                 | LintMode::NeverLoops
                 | LintMode::MatchChains
@@ -681,6 +691,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                     // alone.
                     let only: &[&str] = match mode {
                         LintMode::RandomValues => &[PREFER_RANDOM_VALUE],
+                        LintMode::RelValues => &[PREFER_REL_VALUE],
                         LintMode::RangeLoops => &[MANUAL_RANGE_LOOP],
                         LintMode::NeverLoops => &[NEVER_LOOP],
                         LintMode::MatchChains => &[COLLAPSIBLE_IF_CHAIN],

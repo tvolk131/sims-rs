@@ -229,12 +229,19 @@ impl Translator<'_> {
             }
             PrimitiveCall::SetHeadline {
                 use_stack_object,
-                local: LocalRef::Index(0),
+                local: LocalRef::Index(local),
                 index,
                 kind,
                 duration,
                 options,
             } => {
+                // v3.3 Wave 7C-2: a local operand as `.local(x)` (an `i16` or object-ID local,
+                // v3.3 Wave 7B-1), with the wave 2 spellings.
+                let local = match local {
+                    0 => None,
+                    i if self.wave2() => Some(self.local_name(u16::from(*i))?),
+                    _ => return None,
+                };
                 let mut chain = format!("Headline::new({kind}, {index})");
                 if *duration != 0 {
                     chain.push_str(&format!(".duration({duration})"));
@@ -244,6 +251,9 @@ impl Translator<'_> {
                 }
                 if *use_stack_object {
                     chain.push_str(".on_stack_obj()");
+                }
+                if let Some(local) = local {
+                    chain.push_str(&format!(".local({local})"));
                 }
                 format!("{chain}.run()")
             }
@@ -268,6 +278,25 @@ impl Translator<'_> {
                     chain.push_str(&format!(".str_index({str_index})"));
                 }
                 format!("{chain}.run()")
+            }
+            // v3.3 Wave 7C-2: Test Sim Interacting With as `is_using_stack_obj()` (the running
+            // person) or `is_using_stack_obj(person)`, and opcode 10's two modes as the
+            // interface-event builtins (v3.3 Wave 7B-1). A tree the compiler refuses them in
+            // (an object's own tree when the object is no person) is written without the
+            // wave 2 spellings, as for the others.
+            PrimitiveCall::TestSimInteractingWith { person: None } if self.wave2() => {
+                "is_using_stack_obj()".to_owned()
+            }
+            PrimitiveCall::TestSimInteractingWith {
+                person: Some(person),
+            } if self.wave2() => {
+                format!("is_using_stack_obj({})", self.rvalue(person)?)
+            }
+            PrimitiveCall::Tutorial { mode: 0 } if self.wave2() => {
+                "take_interface_events()".to_owned()
+            }
+            PrimitiveCall::Tutorial { mode: 1 } if self.wave2() => {
+                "release_interface_events()".to_owned()
             }
             // The pad covers only bytes the VM reads no differently.
             PrimitiveCall::Padded { call, .. } if self.extra() => {

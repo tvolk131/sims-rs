@@ -68,6 +68,20 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
     })
 }
 
+/// Whether `body_rws` (a helper's exits, from [`analyze_private_ret_temp_k`]) return each value
+/// a store right before the exit gave, never `temp[ret_k]` itself: such a helper names its
+/// value with no caller reading the temp.
+fn stored_value_exits(body_rws: &[TextRewrite], ret_k: u8) -> bool {
+    let raw = [
+        format!("return Some(temp[{ret_k}]);"),
+        format!("return temp[{ret_k}];"),
+    ];
+    body_rws
+        .iter()
+        .any(|r| r.text.starts_with("return ") && r.text != "return None;")
+        && body_rws.iter().all(|r| !raw.contains(&r.text))
+}
+
 /// Checks whether a private tree's body returns a value in `temp[ret_k]` on EVERY `return true;`
 /// (and fallthrough if reachable). Returns `Some((has_return_false, body_rewrites))`.
 fn analyze_private_ret_temp_k(
@@ -915,8 +929,10 @@ pub fn value_return_groups_with_cache(
             else {
                 continue;
             };
-            // Only lift a private helper to `#[ret(temp = k)]` when at least one call site in the
-            // file reads its `temp[k]` return value.
+            // A call site in the file reading its `temp[k]` return value takes the value; with
+            // none, the helper is lifted only where every value exit stores its value right
+            // before it (`temp[k] = v; return true;` is `return Some(v);`, v3.3 Wave 7C-2): the
+            // callers test it bare (`if f() {..}`, written `.is_some()` later) or drop it.
             let mut site_rws = Vec::new();
             for_each_stmt_list(file, |stmts| {
                 for call_idx in 0..stmts.len() {
@@ -932,7 +948,7 @@ pub fn value_return_groups_with_cache(
                     }
                 }
             });
-            if site_rws.is_empty() {
+            if site_rws.is_empty() && !stored_value_exits(&body_rws, ret_k) {
                 continue;
             }
             let ret_ty = if try_option { "Option<i16>" } else { "i16" };

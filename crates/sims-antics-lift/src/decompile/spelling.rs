@@ -19,6 +19,9 @@ pub(super) const POLISH_WHILE_BUILDS: usize = 16;
 /// Builds [`Model::random_values`] may spend halving each of its two passes (the draws, then
 /// the `let`s folded into them) when they do not all build the same.
 pub(super) const POLISH_RANDOM_BUILDS: usize = 16;
+/// Builds [`Model::rel_values`] may spend halving each of its two passes (the reads, then the
+/// `let`s folded into them) when they do not all build the same.
+pub(super) const POLISH_REL_BUILDS: usize = 16;
 /// Builds [`Model::range_loops`] may spend halving its pass when the range loops it writes
 /// do not all build the same.
 pub(super) const POLISH_RANGE_LOOP_BUILDS: usize = 16;
