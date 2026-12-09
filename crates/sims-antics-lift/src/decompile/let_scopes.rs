@@ -1,5 +1,5 @@
-//! Behavioral lifts: each uninitialized `let [mut] x: i16;` declared where every use of `x`
-//! is (Wave 6C-2).
+//! Behavioral lifts: each uninitialized `let [mut] x: T;` declared where every use of `x` is
+//! (Wave 6C-2; pinned declarations and any one-word type, Wave 7B-2).
 //!
 //! [`Model::sink_lets`] moves a declaration onto its first assignment only where the bytes
 //! stay the same, so a declaration that would pass another keeps its place (the order numbers
@@ -13,8 +13,12 @@
 //! A move into a loop's body would give the local a fresh value each time round: it is taken
 //! only when the statement it lands before assigns the local first (it is not live across
 //! the loop's back edge). A closure body, an `if` used as a value and any block that is not a
-//! statement list are never landed in; a `match`'s arm block is. A declaration with an
-//! attribute, a name declared twice in its function, or a name a `raw { }` block spells stays.
+//! statement list are never landed in; a `match`'s arm block is. A `#[slot(N)]` pin on the
+//! declaration's line, or a `#[temp(k)]` binding on the line before, moves with it (the local
+//! keeps its storage). A fused `i16` declaration takes its value's type unless a call takes
+//! the local bare, and any other keeps its own (`let o: ObjectId = v;`). A declaration with
+//! any other attribute, a name declared twice in its function, or a name a `raw { }` block
+//! spells stays.
 
 use super::*;
 use sims_antics::v2::lexer::{Token, TokenKind as K, tokenize};
@@ -237,7 +241,7 @@ struct Sink {
     insert: Option<(usize, String)>,
 }
 
-/// The fixes moving each uninitialized `let [mut] x: i16;` of `text` into the innermost block
+/// The fixes moving each uninitialized `[#[slot(N)]] let [mut] x: T;` of `text` into the innermost block
 /// holding every use of `x` (the module doc). Declarations landing before the same statement
 /// are one fix, in their order.
 pub(super) fn let_scope_sinks(text: &str) -> Vec<LintFix> {
@@ -267,21 +271,37 @@ pub(super) fn let_scope_sinks(text: &str) -> Vec<LintFix> {
             continue;
         }
         let Some(b) = blocks.of[d] else { continue };
-        if !blocks.blocks[b].starts.contains(&d) {
+        // A `#[slot(N)]` pin or `#[temp(k)]` binding right before it moves with it: the
+        // local keeps its storage.
+        let pinned = d >= 6
+            && tokens[d - 6].kind == K::HashBracket
+            && matches!(ident(d - 5), Some("slot" | "temp"))
+            && tokens[d - 4].kind == K::LParen
+            && matches!(tokens[d - 3].kind, K::Int(_))
+            && tokens[d - 2].kind == K::RParen
+            && tokens[d - 1].kind == K::RBracket;
+        let stmt = if pinned { d - 6 } else { d };
+        if !blocks.blocks[b].starts.contains(&stmt) {
             continue;
         }
         let mutable = ident(d + 1) == Some("mut");
         let n = d + 1 + usize::from(mutable);
         let Some(name) = ident(n) else { continue };
+        let Some(ty) = ident(n + 2) else { continue };
         if !(tokens.get(n + 1).map(|t| &t.kind) == Some(&K::Colon)
-            && ident(n + 2) == Some("i16")
             && tokens.get(n + 3).map(|t| &t.kind) == Some(&K::Semicolon))
         {
             continue;
         }
-        let Some(sink) = sink_of(
-            text, &tokens, &offsets, &blocks, &fn_end, d, n, name, mutable,
-        ) else {
+        let decl = Decl {
+            stmt,
+            d,
+            n,
+            name,
+            ty,
+            mutable,
+        };
+        let Some(sink) = sink_of(text, &tokens, &offsets, &blocks, &fn_end, &decl) else {
             continue;
         };
         sinks.push(sink);
@@ -324,20 +344,94 @@ pub(super) fn let_scope_sinks(text: &str) -> Vec<LintFix> {
     fixes
 }
 
-/// The [`Sink`] of the declaration whose `let` is token `d` and whose name `name` is token
-/// `n`, or `None` where it stays.
-#[allow(clippy::too_many_arguments)]
+/// An uninitialized declaration `[#[slot(N)]] let [mut] name: ty;`, by its tokens.
+struct Decl<'a> {
+    /// Its first token (the pin's `#[`, or `let`).
+    stmt: usize,
+    /// Its `let`.
+    d: usize,
+    /// Its name.
+    n: usize,
+    name: &'a str,
+    ty: &'a str,
+    mutable: bool,
+}
+
+/// The primitives whose target is the cursor's object, as a chain's first word: what the
+/// later `.on(o)` rewrite (`cursor_targets`) folds a move of the cursor into.
+const CURSOR_PRIMITIVES: [&str; 6] = [
+    "PushInteraction",
+    "GoToRelative",
+    "Route",
+    "Rel",
+    "look_towards",
+    "notify_out_of_idle",
+];
+
+/// Whether statement `k` of a list (`starts`, each statement's first token) and the cursor
+/// move right before it (bare or in `unsafe { }`) are one to the rewrites that follow: a
+/// walk's reset `x = 0;` before its `while SetToNext::..` loop, or `stack_obj = ..;` before
+/// a statement that can take the move as `.on(o)` (an expression, an `if`, a `return` or a
+/// `let _ =`, whose chain starts with one of [`CURSOR_PRIMITIVES`]).
+fn after_cursor_move(tokens: &[Token], starts: &[usize], k: usize) -> bool {
+    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+    let past_unsafe = |i: usize| {
+        if word(tokens.get(i), "unsafe") && kind(i + 1) == Some(&K::LBrace) {
+            i + 2
+        } else {
+            i
+        }
+    };
+    let (Some(&prev), Some(&at)) = (starts.get(k.wrapping_sub(1)), starts.get(k)) else {
+        return false;
+    };
+    let r = past_unsafe(prev);
+    if !(matches!(kind(r), Some(K::Ident(_))) && kind(r + 1) == Some(&K::Assign)) {
+        return false;
+    }
+    let w = past_unsafe(at);
+    if matches!(kind(r + 2), Some(K::Int(0)))
+        && kind(r + 3) == Some(&K::Semicolon)
+        && word(tokens.get(w), "while")
+        && word(tokens.get(w + 1), "SetToNext")
+    {
+        return true;
+    }
+    if word(tokens.get(r), "stack_obj") {
+        let mut i = at;
+        if word(tokens.get(i), "if") || word(tokens.get(i), "return") {
+            i += 1;
+        } else if word(tokens.get(i), "let") {
+            if !(word(tokens.get(i + 1), "_") && kind(i + 2) == Some(&K::Assign)) {
+                return false;
+            }
+            i += 3;
+        }
+        while matches!(kind(i), Some(K::Bang | K::LParen)) {
+            i += 1;
+        }
+        return CURSOR_PRIMITIVES.iter().any(|p| word(tokens.get(i), p));
+    }
+    false
+}
+
+/// The [`Sink`] of the declaration `decl`, or `None` where it stays.
 fn sink_of(
     text: &str,
     tokens: &[Token],
     offsets: &TokenOffsets,
     blocks: &Blocks,
     fn_end: &BTreeMap<usize, usize>,
-    d: usize,
-    n: usize,
-    name: &str,
-    mutable: bool,
+    decl: &Decl<'_>,
 ) -> Option<Sink> {
+    let &Decl {
+        stmt,
+        d,
+        n,
+        name,
+        ty,
+        mutable,
+    } = decl;
     let f = blocks.function(d)?;
     let (open, close) = (blocks.blocks[f].open, *fn_end.get(&f)?);
     let is_name = |k: usize| matches!(&tokens[k].kind, K::Ident(x) if x == name);
@@ -399,7 +493,17 @@ fn sink_of(
         lca += 1;
     }
     let (land_block, _) = first[lca];
-    let land_stmt = chains.iter().map(|c| c[lca].1).min()?;
+    let mut land_stmt = chains.iter().map(|c| c[lca].1).min()?;
+    // A cursor move and the statement after it are one to the rewrites that follow: a walk
+    // (`stack_obj = 0;` then `while SetToNext::X(..).step(..)` is `for obj in
+    // SetToNext::X(..)`) or a target (`stack_obj = o;` then a primitive is its `.on(o)`).
+    // Landing between them would part them, so the declaration lands before the move.
+    if land_stmt > 0 && after_cursor_move(tokens, &blocks.blocks[land_block].starts, land_stmt) {
+        land_stmt -= 1;
+        if lca == depth && land_stmt <= decl_stmt {
+            return None;
+        }
+    }
     let stmt_tok = blocks.blocks[land_block].starts[land_stmt];
     // The statement: `x = RHS;` with `x` nowhere in `RHS`, at the landing block's level?
     let stmt_end = blocks.blocks[land_block]
@@ -437,48 +541,97 @@ fn sink_of(
     if lca == depth && land_stmt == decl_stmt + 1 && !assigns_first {
         return None;
     }
-    // The declaration's line holds it alone.
-    let decl_at = offsets.of(&tokens[d])?;
-    let decl_line = line_of(text, decl_at);
+    // The declaration's line holds it alone, its attribute on it or on the line before.
+    let let_at = offsets.of(&tokens[d])?;
+    let let_line = line_of(text, let_at);
     let semi = offsets.of(&tokens[n + 3])?;
     // A declaration spread over lines (`let mut\n x: i16;`) stays.
-    if semi >= decl_line.end
-        || !text[decl_line.start..decl_at].trim().is_empty()
-        || !text[semi + 1..decl_line.end].trim().is_empty()
+    if semi >= let_line.end || !text[semi + 1..let_line.end].trim().is_empty() {
+        return None;
+    }
+    let (decl_start, attr) = if stmt == d {
+        (let_line.start, None)
+    } else {
+        let attr_at = offsets.of(&tokens[stmt])?;
+        let attr_end = offsets.of(&tokens[d - 1])? + 1;
+        let attr = &text[attr_at..attr_end];
+        if attr_at >= let_line.start {
+            // Only blanks between the attribute and its `let`: a comment there would be lost.
+            if !text[attr_end..let_at].bytes().all(|b| b == b' ') {
+                return None;
+            }
+            (let_line.start, Some((attr, true)))
+        } else {
+            let attr_line = line_of(text, attr_at);
+            if attr_line.end != let_line.start || text[attr_line.clone()].trim() != attr {
+                return None;
+            }
+            (attr_line.start, Some((attr, false)))
+        }
+    };
+    if !text[decl_start..offsets.of(&tokens[stmt])?]
+        .trim()
+        .is_empty()
+        || (attr.is_some_and(|(_, same_line)| !same_line)
+            && !text[let_line.start..let_at].trim().is_empty())
     {
         return None;
     }
     let mut edits = vec![TextEdit {
-        start: decl_line.start,
-        end: decl_line.end,
+        start: decl_start,
+        end: let_line.end,
         replacement: String::new(),
     }];
     let kw = if mutable { "let mut" } else { "let" };
+    // A fused `i16` declaration takes its value's type, unless the local is passed bare as an
+    // argument (a primitive may need an `i16` local there, `FindLocation::local(x)`); any
+    // other keeps its own.
+    let passed = uses.iter().any(|&k| {
+        matches!(tokens[k - 1].kind, K::LParen | K::Comma)
+            && matches!(
+                tokens.get(k + 1).map(|t| &t.kind),
+                Some(K::RParen | K::Comma)
+            )
+    });
+    let fused_ty = if ty == "i16" && !passed {
+        String::new()
+    } else {
+        format!(": {ty}")
+    };
     let at = offsets.of(&tokens[stmt_tok])?;
+    let line = line_of(text, at);
+    let indent = &text[line.start..at];
+    // The attribute it carries, on its line (`#[slot(N)] `) or the line before.
+    let pin = match attr {
+        Some((attr, true)) => format!("{attr} "),
+        Some((attr, false)) => format!("{attr}\n{indent}"),
+        None => String::new(),
+    };
+    if attr.is_some_and(|(_, same_line)| !same_line) && !indent.trim().is_empty() {
+        return None;
+    }
     if assigns_first {
         edits.push(TextEdit {
             start: at,
             end: at + name.len(),
-            replacement: format!("{kw} {name}"),
+            replacement: format!("{pin}{kw} {name}{fused_ty}"),
         });
         return Some(Sink {
             edits,
             insert: None,
         });
     }
-    let line = line_of(text, at);
-    let indent = &text[line.start..at];
     if !indent.trim().is_empty() {
         return None;
     }
     Some(Sink {
         edits,
-        insert: Some((line.start, format!("{indent}{kw} {name}: i16;\n"))),
+        insert: Some((line.start, format!("{indent}{pin}{kw} {name}: {ty};\n"))),
     })
 }
 
 impl Model {
-    /// In behavioral mode, the final `text` with each uninitialized `let [mut] x: i16;`
+    /// In behavioral mode, the final `text` with each uninitialized `let [mut] x: T;`
     /// declared where its uses are ([`let_scope_sinks`]), each kept as
     /// [`Self::behavioral_fixes_in`] keeps a relative rewrite (a tree's proof holds, no
     /// verdict gets worse, no lint rule that gates the lift reports more).
@@ -488,7 +641,7 @@ impl Model {
         (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
         cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
-        if !self.behavioral || !text.contains(": i16;") {
+        if !self.behavioral || !text.contains("let ") {
             return (text, recompiled, checks);
         }
         let fixes = let_scope_sinks(&text);
@@ -554,6 +707,92 @@ mod tests {
         ] {
             assert_eq!(sunk(body), body, "{body}");
         }
+    }
+
+    #[test]
+    fn a_pinned_declaration_moves_with_its_pin() {
+        let body = "        #[slot(2)] let mut x: i16;\n        #[slot(3)] let y: i16;\n        self.a = 1;\n        if self.b == 2 {\n            x = 4;\n            self.c = x;\n        }\n        y = 5;\n        self.d = y;\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        if self.b == 2 {\n            #[slot(2)] let mut x = 4;\n            self.c = x;\n        }\n        #[slot(3)] let y = 5;\n        self.d = y;\n        true\n"
+        );
+    }
+
+    #[test]
+    fn a_declaration_of_another_type_keeps_it_when_fused() {
+        let body = "        let o: ObjectId;\n        self.a = 1;\n        o = self.b;\n        self.c = o;\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        let o: ObjectId = self.b;\n        self.c = o;\n        true\n"
+        );
+        // Passed bare to a call, an `i16` keeps its type too.
+        let passed = "        let x: i16;\n        self.a = 1;\n        x = self.b;\n        f(x);\n        true\n";
+        assert_eq!(
+            sunk(passed),
+            "        self.a = 1;\n        let x: i16 = self.b;\n        f(x);\n        true\n"
+        );
+        // A `#[temp(k)]` binding on the line before moves with it.
+        let temp = "        #[temp(0)]\n        let v: i16;\n        self.a = 1;\n        if self.b == 1 {\n            v = 2;\n            self.c = v;\n        }\n        true\n";
+        assert_eq!(
+            sunk(temp),
+            "        self.a = 1;\n        if self.b == 1 {\n            #[temp(0)]\n            let v = 2;\n            self.c = v;\n        }\n        true\n"
+        );
+        // Another attribute stays.
+        let other = "        #[cold(0)]\n        let v: i16;\n        self.a = 1;\n        v = 2;\n        self.c = v;\n        true\n";
+        assert_eq!(sunk(other), other);
+        // So does a pin with a comment after it.
+        let noted = "        #[slot(2)] /* kept */ let v: i16;\n        self.a = 1;\n        v = 2;\n        self.c = v;\n        true\n";
+        assert_eq!(sunk(noted), noted);
+    }
+
+    #[test]
+    fn a_declaration_lands_before_a_cursor_walk_s_reset() {
+        // Its first use is in the walk, its last after it: it lands before `stack_obj = 0;`, not between the
+        // reset and the loop the walk rewrite takes together.
+        for (reset, walk, close) in [
+            (
+                "        stack_obj = 0;\n",
+                "        while SetToNext::neighbor().step(&mut stack_obj) {\n",
+                "        }\n",
+            ),
+            (
+                "        unsafe {\n            stack_obj = 0;\n        }\n",
+                "        unsafe {\n            while SetToNext::neighbor().step(&mut stack_obj) {\n",
+                "            }\n        }\n",
+            ),
+        ] {
+            let body = format!(
+                "        #[slot(1)] let mut x: i16;\n        self.a = 1;\n{reset}{walk}            if self.b == 1 {{\n                x = 2;\n            }}\n{close}        self.c = x;\n        true\n"
+            );
+            assert_eq!(
+                sunk(&body),
+                format!(
+                    "        self.a = 1;\n        #[slot(1)] let mut x: i16;\n{reset}{walk}            if self.b == 1 {{\n                x = 2;\n            }}\n{close}        self.c = x;\n        true\n"
+                ),
+                "{body}"
+            );
+            // Declared right before the reset, it stays.
+            let kept = format!(
+                "        #[slot(1)] let mut x: i16;\n{reset}{walk}            if self.b == 1 {{\n                x = 2;\n            }}\n{close}        self.c = x;\n        true\n"
+            );
+            assert_eq!(sunk(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_declaration_lands_before_a_cursor_move() {
+        // `stack_obj = o;` then a primitive is the primitive's `.on(o)` to a later rewrite.
+        let body = "        #[slot(0)] let x: i16;\n        self.a = 1;\n        unsafe {\n            stack_obj = self.b;\n        }\n        if PushInteraction::new(2, x).run() {\n            self.c = 1;\n        }\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        #[slot(0)] let x: i16;\n        unsafe {\n            stack_obj = self.b;\n        }\n        if PushInteraction::new(2, x).run() {\n            self.c = 1;\n        }\n        true\n"
+        );
+        // A statement no primitive's `.on(o)` takes still has the declaration fused onto it.
+        let body = "        let x: i16;\n        self.a = 1;\n        unsafe {\n            stack_obj = self.b;\n        }\n        x = self.d;\n        self.c = x;\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        unsafe {\n            stack_obj = self.b;\n        }\n        let x = self.d;\n        self.c = x;\n        true\n"
+        );
     }
 
     #[test]

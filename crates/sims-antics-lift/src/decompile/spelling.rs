@@ -128,6 +128,40 @@ pub(super) fn loop_allows(text: String) -> String {
     if changed { lines.join("\n") } else { text }
 }
 
+/// `text` with each size `allow` ([`write_frame_allow`]) that now suppresses nothing written
+/// as its plain note, as [`loop_allows`] does: dropping pins (or other words) can bring a
+/// tree back within `frame_headroom`'s limits, and a rewrite that only does so adds no
+/// finding. A comment builds no bytes, and only an `allow` lint calls stale changes, so no
+/// finding is hidden.
+pub(super) fn stale_size_notes(text: String) -> String {
+    use sims_antics_lint::STALE_LINT_ALLOW;
+    if !text.contains(SIZE_ALLOW) {
+        return text;
+    }
+    let Ok(found) = lint_memo::lint_full(&text) else {
+        return text;
+    };
+    let stale: BTreeSet<usize> = found
+        .iter()
+        .filter(|d| d.rule == STALE_LINT_ALLOW)
+        .filter_map(|d| d.line.checked_sub(1))
+        .collect();
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .split('\n')
+        .enumerate()
+        .map(|(at, line)| {
+            if stale.contains(&at) && line.trim_start() == SIZE_ALLOW {
+                changed = true;
+                line.replacen(SIZE_ALLOW, SIZE_NOTE, 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    if changed { lines.join("\n") } else { text }
+}
+
 /// The most `match` passes [`Model::polish`] takes: one per level of chains nested in
 /// another chain's arms.
 pub(super) const MATCH_SPELLING_PASSES: usize = 3;

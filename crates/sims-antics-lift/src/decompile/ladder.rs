@@ -407,6 +407,17 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: the pad clauses no tree needs (v3.3 Wave 7B-2).
+    let (text, recompiled, checks) = model.drop_pads(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Behavioral: a labelled block's guard exits as `if` / `else` (v3.3 Wave 7B-2), before
+    // the `else if` merges and the negation flips below tidy what it writes.
+    let (text, recompiled, checks) = model.label_blocks(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Behavioral: an `else` opening with a `!(C)` guard is its own `else if C` before the
     // flips below write the guard `!=` / `<=`, which the merge does not read (Wave 6C-2).
     let text = if model.behavioral {

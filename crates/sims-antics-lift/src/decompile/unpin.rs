@@ -207,6 +207,27 @@ impl Model {
             .filter_map(|(t, tree)| Some((offsets.of(t)?, (*tree)?)))
             .collect();
         let tree_of = |at: usize| tree_at.range(..=at).next_back().map(|(_, &t)| t);
+        let tree_at_line = |line: usize| {
+            tokens
+                .iter()
+                .zip(&trees)
+                .find(|(t, _)| t.span.line == line)
+                .and_then(|(_, tree)| *tree)
+        };
+        if whole {
+            // The lint also calls a local unused that its tree only writes; without its
+            // declaration those writes do not build (the dead-locals pass takes them all).
+            // Only a declaration its tree names nowhere else goes here.
+            pins.retain(|p| {
+                dead_local_fix(&text, &tokens, &trees, &offsets, p).is_some_and(|f| {
+                    matches!((f.edits.as_slice(), &p.whole),
+                        ([e], Some(w)) if (e.start, e.end) == (w.start, w.end))
+                })
+            });
+            if pins.is_empty() {
+                return (text, recompiled, checks);
+            }
+        }
         // Edits left out: a local only its pin used (the pin pass), and every edit of a tree
         // with another new finding. One finding can hide the next, so the lint runs until it
         // reports no more.
@@ -229,7 +250,8 @@ impl Model {
             let Ok(plan) = sims_antics_lint::apply_fix_plan_raw(&text, &refs) else {
                 return (text, recompiled, checks);
             };
-            let Some((by_tree, unused_lines)) = gated_findings(&plan.source) else {
+            let source = stale_size_notes(plan.source);
+            let Some((by_tree, unused_lines)) = gated_findings(&source) else {
                 return (text, recompiled, checks);
             };
             let mut moved = false;
@@ -238,6 +260,26 @@ impl Model {
                 for (i, p) in pins.iter().enumerate() {
                     if unused_lines.contains(&p.line) && keep.insert(i) {
                         moved = true;
+                    }
+                }
+            } else {
+                // A declaration the dropped lines leave right over its first assignment
+                // (`separate_let_init`) keeps the first of them after it, not its whole tree.
+                let dropped: BTreeSet<usize> = pins
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, p)| !kept(i, p, &keep, &keep_trees))
+                    .map(|(_, p)| p.line)
+                    .collect();
+                for line in new_separate_inits(&text, &source, &dropped) {
+                    let next = pins.iter().enumerate().find(|(i, p)| {
+                        p.line > line
+                            && dropped.contains(&p.line)
+                            && !keep.contains(i)
+                            && tree_of(p.edit.start) == tree_at_line(line)
+                    });
+                    if let Some((i, _)) = next {
+                        moved |= keep.insert(i);
                     }
                 }
             }
@@ -263,6 +305,31 @@ impl Model {
             .collect();
         self.behavioral_fixes_in(text, (recompiled, checks), cache, fixes, true, true)
     }
+}
+
+/// The lines of `text` (1-based) holding a `let` lint reports `separate_let_init` on in
+/// `after`, `text` without the whole lines `dropped`, and not in `text` itself.
+fn new_separate_inits(text: &str, after: &str, dropped: &BTreeSet<usize>) -> Vec<usize> {
+    let lines = |t: &str| -> BTreeSet<usize> {
+        idioms::gated_findings_in(t)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, rule, _)| *rule == sims_antics_lint::SEPARATE_LET_INIT)
+            .map(|(_, _, line)| line)
+            .collect()
+    };
+    let (before, now) = (lines(text), lines(after));
+    if now.is_empty() {
+        return Vec::new();
+    }
+    // `after`'s line n is the n-th line of `text` not dropped.
+    let kept: Vec<usize> = (1..=text.split('\n').count())
+        .filter(|l| !dropped.contains(l))
+        .collect();
+    now.iter()
+        .filter_map(|&n| kept.get(n.checked_sub(1)?).copied())
+        .filter(|l| !before.contains(l))
+        .collect()
 }
 
 fn pin_fix(p: &Pin, whole: bool) -> LintFix {
@@ -600,5 +667,33 @@ mod tests {
         ] {
             assert!(!pure_value(v), "{v}");
         }
+    }
+
+    #[test]
+    fn a_declaration_the_dropped_lines_leave_over_its_assignment_is_named() {
+        let body = "        #[slot(0)] let a: i16;\n        #[slot(1)] let b: i16;\n        a = self.n;\n        self.n = a;\n";
+        let text = object("", body);
+        let line_of =
+            |needle: &str| text.lines().position(|l| l.contains(needle)).expect("line") + 1;
+        let (a, b) = (line_of("let a: i16"), line_of("let b: i16"));
+        let after = text.replace("        #[slot(1)] let b: i16;\n", "");
+        assert_eq!(
+            new_separate_inits(&text, &after, &BTreeSet::from([b])),
+            vec![a]
+        );
+        // Nothing dropped, nothing new.
+        assert!(new_separate_inits(&text, &text, &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn a_size_allow_that_suppresses_nothing_becomes_its_note() {
+        let text = object("", "").replace("    fn work", &format!("    {SIZE_ALLOW}\n    fn work"));
+        let noted = stale_size_notes(text.clone());
+        assert_eq!(
+            noted,
+            text.replace(SIZE_ALLOW, "// The original tree is this size")
+        );
+        let plain = object("", "");
+        assert_eq!(stale_size_notes(plain.clone()), plain);
     }
 }

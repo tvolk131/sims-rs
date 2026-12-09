@@ -70,6 +70,7 @@ mod idioms;
 mod if_let;
 mod inherit;
 mod inline_selector;
+mod label_blocks;
 mod labels;
 mod ladder;
 mod let_branch_init;
@@ -82,6 +83,7 @@ mod model;
 mod mut_cursors;
 mod nouns;
 mod option_idioms;
+mod pads;
 mod params;
 mod patterns;
 mod plan;
@@ -173,7 +175,7 @@ use spelling::{
     POLISH_LAYOUT_BUILDS, POLISH_NAME_BUILDS, POLISH_RANDOM_BUILDS, POLISH_RANGE_LOOP_BUILDS,
     POLISH_RAW_BUILDS, POLISH_RAW_LOCAL_PASSES, POLISH_TWIN_BUILDS, POLISH_WHILE_BUILDS,
     POLISH_ZERO_TEMP_BUILDS, PROMOTED_ASSERT_ROUNDS, SIZE_ALLOW, TokenOffsets, apply_renames,
-    code_words, loop_allows,
+    code_words, loop_allows, stale_size_notes,
 };
 use strings::{
     STRING_TAGS, string_table_read, string_texts, strings_models, without_unused_operands,
