@@ -385,7 +385,7 @@ impl FileLinter<'_> {
                 n + 1
             )),
             None,
-            Some("the compiled header takes its argument count from the raw read alone, and only a caller that passes `temps` fills those words; a lifted tree keeps the original's `#[frame(args = N)]` so the count matches".to_owned()),
+            Some("the compiled header takes its argument count from the raw read alone, and only a caller that passes its temps (`unsafe { call_with_temps!(..) }`) fills those words; a lifted tree keeps the original's `#[frame(args = N)]` so the count matches".to_owned()),
         );
     }
 

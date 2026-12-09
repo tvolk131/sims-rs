@@ -7,7 +7,7 @@
   - the `.antics` v2 compiler: `crates/sims-antics/src/v2/{temp_args, mod, parser/exprs,
     lower/{callable, expr, env}, fmt}.rs`;
   - the linter: `crates/sims-antics-lint/src/{unused, temp_args, temp_binding,
-    positional_params, lib}.rs`;
+    positional_params, lib, walk}.rs`;
   - tests in `sims-antics`, `sims-antics-lint` and `sims-antics-lift`, including the new
     `tests/integration/v3_2_wave6g3_retired_temps.rs` (`sims-antics`) and
     `tests/integration/v3_2_wave6g3_lint.rs` (`sims-antics-lint`).
@@ -66,6 +66,9 @@ Outside the lifter's guard:
   > write the call inside 'unsafe { call_with_temps!(..) }' ('unsafe { call_with_temps!(self.f(sim)) }'),
   > or pass its arguments by name
 
+- An inline helper no tree calls is never lowered, so a bare `temps` in it is refused at the
+  helper's first call, like any unknown name. `fmt` checks syntax only, so it keeps a bare
+  `temps` as it keeps any identifier. `temps(..)` is the parser's, so it is refused in both.
 - Inside `call_with_temps!(..)`, a `temps` argument keeps its own message ("already passes
   the caller's temps"), and `temps(..)` is the parser's refusal above.
 
@@ -90,6 +93,9 @@ by-value `sim: Sim`, `#[param(N)] let`, ambient contexts, a `let` missing its `m
 pass-throughs join that list, and nothing else does: `temp_args::pass_through_allowed()` is
 the one test, read by the parser (`temps(..)`), by lowering (bare `temps`) and by the lint's
 lift-only rules.
+
+The guard is no longer `Send`: the flag is per thread, so a guard dropped on another thread
+would leave the forms open on the thread that set it.
 
 The lift's final build already runs without the guard (Wave 6G-2's ladder ends
 `LiftSyntaxGuard::set(false)` and a full compile). So a pass-through that the last passes
@@ -126,7 +132,9 @@ sources and output exactly as they are.
   statements and the blocks nested in them) as a read of each `#[temp(k)]` binding. The call
   passes the binding's register to its callee unnamed. So `#[temp(0)] let x = ..; unsafe {
   call_with_temps!(self.f(sim)); }` no longer warns. A plain `let`, and a `#[temp]` binding
-  declared after the call, still do. The lift's `f(temps)` is not counted, so its lint gates
+  declared after the call, still do. The count is conservative: it does not follow a later
+  write of the register (a second `#[temp(k)]` binding of it, or a raw store), so it can miss
+  an unused binding but never warns on one the call reads. The lift's `f(temps)` is not counted, so its lint gates
   see what they saw before. The lift's `_name` renames of such bindings stay, because the
   lifted text is unchanged.
 - **`temp_args`** writes the lift's `temps(..)`, so it is proposed under the guard alone. It
@@ -141,6 +149,9 @@ sources and output exactly as they are.
   refuses in a user's file. So it runs under the guard alone, and its `f(temps)` for an
   argless caller is the lift's intermediate form too. Its documentation says so, and its code
   is unchanged.
+
+`missing_sim_frame_args`' note now names `call_with_temps!` as the caller that fills the
+argument words.
 
 No rule is deleted. `temp_args` and `temp_binding` are the lift's rewrites, never user
 lints, and deleting them would change the lifted text (§2.3).

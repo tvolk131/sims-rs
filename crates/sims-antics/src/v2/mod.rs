@@ -520,12 +520,15 @@ thread_local! {
 /// the lifter opens the scope, and its final build runs without it.
 pub struct LiftSyntaxGuard {
     previous: bool,
+    /// The flag is per thread, so the guard must drop on the thread that set it: not `Send`.
+    _thread: std::marker::PhantomData<*const ()>,
 }
 
 impl LiftSyntaxGuard {
     pub fn set(allowed: bool) -> Self {
         Self {
             previous: LIFT_SYNTAX.with(|a| a.replace(allowed)),
+            _thread: std::marker::PhantomData,
         }
     }
 }

@@ -123,6 +123,12 @@ fn a_sim_tree_reading_param_in_raw_without_frame_args_is_flagged() {
         d.help.as_deref().unwrap().contains("#[frame(args = 2)]"),
         "{d:?}"
     );
+    // The caller that fills the words passes its temps explicitly (v3.2 Wave 6G-3).
+    let note = d.note.as_deref().unwrap();
+    assert!(
+        note.contains("call_with_temps!") && !note.contains("passes `temps`"),
+        "{d:?}"
+    );
     // Pinned arguments (any count: the frame is declared), an object-context tree, or
     // declared parameters: fine.
     none(
