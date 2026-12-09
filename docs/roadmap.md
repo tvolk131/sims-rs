@@ -10659,7 +10659,9 @@ through their public interfaces only; the simulation never depends on it.
       lints stand aside where they cannot see every write (numbered
       frame writes, raw blocks naming the binding, closures and the
       like), which leaves 475 behavioral and 351 strict `let`s without
-      the `mut` they would add.
+      the `mut` they would add. (Batch 70: #912 retired `missing_mut`;
+      the compiler now requires `mut` by the same rule, and
+      `needless_mut` stays.)
     - **Fixes:** the incremental compiler's preamble check now sees
       prelude rebinds and aliases, discarded `.ignore_events()` and
       `play_events` lowerings restore their state, and `zero_temp`'s
@@ -11465,7 +11467,10 @@ through their public interfaces only; the simulation never depends on it.
       primitives whose schema rows are still `Unstated`, and walks whose
       initializer is not adjacent. Wave 3C (#875, Batch 69) took #862's
       other gaps (supplied defaults, the `#[stack_obj]` slot before
-      `temps(..)`, spills in regions); these two stay open.
+      `temps(..)`, spills in regions); these two stay open. (Batch 70:
+      #897's `mut` handles closed the non-adjacent initializer, which
+      can now be written as it runs; the moves before `Unstated`
+      primitives stay open.)
   - **Open pack Wave 3: work and income on the wall phone and front door
     (#852, `da99cbd53`; no ADR):**
     - **Wall phone:** Find Work (offered while the line is free, the lot
@@ -12052,7 +12057,9 @@ through their public interfaces only; the simulation never depends on it.
       helpers; numbered raw branches into a no-save stretch and indexed
       trees still see the entry's cursor. #862's two named gaps (moves
       before `Unstated` primitives, walks whose initializer is not
-      adjacent) are not in its scope.
+      adjacent) are not in its scope. (Batch 70: a `mut` handle's own
+      step in a loop head and the non-adjacent initializer landed with
+      #897; `with lock` and `defer` were deleted by #910.)
   - **`.antics` v3.1 Wave 5A: a relevance-sliced lock prover, and
     `live_equiv`'s library tests in the verify crate (#877, `803a7b5b0`,
     `docs/decisions/20261207-antics-v3-1-wave5a-sliced-lock-prover.md`):**
@@ -12167,7 +12174,9 @@ through their public interfaces only; the simulation never depends on it.
       (it reaches only `release_use`, and uses are counted only for
       root pushes), with one assumption line per helper (no external
       Run Tree By Name, saved queues name current actions, a person's
-      uses match its frames).
+      uses match its frames). (Batch 70: #898 superseded this; the
+      behavioral relation now ignores the last branch result
+      everywhere, and the per-helper machinery is removed.)
     - **Kept observed after a `sims-vm` audit:** fault-exit temps (reset
       and Idle For Input expose them) and the scratch pointer (its
       unsound upper bound moved no verdict and only 2 raw statements).
@@ -12245,8 +12254,403 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4 and the store layout 1
     are unchanged across the batch; the open-pack save slot key goes
     `open-pack:v4:` → `open-pack:v7:` (#872, #874, #876).
+- **Done (Batch 70 — Roadmap Batch 69, `.antics` v3.1 Waves 5C-2, 5C-3, 5D-3 and 5D-4, and `.antics` v3.2 Waves 6A to 6G: `assert!`, `Option` Adapters, Typed Names, `mut` Cursor Handles, Engine Enums, `Mutex<T>` and `on_drop`, Inline `#[test]`, Compiler-Enforced `let mut` and `call_with_temps!`, #889–#916):**
+  - **Roadmap Batch 69 (#889, `c5cb31ce5`; no ADR):** the Batch 69 entry
+    above.
+  - **Batch-wide bounds:** every compiler wave keeps the IFF, WAV and FAR
+    bytes of all 2,382 v78 files, the 27 open-pack objects and the
+    open-pack FAR, except where an entry says otherwise (#894, #901,
+    #904, #912). Every lifter wave keeps the lifted corpus's proofs:
+    behavioral 26,206 / 26,206 trees and strict 26,195 / 26,206 (10
+    inconclusive, 1 omitted), with no tree lost and none different.
+  - **`.antics` v3.1 Wave 5C-2: typed builders and reader-free atoms
+    (#890, `95ece27b8`,
+    `docs/decisions/20261207-antics-v3-1-wave5c2-typed-builders.md`):**
+    - Every primitive builder returns a `Call`
+      (`Call::new(name).arg(..).key(..)`), with two new fields for the
+      forms that were text: a raw `opcode` and a `pad` (`Pad::Fill` /
+      `Pad::Bytes`). Jumps and returns are `Inst::brk` / `cont` / `ret`,
+      and `TreeLowerer::inst(&str)` is gone. A padded or raw-opcode call
+      is still a `Text` atom of its spelling.
+    - The reader is deleted: `read_inst`, `read_cond`, `Call::read`,
+      `agrees`, `Writer` and the per-spelling memos. An atom is its form
+      plus its spelling, and every `.air` read goes through the
+      spelling's facts, read once per distinct spelling. Passes rename
+      and unpin typed atoms by their parts (`Inst::rename`,
+      `map_operands`, the `PIN_SLOT` unpin), falling back to the
+      spelling only for `Text` atoms.
+    - All IFF, WAV, FAR and `.air` outputs identical. Production code
+      −125 lines (net −3 with tests); a compile-only dump −2.0%,
+      `check-corpus` within noise. The review fixed a raw call whose
+      spacing changed its bytes (`random( __v_a_0, 2)`, pre-existing; no
+      corpus file spells it).
+    - **Left (its §6):** `classify`, `idents` and `plain_store` still read
+      a spelling; `layout_free_raw_lines`; raw and padded calls as `Text`
+      atoms until a typed primitive table; `Opnd::of` for builder
+      arguments that arrive as `.air` text; the text fallbacks; and
+      5B-4's region depth bail and unmodelled-`Inst` trees.
+  - **`.antics` v3.1 Wave 5C-3: the typed structure lift (#893,
+    `d5572853e`,
+    `docs/decisions/20261207-antics-v3-1-wave5c3-typed-structure-lift.md`):**
+    - Each decoded instruction carries a typed form, and the structurer's
+      emitters build the `Vec<ast::Stmt>` as they write each line, with
+      the parser's spans. `lift_bhav_structured_typed` and
+      `_labelled_typed` return a `TypedLift`; the untyped entry points
+      keep their signatures and text.
+    - `decompile/model.rs` reads the statements: no production caller of
+      `parse_module` remains in `sims-antics-lift/src`.
+    - A check build asserted typed = parsed on every structured lift of
+      all 1,191 objects (about 120,000 calls per mode): 0 differences,
+      and every lifted file byte-identical in both modes. The replaced
+      step is −13.8% CPU (9.72 → 8.38 s), only 0.07% of a strict batch.
+    - **Left:** the labeled-CFG lift is still text only (written raw),
+      and `TypedLift` still carries its text for raw fallback, line
+      ranges and the two-order comparison.
+  - **`.antics` v3.1 Wave 5D-3: pure person reads once the running
+    object is a person (#896, `36f14b5db`,
+    `docs/decisions/20261207-antics-v3-1-wave5d3-me-is-person.md`):**
+    - **Behavioral relation only**, scope 18 (my person data) words
+      `0..80`. The first read records one index-free `RequirePerson`
+      event that may fault; later reads are pure symbols until the next
+      event, so reads of different words reorder and merge. Word 37 (the
+      only word `sims-vm` can mark unknown) keeps its own read event.
+    - Only `Expression` reads: a primitive operand naming a person word
+      stays opaque, since Relationship resolves its value with write
+      intent, which releases portraits or queues refreshes for some
+      words (the review's one high finding). Words 80–255, scope 19 and
+      motives stay opaque.
+    - **Model assumptions:** every person holds at least 80 words and no
+      word but 37 is ever unknown, as for every world `sims-vm` builds; a
+      hand-built world or decoded snapshot can break both. 11 tests run
+      each rewrite in `sims-vm`. Strict output is unchanged.
+  - **`.antics` v3.1 Wave 5D-4: the behavioral relation ignores the last
+    branch result (#898, `2055cf7eb`,
+    `docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`):**
+    - A `sims-vm` audit puts every `last_result` read in three groups:
+      after a return wrote it (the returned value, which every relation
+      compares); before a return overwrites it, which reaches only bit
+      0x20 of a person's last-action flags; and the port's own two-copy
+      animator step. A sweep of the original's image finds that bit read
+      only by the developer log writer and copied by the lot stream.
+    - So the behavioral relation observes it nowhere: not at a normal
+      exit, a fault, a primitive or a call event. Wave 5D-1's
+      private-helper machinery (root sets, the open Run Tree By Name
+      rule, three assumptions per helper) is removed. Strict is unchanged
+      and bit-exact.
+    - **Tradeoff:** an equivalent rewrite may change that saved bit and
+      the debug log's result column, and `step_both_ways` may refuse one
+      of two proven trees (a port refusal, outside the relation, like
+      popped frames and dead temps).
+    - Behavioral corpus: `if !(` 9,597 → 96, `!(` 17,599 → 4,443, `raw {`
+      1,211 → 1,143, 239 trees identical → equivalent, none inconclusive
+      or different; batch lift 12 m 49 s → 9 m 38 s (−25%).
+    - **Left:** `step_both_ways` could keep the first copy instead of
+      refusing (`sims-vm`); the lift's `last_result_overwriters` and an
+      `else if` merge regression (fixed by #906).
+  - **`.antics` v3.2 Wave 6A-1: Rust-native ergonomics (#891,
+    `933bc06db`,
+    `docs/decisions/20261207-antics-v3-2-wave6a1-rust-ergonomics.md`):**
+    - **`assert!(cond);`** is the statement it stands for: `cond?;` on a
+      call, else `if cond {} else { panic!() }`; `assert!(false)` is the
+      error exit itself. Refused: a message, value use, and inside
+      `defer` (diagnostics name the spelling).
+    - **`#[cancel_on_abort]`** on a `while`, `loop` or range `for` builds
+      the suffix form's bytes; refused in a tree with no Sim.
+    - **Typed names:** `SpriteShape::` and `SoundPreset::` variants
+      (canonical names only; aliases stay strings), typed top-level
+      `const NAME: i16 | u16 | u32`, `Sound::fwav("name")` with no ID.
+      Automatic tree IDs (4096..=8191, pinned IDs first, then `init` and
+      `main`) were already in the compiler and are now pinned by tests.
+    - **`-> bool` interaction methods**, with every path returning a
+      value; a void interaction keeps `return false;` early. The removed
+      `repeat` loop's parser path is gone, so `repeat` is a plain name.
+  - **`.antics` v3.2 Wave 6A-2: the open pack adopts Wave 6A, and the lift
+    writes `assert!` (#894, `d6bd9d743`,
+    `docs/decisions/20261207-antics-v3-2-wave6a2-open-pack-and-assert-lift.md`):**
+    - **Open pack:** 30 `SpriteShape::` and 58 `SoundPreset::` names, 26
+      `#[cancel_on_abort]` loops, 57 `-> bool` interactions and
+      `#[derive(Default)]` on 19 objects. Only the 17 `init` trees that
+      lose their zero writes change bytes; they differ only if something
+      re-runs `init` on a live object without a reset, which nothing in
+      the pack does. Tree IDs stay pinned, since saves resume threads by
+      tree ID. Tile `shape:` fields stay strings.
+    - **Lift:** a guard whose one arm is the error exit becomes
+      `assert!(c);` or `f(..)?;` (not where `!` would need parentheses,
+      in cleanup-wrapped animation handlers, or with forced raw code).
+      Behavioral `assert!` 0 → 155 and `panic!();` 6,361 → 3,726; strict
+      0 → 121 and 7,007 → 6,128. 22 behavioral trees move identical →
+      equivalent (helpers made void). `repeat` is no longer reserved.
+  - **`.antics` v3.2 Wave 6B-1: expression `if`/`match`, tail returns and
+    `Option` ergonomics (#892, `6df35ecda`,
+    `docs/decisions/20261207-antics-v3-2-wave6b1-expr-option.md`):**
+    - Value `if`/`match`, value arms and tail returns already compiled to
+      their statement bytes and are now pinned; `return if/match ..;` of
+      `Some`/`None` in an `Option` tree is new (every arm must return).
+    - **`.unwrap_or(d)`, `.unwrap_or_else(|| d)`, `.is_some()`,
+      `.is_none()`** on a call to an `Option` tree, each lowering as the
+      `if let` or test it replaces. An eager default may not call,
+      divide or hold `?`.
+    - A `-> Option<T>` tree must name `Some`/`None` in every return;
+      `Some`/`None` elsewhere are refused with a pointer to `if let`.
+    - **Measured and kept:** `?` on an `Option` stays the error exit
+      (140 corpus sites in 25 files rely on it); `self.attr = if ..`
+      keeps its scratch local.
+  - **`.antics` v3.2 Wave 6B-2: enum state machines, `#[rel_row]`, named
+    person words and expansion bits (#895, `19979fa1e`,
+    `docs/decisions/20261207-antics-v3-2-wave6b2-enums-and-names.md`):**
+    - An enum field may take `#[derive(Default)]`'s zero when one variant
+      is 0 (typed writes only; a raw write or an older save can still
+      leave an undeclared value).
+    - **`#[rel_row]`** enums name relationship columns
+      (`std::engine::RelColumn` is one); `.column(c)` now refuses another
+      `std` enum's or a bitflags constant, `T::from_raw(c)` included.
+    - **Names:** 17 person words (the 15 interest scores, `zodiac` 70,
+      `next_footprint_extension` 72) and three more `Expansions` bits
+      (1, 2 and 5), all from `sims-ui` / `sims-vm` sources.
+    - Extern contexts with `#[temp(N)]` parameters already compiled to
+      the hand-staged bytes; now pinned. The lint withheld the new names
+      until the lift wrote them (#906 turned them on).
+  - **`.antics` v3.2 Wave 6B-Lift (#900, `dc8f60f51`,
+    `docs/decisions/20261207-antics-v3-2-wave6b-lift.md`):**
+    - Extern signatures keep their contexts beside inferred `#[temp(k)]`
+      parameters; pass-throughs whose temps are all bindings in scope
+      name them (`f(sim, roll, other)` or `f(sim, temps(roll, other))`);
+      the 17 person words and three bits are written by name; final
+      `return x;` lines become tails in strict mode too; and
+      `if let Some(v) = f() { x = v; }` over a literal default becomes
+      `.unwrap_or(..)`, a tested `Option` call `.is_some()`/`.is_none()`.
+    - Every rewrite is byte-gated per group (at most 8 builds a pass).
+      Scorecard (pre-rebase): strict `return true;` 25,670 → 15,806;
+      behavioral numeric `.person[N]` 4,247 → 3,129 and `has_bit(` 1,396
+      → 1,031; `.unwrap_or` 30, `.is_some()` 104, `.is_none()` 71.
+      Proofs unchanged in both modes.
+    - After #898's flips, the ladder re-runs the lint spellings on a
+      flipped build, fixing two behavioral files that failed
+      `lint --fix --dry-run` on `main`.
+  - **`.antics` v3.2 Wave 6C: `mut` cursor handles (#897, `d07539da0`,
+    `docs/decisions/20261207-antics-v3-2-wave6c-mut-cursors.md`):**
+    - `let mut o: Object = E;` and `#[stack_obj] mut o: Object` may be
+      assigned whole (`o = E;`) or stepped
+      (`SetToNext::part().step(&mut o)`), each building its `stack_obj`
+      spelling's bytes. For `o`'s own allocation a write is a
+      definition, not a move; a restore that would read a save taken
+      before a write is refused, with a hint to save by hand.
+    - Closes #862's walk whose initializer is not adjacent (it can be
+      written as it runs); moves before `Unstated` primitives stay open.
+      The review also closed a pre-existing Wave 3C hole: a walk body
+      naming a handle bound outside it is now refused.
+    - **Left:** `p = q;` between two handles builds a redundant
+      self-assignment; in-region saves need path-addressed saves.
+  - **`.antics` v3.2 Wave 6C-2: the lift writes `mut` cursor handles, and
+    behavioral polish (#906, `83290ae3c`,
+    `docs/decisions/20261208-antics-v3-2-wave6c2-mut-cursors-and-polish.md`):**
+    - Cursor moves become `mut` handle writes in both modes (walk
+      regions, raw-block bodies and constant writes keep the register),
+      byte-gated and lint-gated per body; behavioral `let`s sink into the
+      innermost block that uses them; `match` arms equal to `_` go;
+      `flip_negations` drops its strict-era gates, and the `else if`
+      merge runs before the flips. The lint now proposes the Wave 6B-2
+      names.
+    - Behavioral / strict: lines with `unsafe` 31,310 → 21,864 (−30.2%) /
+      38,658 → 30,514; `stack_obj` tokens 39,398 → 16,623 (−57.8%) /
+      83,326 → 48,256; `#[stack_obj] mut` parameters 0 → 3,370 / 3,332.
+      Behavioral warnings 6,979 → 6,988.
+    - **Left:** 100 behavioral `if !(` sites in trees whose proof cuts at
+      loop heads (verifier work).
+  - **`.antics` v3.2 Wave 6C-Types-1: engine enums on their words, and the
+    person-runner check (#908, `471332442`,
+    `docs/decisions/20261208-antics-v3-2-wave6c-types1-engine-enums.md`):**
+    - Seven new `std::engine` enums checked against `sims-vm`: `Posture`,
+      `SkinTone`, `RouteResult` (0–13, the refusal priority for 8–13),
+      `Pace`, `OutdoorRule`, `SnapResult` and `TimeOfDay`; the
+      `ClosedDirections` bitflags on object word 53; and `InterfaceMode`
+      on `world.interface_mode`. The words are lenient (raw `i16` uses
+      still build) and staged, so the lint proposed nothing yet.
+    - **Person-runner check:** a lifecycle hook that reaches, through any
+      calls or engine dispatch, a tree reading a person cell of its
+      runner is refused; objects of type 2 are skipped.
+    - **Left:** a hook's own person cells and motives are not counted
+      yet; raw blocks, indirect calls and `ObjectId` aliases are not
+      followed.
+  - **`.antics` v3.2 Wave 6C-Types-2: the lint and the lift write the
+    engine enums (#911, `6fe0f866a`,
+    `docs/decisions/20261208-antics-v3-2-wave6c-types2-lift-engine-enums.md`):**
+    - The staged words are plain `Enum`s; a `match` on a lenient bitflags
+      word takes its flags as patterns (`RouteSide::Back =>`);
+      `untyped_engine_constant` proposes the variants and direction
+      masks, and the lift writes them through its byte-verified lint
+      ladder.
+    - Behavioral: typed variants 109 → 2,002, raw enum compares 643 → 0,
+      raw stores 969 → 23, raw arms 304 → 0. Strict: 117 → 1,292, 409 →
+      0, 753 → 23, 36 → 0. The 23 left are values no variant names
+      (`posture = -1`, an empty mask); `time_of_day` orderings stay
+      numbers.
+  - **`.antics` v3.2 Wave 6D-1: scope-exit `Drop`, `Mutex<T>` and
+    `on_drop` (#899, `d11e7fff5`,
+    `docs/decisions/20261208-antics-v3-2-wave6d1-mutex-and-mir-drop.md`):**
+    - **Guards** run their glue on every exit, newest first:
+      `MutexGuard` from `field.try_lock()` / `try_lock(holder)`, and
+      `ScopeGuard` from `on_drop(|| { .. })`. `drop(g)` releases early
+      and `g.defuse()` forgets an `on_drop`; a release in a nested block
+      must be followed by a return, so no drop flags are allocated.
+    - **`Mutex<()>` / `Mutex<ObjectId>` fields** are one word each, read
+      only through `try_lock`, `is_locked()` and `holder()`; `.lock()`
+      is refused (a tree cannot wait), a holder must be a live ID read in
+      place, `Init` and a `reset` hook clear every mutex, and re-entry
+      in scope is refused.
+    - The old forms still compiled; 18 VM cases check the unlocks on
+      every exit.
+  - **`.antics` v3.2 Wave 6D-2A: the open pack on `Mutex<()>` and
+    `on_drop`, and the held-entry lock proof (#901, `ea5087850`,
+    `docs/decisions/20261208-antics-v3-2-wave6d2a-open-pack-mutex.md`):**
+    - 23 locked fields become `Mutex<()>`; the 43 `lock =` interactions
+      take the lock first in their actions and test `is_locked()` in
+      their guards; the three `defer` blocks become `on_drop` (the
+      fridge's refund defused on success).
+    - **Behaviour change under contention only:** a second Sim that
+      passed the guard now gives up instead of sharing the object and
+      clearing its holder's lock (five new specs).
+    - **Verifier:** a tree that tests a lock word before taking it must
+      keep it held on every exit when it finds it held: 99 lock
+      invariants (56 release + 43 held-entry), 0 violations.
+    - Save slot `open-pack:v7:` → `open-pack:v8:`. **Left (closed by
+      #904):** the fridge's fallback search stopped on a mixed lot, as
+      the guard summary did not read `is_locked()`.
+  - **`.antics` v3.2 Wave 6D-2B-Prep (#904, `72866689d`,
+    `docs/decisions/20261208-antics-v3-2-wave6d2b-prep-compiler-polish.md`):**
+    - The guard summary reads `self.m.is_locked()`, restoring the
+      fridge's fallback (only `open-fridge` and the FAR change bytes);
+      a tail may end a final `unsafe { }` block; the formatter puts a
+      `dead_nodes` footer on its own line; and a bitflags test
+      (`contains` and friends) no longer ends a `#[temp(N)]` binding.
+    - Person words already resolved on `me: &Actor` (pinned by tests).
+      The `actor(me)` gap it recorded was closed by #908.
+  - **`.antics` v3.2 Wave 6D-Lift: tails in `unsafe` and before footers,
+    and `Mutex` lock fields (#909, `8e63dd620`,
+    `docs/decisions/20261208-antics-v3-2-wave6d-lift.md`):**
+    - Strict `return ..;` lines 37,518 → 31,956 (`return true;` /
+      `false;` 29,580 → 25,679).
+    - **`Mutex` fields:** a measurement found 0 honest locks in the
+      install's objects (acquire and release split across trees, or
+      multi-value states), so none are written there; a lift of the
+      open pack's builds recovers 12 (strict) / 13 (behavioral) of its 23
+      fields, the rest refused by bytes.
+    - **Measured, not lifted:** scripts' own relationship columns 3 and 4
+      (no name to give them); `last_result_overwriters` stays live for
+      strict cache keys.
+  - **`.antics` v3.2 Wave 6D-2B: `lock =`, `with lock` and `defer` deleted
+    (#910, `831d1185b`,
+    `docs/decisions/20261208-antics-v3-2-wave6d2b-delete-legacy-locks-and-defer.md`):**
+    - `Mutex<T>` guards and `on_drop` are the only locking and cleanup
+      model. The parser refuses each old form with its replacement;
+      `with` and `defer` stay plain names. The lint's `stack_obj` clobber
+      walk follows guard scopes, drops and defuses.
+    - The formatter settles a one-line `if` argument in one pass, so the
+      lift's four-pass `format_settled` loop is gone.
+    - Net −91 lines (+1,717 / −1,808 across 110 files); all outputs
+      byte-identical; 604 open-pack tests and 99 lock invariants.
+  - **`.antics` v3.2 Wave 6E-1: inline `#[test] fn`s, `assert_eq!` and
+    `assert_ne!` (#902, `a13058540`,
+    `docs/decisions/20261208-antics-v3-2-wave6e1-inline-tests.md`):**
+    - `#[test]` (optionally `#[should_panic]`) on an inherent method or a
+      top-level `fn`, as the object or as a Sim with the object as its
+      stack object; it passes at the true exit (or the error exit for
+      `#[should_panic]`). `assert_eq!` / `assert_ne!` work in every body.
+    - Production builds parse tests but never build them. The test build
+      pins tests above every used private ID and fails if any production
+      chunk changes or a test adds a non-tree resource. The lint lints
+      test bodies, and fixes must keep the tests building.
+  - **`.antics` v3.2 Wave 6E-2A: running inline tests on `sims-vm` (#903,
+    `27ffe2973`,
+    `docs/decisions/20261208-antics-v3-2-wave6e2a-inline-test-runner.md`):**
+    - `run_inline_tests_{source,file,dir}` in `sims-antics-verify`: a
+      fresh lot per test, a `sim` test run as a player-picked action
+      (with its object use) for at most 60 lot updates (the first motive
+      decay), an object test under an instruction budget;
+      `#[should_panic]` passes only at the test thread's error branch.
+    - First suites: 8 open-pack objects, 31 tests; the pack stays
+      byte-identical with 99 lock invariants.
+  - **Open pack inline suites on every object (#905, `28c664fcd`; no
+    ADR):** the other 19 objects gain 2–4 tests each, so 27 / 27 carry a
+    suite (89 tests). 36 of 37 hand-made production mutations are caught
+    (the survivor is equivalent). **Left:** the front door's record
+    writes need a `sims-vm` test lot with real rooms.
+  - **`.antics` v3.2 Wave 6E-2B: `sims-antics test` and `check --tests`
+    (#907, `87ea1b4d1`,
+    `docs/decisions/20261208-antics-v3-2-wave6e2b-cli-test.md`):**
+    `sims-antics test [--filter] [--list] [--json] <path..>` runs inline
+    tests and `.test.toml` cases together, in `cargo test`'s output
+    format (a versioned JSON document with `--json`):
+    `sims-antics test open-pack` runs 604 (89 inline, 515 spec).
+    `check --tests` also builds each object's tests.
+  - **`.antics` v3.2 Wave 6F-1: compiler-enforced `let mut`, and a `match`
+    in a constant argument (#912, `1a0c41a33`,
+    `docs/decisions/20261208-antics-v3-2-wave6f1-compiler-let-mut-and-const-arg-match.md`):**
+    - A `let` written after it holds a value (`&mut`, a flag method, a
+      compound or second assignment) must say `mut`, by one rule shared
+      with the lint; raw `->`/`goto` edges and rebinding `match` arms
+      leave a body unjudged. `missing_mut` is retired, `needless_mut`
+      stays, and the lift puts each needed `mut` back. 354 older v78
+      files (177 per mode) are now refused for a missing `mut`; a relift
+      writes it.
+    - **A constant argument may hold a `match` / `if`** whose arms are
+      values or leave (`Anim::new(match s { 0 => 3, _ => panic!() })`),
+      building the per-arm calls' bytes, only where the call does not
+      build as written and under purity and exhaustiveness rules. Two
+      branching arguments are refused (no source had one).
+  - **`.antics` v3.2 Wave 6F-2: lifter branch polish (#914, `01ed3d370`,
+    `docs/decisions/20261208-antics-v3-2-wave6f2-lifter-polish.md`):**
+    - Five passes, each byte-gated (strict) or proof- and lint-gated
+      (behavioral). Behavioral / strict: asserted `_` arms 54 → 0 / 51 →
+      0 (now `K => ..` and `_ => panic!()`); call arguments holding a
+      branch 460 → 575 / 295 → 336; guards before a short tail 1,100 →
+      493 / 990 → 517 (only where `!C` adds no `!`); pure twin `if`s 293
+      → 282 (behavioral only); `let .. = match` on a value 22 → 51.
+    - 48 behavioral trees move identical → equivalent; proofs hold.
+  - **`.antics` v3.2 Wave 6G-1: `call_with_temps!`, and in-place staging
+    (#913, `7fd7b5841`,
+    `docs/decisions/20261208-antics-v3-2-wave6g1-call-with-temps.md`):**
+    - `unsafe { call_with_temps!(<call>) }` is the explicit pass-through
+      of a tree or `extern mod` call, only inside `unsafe`, naming no
+      argument word; it builds `f(temps)`'s node. A new
+      `unsafe { .. }?;` statement form goes with it.
+    - Typed calls stage locals, parameters and constants in place, so a
+      `#[temp(0)]` binding passed beside a local builds the
+      pass-through's bytes with no scratch copy.
+  - **`.antics` v3.2 Wave 6G-2: the lift writes no `f(.., temps)` (#915,
+    `01d6eba57`,
+    `docs/decisions/20261208-antics-v3-2-wave6g2-lifter-call-with-temps.md`):**
+    - The last ladder steps write every pass-through as a typed call
+      (about 810 behavioral, 70 strict) or `call_with_temps!` (5,539 /
+      2,246). Bare `f(.., temps)` 4,461 / 1,410 → 0 and staged
+      `f(.., temps(..))` 1,886 / 905 → 0 across all 2,382 lifted files,
+      every verdict kept (behavioral 26,206 / 26,206). Behavioral
+      scratch-word locals 17 → 107.
+    - **Left:** a typed call's own word at position 1 or more emits
+      `temp[k] := temp[k]`, so strict keeps `call_with_temps!` there;
+      compound arguments are snapshotted; scratch-word demotion is
+      limited by the scratch-pointer check, `Route::to` and
+      `PARAM_READERS` primitives.
+  - **`.antics` v3.2 Wave 6G-3: `f(.., temps)` and `f(.., temps(..))`
+    leave the language (#916, `5e555091e`,
+    `docs/decisions/20261209-antics-v3-2-wave6g3-delete-temps-overloading.md`):**
+    - The parser refuses `temps(..)` and lowering refuses a bare `temps`
+      argument, each pointing at `call_with_temps!` or named arguments.
+      `temps` is no keyword: a local or parameter so named is an
+      ordinary argument.
+    - The lift keeps both forms internally under `LiftSyntaxGuard` (ten
+      passes read them; moving them off would change the lifted text
+      and need a relift), and its final build runs without the guard.
+      `unused_decl` counts `call_with_temps!` as a read of a
+      `#[temp(k)]` binding.
+    - 2,382 / 2,382 files and 81 / 81 open-pack hashes identical; the
+      lifter's output is unchanged.
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4 and the store layout 1
+    are unchanged across the batch; the open-pack save slot key goes
+    `open-pack:v7:` → `open-pack:v8:` (#901).
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–69):**
+  - **Closed parity waves (Batches 46–70):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -12464,6 +12868,23 @@ through their public interfaces only; the simulation never depends on it.
       26,206 behavioral trees proven with no verifier change, then
       lean-TCB frame wins, 16-bit algebra, pure global reads, by-value
       operands and the negative square root trap fixed): all landed.
+    - **Batch 70:** `.antics` v3.1 Waves 5C-2 and 5C-3 (#890, #893: typed
+      builders with the reader deleted, and a typed structure lift with
+      no production `parse_module` call in the lift), Waves 5D-3 and 5D-4
+      (#896, #898: pure person reads, and a behavioral relation that
+      ignores the last branch result, `if !(` 9,597 → 96 and the batch
+      lift −25%); and `.antics` v3.2 Waves 6A to 6G (#891–#916):
+      `assert!`, `#[cancel_on_abort]`, typed shape and sound names and
+      `-> bool` interactions; `Option` adapters; `#[rel_row]` and named
+      person words; `mut` cursor handles (behavioral `unsafe` lines
+      −30.2%, `stack_obj` tokens −57.8%); engine enums (behavioral raw
+      compares 643 → 0, variants 109 → 2,002); `Mutex<T>` guards and
+      `on_drop`, with `lock =`, `with lock` and `defer` deleted (net −91
+      lines); inline `#[test]`, its `sims-vm` runner and
+      `sims-antics test` (604 open-pack tests); compiler-enforced
+      `let mut`; and `call_with_temps!`, with `f(.., temps)` and
+      `temps(..)` deleted (0 left in the lift; 2,382 / 2,382 files
+      byte-identical); save slot `open-pack:v8:`: all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -12477,26 +12898,35 @@ through their public interfaces only; the simulation never depends on it.
         the compiler roadmap now runs in two phases:
         - **Phase 1, finish Wave 5C (direct typed MIR, retiring the
           `.air` IR):** Waves 5B-1 to 5B-4, 5C-1, 5C-2A and 5C-2B landed
-          (#879–#882, #885, #887, #888). Left: the ~35 primitive
-          `format_*` builders and `Opnd::of`, which still build `.air`
-          strings that `Call::read` reads back; the padded forms and the
-          `PIN_SLOT` unpin; `Call` facts from a typed primitive table;
-          the text fallbacks and the text-keyed MIR passes (`classify`,
-          `idents`, `rename_idents`); `layout_free_raw_lines`; the
-          region depth bail and the 106 unmodelled-`Inst` trees; the
-          lift's `decompile/model.rs` `.air` parse with `parser/`;
-          `take_tree_locals` for `min_locals` objects; and the `.air`
-          test uses #887 lists.
-        - **Phase 2, Waves 6A–6E (language features, after Wave 5C;
-          planned, no ADR yet):** `assert!`, automatic BHAV IDs,
-          `Option<T>`, expression `if` and `match`, `mut` cursors,
-          `Mutex<T>` with `Drop` replacing `lock` and `defer`, and inline
-          `#[test]`.
+          (#879–#882, #885, #887, #888), then Waves 5C-2 and 5C-3
+          (#890, #893, Batch 70): typed builders returning `Call`, with
+          `Call::read` and the reader deleted, and the lift's
+          `decompile/model.rs` reading typed statements instead of
+          `parse_module`. Left (#890's §6): `classify`, `idents` and
+          `plain_store` reading a spelling; `layout_free_raw_lines`; raw
+          and padded calls as `Text` atoms until `Call` facts come from a
+          typed primitive table; `Opnd::of`; the text fallbacks; the
+          region depth bail and the 106 unmodelled-`Inst` trees;
+          `take_tree_locals` for `min_locals` objects; the `.air` test
+          uses #887 lists; and the labeled-CFG lift, still text only
+          (#893).
+        - **Phase 2, Waves 6A–6E (language features, after Wave 5C):**
+          landed in Batch 70 (#891–#911) with Waves 6F and 6G (#912–#916):
+          `assert!`, automatic tree IDs (already in the compiler, now
+          pinned), `Option` adapters, expression `if` and `match`
+          (pinned), `mut` cursor handles, `Mutex<T>` guards and `on_drop`
+          replacing `lock =`, `with lock` and `defer` (deleted, #910),
+          inline `#[test]` with `sims-antics test`, compiler-enforced
+          `let mut` and `call_with_temps!` replacing `f(.., temps)` and
+          `temps(..)` (deleted, #916). Follow-ups are queued below.
         - **`open-pack/`:** the gameplay loops; a real door with a
           swinging leaf to replace `open-archway`; bought windows that
           style their walls (needs `.antics` to set a definition's wall
           style); and the stereo's bars overlapping at fast speed (a
-          `sims-game` sound mixer fix).
+          `sims-game` sound mixer fix). Batch 70 moved the pack onto
+          `Mutex<()>` and `on_drop` (#901, #904) and gave all 27 objects
+          inline test suites (#903, #905); the front door's record writes
+          still need a `sims-vm` test lot with real rooms (#905).
       - **Parked (diminishing returns):** the remaining Build, interface
         and VM micro-parity residuals (#821's items 5, 6, 8 and 10 and
         the validator's message `0x4863ba`; the Build card across the
@@ -12563,7 +12993,32 @@ through their public interfaces only; the simulation never depends on it.
       tool's preview before the Roof view, the scroll alignment and the
       resize re-clamp (#878); and the open pack's real door, bought
       windows' wall style, the sold window's style-22 refund and the
-      stereo's bars at fast speed (#872, #874, #876).
+      stereo's bars at fast speed (#872, #874, #876). Batch 70 landed
+      Phase 2 (#891–#916) and part of Phase 1 (#890, #893), and closed
+      loops whose head steps a cursor handle (a `mut` handle's step,
+      #897) and `with lock` and `defer` bodies (both forms deleted,
+      #910); object loops and handles in indexed trees stay open.
+    - **Queued from Batch 70's ADRs and PRs:** Wave 5C's Phase 1
+      remainder (see the active focus); `.antics` moves before
+      `Unstated` primitives (need `prim_schema.rs` rows, #862, #897),
+      `p = q;` between two cursor handles and in-region saves (#897);
+      the 100 behavioral `if !(` sites in trees whose proof cuts at loop
+      heads (#906, verifier work); `step_both_ways` keeping the first
+      copy instead of refusing a proven pair (`sims-vm`, #898); a hook's
+      own person cells and motives, raw blocks, indirect calls and
+      `ObjectId` aliases in the person-runner check (#908); person words
+      80–255 and scope 19 in the behavioral reads (#896); `?` on an
+      `Option` with Rust's meaning, `Option`-returning inline helpers
+      and `self.attr = if ..` without a scratch local (#892); the string
+      shape and preset forms, void interactions returning `false` and
+      string constants (#891); scripts' own relationship columns 3 and 4
+      (#909); a typed call's own word at position 1 or more emitting
+      `temp[k] := temp[k]`, and scratch-word demotion past the
+      scratch-pointer check, `Route::to` and `PARAM_READERS` (#915);
+      the lift's internal `temps` forms, which need a relift to retire
+      (#916); a relift of the 354 older v78 files now refused for a
+      missing `mut` (#912); and the open pack's front door test lot with
+      real rooms in `sims-vm` (#905).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
@@ -13223,7 +13678,9 @@ through their public interfaces only; the simulation never depends on it.
         helper is refused although nothing moves (#565);
       - `f(temps)` still trusts a tree with a single declaration, a
         library's declared types, declarations in another object of the
-        same file, and alias calls with explicit arguments.
+        same file, and alias calls with explicit arguments. (Batch 70:
+        the form is now `call_with_temps!`, which runs the same
+        `check_temps_pass_through`, #913, #916.)
     - Track 9 (#517, not re-counted since #534): `set_to_next(.., dest:
       local[N])` in trees written without their extra idioms, and
       translator spellings for pinned trees whose other statements stay
