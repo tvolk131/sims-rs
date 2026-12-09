@@ -92,7 +92,8 @@ pin is the local's only use. The new pass deletes such a local outright (`dead_l
 
 - its declaration `#[slot(N)] let [mut] name[: T][ = v];`;
 - each write `name = v;` that is a whole line;
-- an `unsafe { }` block that the write leaves empty.
+- an `unsafe { }` block that its deleted writes fill, so no empty block is left
+  (`with_emptied_unsafe_blocks`).
 
 Every value must be pure (`pure_value`): a literal, a name or path, a field or index read,
 or `unsafe { stack_obj }`, negated or not. A call could run a tree or draw a random number,
@@ -100,8 +101,13 @@ so any call keeps the local, as does a compound assignment or a write that share
 
 The lint decides what counts as read, so a slot that something observes keeps its local.
 A `raw { }` block naming `local[N]` makes `unused_decl` skip the tree, and a `$Local:N`
-string token counts as a read. Each deletion is then kept only per tree, through
-`behavioral_fixes_in`.
+string token counts as a read. The lint matches a token to a local through the frame it
+lays out, and the scan for unused locals drops the pins first, so a local could move off
+the slot a token names. That needs no guard of its own. The compiler keeps every word the
+file's tokens may read live (`mir/text_reads.rs`), and the checker reports a difference
+when text may format a local whose state differs. A file-wide guard on token slots was
+tried and kept 79 more pins for no change in verdicts, so it was dropped. Each deletion is
+kept only per tree, through `behavioral_fixes_in`.
 
 Some dead stores stay. Deleting a store of `stack_obj` into a local removes an
 `Expression` node, which changes the scratch-pointer state a later primitive may read. The

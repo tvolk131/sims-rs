@@ -280,7 +280,9 @@ fn pin_fix(p: &Pin, whole: bool) -> LintFix {
 /// The [`dead_local_fix`] of each pinned local in `text` nothing reads: the lint reports it
 /// `unused_decl` once every pin goes. A local a `raw { }` block may name by its slot
 /// (`local[N]`), or a `$Local:N` string token may format, is read as far as the lint knows,
-/// so it is never one.
+/// so it is never one. (Without its pins a local may move off the slot a token names; a
+/// deletion that changes what a token formats is the prover's to refuse, as the compiler
+/// keeps every word a file's tokens may read live and the checker compares them.)
 fn dead_local_fixes(text: &str) -> Vec<LintFix> {
     let pins = let_pins(text);
     if pins.is_empty() {
@@ -381,21 +383,10 @@ fn dead_local_fix(
         {
             return None;
         }
-        // The `unsafe {` / `}` lines around a write that is all its block holds.
-        let before = text[..start].trim_end_matches('\n');
-        let prev_start = before.rfind('\n').map_or(0, |i| i + 1);
-        let next_end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
-        if start > 0
-            && text[prev_start..start].trim() == "unsafe {"
-            && text[end..next_end].trim() == "}"
-        {
-            lines.insert((prev_start, next_end));
-        } else {
-            lines.insert((start, end));
-        }
+        lines.insert((start, end));
     }
     Some(LintFix {
-        edits: lines
+        edits: with_emptied_unsafe_blocks(text, lines)
             .into_iter()
             .map(|(start, end)| TextEdit {
                 start,
@@ -406,6 +397,41 @@ fn dead_local_fix(
         imports: Vec::new(),
         applicability: sims_antics_lint::Applicability::MachineApplicable,
     })
+}
+
+/// The whole lines `lines` (`(start, end)` byte ranges, each ending past its `\n`), merged
+/// into runs of adjacent lines, each run widened by the `unsafe {` line before it and the
+/// `}` line after it when the run is all that block holds, so deleting them leaves no
+/// empty `unsafe { }`. The lines are whole one-line statements, so the `}` after such a run
+/// closes the `unsafe {` before it.
+fn with_emptied_unsafe_blocks(
+    text: &str,
+    lines: BTreeSet<(usize, usize)>,
+) -> BTreeSet<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in lines {
+        match runs.last_mut() {
+            Some(last) if last.1 == start => last.1 = end,
+            _ => runs.push((start, end)),
+        }
+    }
+    runs.into_iter()
+        .map(|(start, end)| {
+            let prev_start = text[..start]
+                .strip_suffix('\n')
+                .and_then(|before| before.rfind('\n'))
+                .map_or(0, |i| i + 1);
+            let next_end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+            if start > 0
+                && text[prev_start..start].trim() == "unsafe {"
+                && text[end..next_end].trim() == "}"
+            {
+                (prev_start, next_end)
+            } else {
+                (start, end)
+            }
+        })
+        .collect()
 }
 
 /// Whether the value `v` reads without running anything: a literal, a name or path, a field
@@ -495,6 +521,45 @@ mod tests {
         // A string with no token formats no local.
         let plain = items.replace("$Local:0", "five");
         assert!(without_dead_locals(&plain, body).is_some());
+    }
+
+    #[test]
+    fn a_local_on_the_slot_a_string_token_names_stays_past_a_gap() {
+        // Unpinned for the scan, `a` could move down to slot 0, off the slot the token
+        // names: the frame the lint reads still finds it read.
+        let items = "    #[strings(id = 301)]
+    const DIALOG: &[&str] = &[\"Count is $Local:1\"];
+
+";
+        let body = "        #[slot(1)] let a: i16 = 4;
+        Dialog::new().message(DIALOG[0]).show();
+";
+        assert_eq!(without_dead_locals(items, body), None);
+        // The loader reads `¡` as `o`: a `$L¡cal:1` names the slot too.
+        let latin = items.replace("$Local:1", "$L\u{a1}cal:1");
+        assert_eq!(without_dead_locals(&latin, body), None);
+        // With no token, it is free to go.
+        let plain = items.replace("$Local:1", "five");
+        assert!(without_dead_locals(&plain, body).is_some());
+    }
+
+    #[test]
+    fn writes_that_fill_an_unsafe_block_take_it_with_them() {
+        let body = "        #[slot(0)] let mut a: i16 = 0;
+        unsafe {
+            a = temp[0];
+            a = temp[1];
+        }
+        unsafe {
+            a = temp[2];
+            self.n = temp[3];
+        }
+";
+        let after = without_dead_locals("", body).expect("a fix");
+        assert!(!after.contains("a = "), "{after}");
+        // The block the writes filled goes; the one with another statement stays.
+        assert_eq!(after.matches("unsafe {").count(), 1, "{after}");
+        assert!(after.contains("self.n = temp[3];"), "{after}");
     }
 
     #[test]
