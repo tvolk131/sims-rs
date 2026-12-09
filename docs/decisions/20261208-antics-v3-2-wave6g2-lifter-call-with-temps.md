@@ -43,7 +43,7 @@ the ladder, just before the final build, rewrite each one that is left:
 ```text
 .. sounds → typed_temp_calls → with_temps_calls
    → (if either changed the text) final_gated_fixes → late_lint_fixes → allow_kept_negations
-   → with_needed_mut → final build
+   → drop_stale_negation_allows → with_needed_mut → final build
 ```
 
 ### 2.1 Typed calls (`decompile/typed_temps.rs`, both modes)
@@ -119,7 +119,8 @@ decide.
 Each call is one group, kept where the object builds the same bytes. A store into a binding
 takes the `mut` it needs. A `#[temp(k)]` binding that no code reads by name afterwards (a
 pass-through reads its temp unnamed) is renamed `_name`, since lint `unused_decl` does not
-count a pass-through as a read.
+count a pass-through as a read. Each use of the name is resolved to the declaration in scope
+that it reads, so a name declared again in another branch is judged per declaration.
 
 ### 2.3 After the rewrites
 
@@ -131,6 +132,11 @@ build before. The guards around it may join, or a comparison may flip.
 - A negated compare that the lift keeps is shown to the lint and takes its
   `// antics-lint: allow(negated_comparison)` (`allow_kept_negations`). In strict mode, a
   flipped comparison changes the operator byte, so the lift must keep `!(a == b)`.
+- A kept allow that the full lint (with its byte trials) finds stale is dropped again
+  (`drop_stale_negation_allows`), where that leaves fewer diagnostics.
+- In `Model::behavioral_fixes`, a fix whose joint trial with others fails to build is tried
+  alone, instead of being dropped with the chunk. One tree's fix that no longer builds then
+  does not sink another tree's fix.
 
 ### 2.4 Scratch argument words (`decompile/params.rs`, behavioral only)
 
@@ -164,30 +170,31 @@ Both modes keep every verdict. Behavioral stays 26,206 / 26,206 proven. Strict s
 26,195 / 26,206, with no tree lost and none different. The typed calls and stores the lift
 keeps build the same bytes, or (behavioral) hold their tree's proof. `check-corpus` on both
 directories reports 0 check failures, 0 unformatted files, 0 lint errors and 0 files `lint
---fix` would change. Warnings go from 7,435 to 7,464 behavioral (in 774 files both times)
-and stay at 8,696 strict.
+--fix` would change. Warnings go from 6,977 to 6,991 behavioral (in 774 files both times):
+each of the 16 dining tables has one more (§5), and two end tables have one fewer. Strict
+stays at 8,399, with no file changing its count.
 
 | Metric | v92-6f2 beh | 6G-2 beh | v92-6f2 strict | 6G-2 strict |
 |---|---:|---:|---:|---:|
-| lines | 856,412 | 866,958 | 963,886 | 967,128 |
-| lines inside `unsafe { }` | 21,879 | 27,247 | 30,501 | 32,572 |
+| lines | 856,412 | 865,750 | 963,886 | 967,124 |
+| lines inside `unsafe { }` | 21,879 | 27,204 | 30,501 | 32,572 |
 | `raw { }` blocks | 1,118 | 1,118 | 11,305 | 11,305 |
 | bare `f(.., temps)` | 4,461 | 0 | 1,410 | 0 |
 | `f(.., temps(..))` | 1,886 | 0 | 905 | 0 |
-| `call_with_temps!` | 0 | 5,610 | 0 | 2,246 |
-| `temp[N] =` stores | 8,259 | 9,847 | 9,653 | 10,278 |
+| `call_with_temps!` | 0 | 5,539 | 0 | 2,246 |
+| `temp[N] =` stores | 8,259 | 9,840 | 9,653 | 10,278 |
 | extern `#[temp(k)]` parameters | 870 | 916 | 804 | 813 |
-| `scratch_` locals (§2.4) | 17 | 108 | 0 | 0 |
+| `scratch_` locals (§2.4) | 17 | 107 | 0 | 0 |
 
 The audit covers all 2,382 files and counts a pass-through as `temps` after `(` or `,`.
 Calls inside `raw { }` blocks (`call N(temps)`, 992 behavioral and 10,374 strict) are `.air`,
 not `.antics` calls, and are unchanged.
 
-About 740 of the behavioral pass-throughs and about 70 of the strict ones are now typed
+About 810 of the behavioral pass-throughs and about 70 of the strict ones are now typed
 calls. The rest are `call_with_temps!`. Strict mode types few calls, because a typed call of
 literal words, a compound word, or an own word at position ≥ 1 builds other bytes (§5). The
 lines and `unsafe` lines grow, because each statement-form call takes its own
-`unsafe { .. }` block. Behavioral mode demotes 91 more scratch words to locals.
+`unsafe { .. }` block. Behavioral mode demotes 90 more scratch words to locals.
 
 ## 4. Tests
 
@@ -200,7 +207,9 @@ lines and `unsafe` lines grow, because each statement-form call takes its own
   - `a_bound_temp_is_stored_by_name_and_an_unread_binding_is_underscored`;
   - `a_store_into_a_temp_parameter_has_no_spelling`;
   - `by_number_stores_every_word_raw`;
-  - `stores_follow_a_raw_block_and_precede_an_unsafe_condition`.
+  - `stores_follow_a_raw_block_and_precede_an_unsafe_condition`;
+  - `an_unsafe_expression_under_try_takes_its_stores_before_it`;
+  - `a_let_initializer_sees_the_binding_its_name_shadows`.
 - `decompile/typed_temps.rs`: typed calls from staged words, bindings, prefixes and
   registers, and extern `#[temp(k)]` declarations.
 
@@ -259,5 +268,10 @@ These tests expected `temps` or `temps(..)` and now expect the typed call or
     keeps its words.
 
   Each is a later wave in its own crate.
+- **Demotion against a twin prune.** Once a scratch word is a local, a twin branch
+  `if 0 == 0 { break } else { break }` that read it as a parameter can no longer be pruned:
+  the local is not definitely set on the path the prune keeps, so the text does not build.
+  Each of the 16 dining-table objects keeps one such twin and one more `if_same_then_else` warning.
+  The demotion is kept, because it removes a pass-through of scratch words from every caller.
 - **Lint gap.** `unused_decl` does not count a pass-through or `call_with_temps!` as a read of
   a `#[temp(k)]` binding, hence the `_name` renames. Counting it is a lint change.
