@@ -356,9 +356,13 @@ fn contexts_come_before_the_object_argument() {
         &with_contexts("zap(me, lot, 11, 1)?;"),
         &with_contexts("stack_obj = 11;\n        zap(me, lot, stack_obj, 1)?;"),
     );
-    // A call that leaves the object out still fails: its slot falls on a context.
+    // A call that leaves the object out names the slot it leaves out (Wave 7C-3), not the
+    // context the slot would fall on counted from the end.
     let err = compile_err(&with_contexts("zap(me, lot, 1)?;"));
-    assert!(err.contains("'lot'"), "{err}");
+    assert!(
+        err.contains("this call passes 1: it leaves out argument 1, '#[stack_obj] o'"),
+        "{err}"
+    );
 }
 
 // ---- `-> Option<T>` tree returns ---------------------------------------------------------------

@@ -271,6 +271,7 @@ impl IncrementalV2Base {
             cursor_params: crate::v2::cursor::params_in_source(
                 base_text,
                 &resolved.imported_moving_fns,
+                &resolved.imported_extern_slots,
             ),
             preamble: split.preamble.to_owned(),
             object_header: split.object_header.to_owned(),
