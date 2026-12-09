@@ -5,10 +5,14 @@
 //! its last mention, is `temp[N]`. The form builds exactly the bytes of its raw spelling, and
 //! is refused where the register may no longer hold the value the name reads.
 //!
+//! The staged `f(temps(..))` and the pass-through `f(temps)` are the lift's intermediate forms
+//! since v3.2 Wave 6G-3: the tests that write them hold its scope ([`lift_syntax_scope`]).
+//!
 //! Every object, identifier and GUID (`0x7E3B_xxxx`) here is synthetic.
 
 use crate::common::assert_same_bytes;
 use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
+use sims_antics::v2::lift_syntax_scope;
 
 /// An object holding `items`.
 fn object_with(items: &str) -> String {
@@ -251,6 +255,7 @@ fn temp_binding_names_each_store_read_later() {
 
 #[test]
 fn a_temps_word_bound_at_its_place_stores_nothing() {
+    let _lift = lift_syntax_scope();
     // A bound word beside a staged one: only the staged one is stored at the call. (Words
     // bound on each branch are in `temp_binding_names_branch_stores`.)
     assert_same_bytes(
@@ -265,6 +270,7 @@ fn a_temps_word_bound_at_its_place_stores_nothing() {
 
 #[test]
 fn a_temps_word_is_refused_where_its_register_does_not_hold_it() {
+    let _lift = lift_syntax_scope();
     for (body, want) in [
         // A binding at another word's place.
         (
@@ -289,6 +295,7 @@ fn a_temps_word_is_refused_where_its_register_does_not_hold_it() {
 
 #[test]
 fn temp_binding_names_branch_stores() {
+    let _lift = lift_syntax_scope();
     for (raw, want) in [
         // Words staged on each branch for a pass-through call.
         (
@@ -317,7 +324,7 @@ fn temp_binding_names_branch_stores() {
 #[test]
 fn the_lift_names_words_staged_on_branches() {
     let src = act(
-        "        if self.level == 0 {\n            temp[0] = 3;\n            temp[1] = 4;\n        } else {\n            temp[1] = 6;\n            temp[0] = 5;\n        }\n        self.turn(temps);\n        true\n",
+        "        if self.level == 0 {\n            temp[0] = 3;\n            temp[1] = 4;\n        } else {\n            temp[1] = 6;\n            temp[0] = 5;\n        }\n        unsafe {\n            call_with_temps!(self.turn());\n        }\n        true\n",
     );
     // v3.2 Wave 6G-2: a typed call stages its second word again (`temp[1] := temp[1]`),
     // so the strict lift passes the named words through and only the behavioral proof
@@ -342,6 +349,7 @@ fn the_lift_names_words_staged_on_branches() {
 /// (so the lift's `allow` of it is not left stale).
 #[test]
 fn a_temp_binding_store_is_a_quiet_node() {
+    let _lift = lift_syntax_scope();
     let count = |src: &str, rule: &str| {
         sims_antics_lint::lint_v2_source(src, "synth.antics")
             .expect("lints")
@@ -399,6 +407,7 @@ fn probe(body: &str) -> String {
 
 #[test]
 fn a_temp_binding_is_refused_where_a_write_it_does_not_spell_may_change_it() {
+    let _lift = lift_syntax_scope();
     for (src, want) in [
         // A dynamic-sprite read by a constant stages its index in `temp[0]` first.
         (

@@ -514,8 +514,10 @@ thread_local! {
 /// Sim`, `#[param(N)] let` and the unchecked ambient access of a signature that declares no
 /// context (`explicit_contexts`). It also accepts a `let` without the `mut` its writes need
 /// (v3.2 Wave 6F-1, `analysis::check_body_mutability`): the lift settles each `mut` once its
-/// passes stop moving statements. v3.0 refuses every one of them in a user's file; only the
-/// lifter opens the scope, and its final build runs without it.
+/// passes stop moving statements. And it accepts the pass-throughs `f(.., temps)` and
+/// `f(.., temps(..))` (v3.2 Wave 6G-3, [`temp_args`]), which the lift's last passes write as
+/// typed calls or `call_with_temps!`. v3.0 refuses every one of them in a user's file; only
+/// the lifter opens the scope, and its final build runs without it.
 pub struct LiftSyntaxGuard {
     previous: bool,
 }

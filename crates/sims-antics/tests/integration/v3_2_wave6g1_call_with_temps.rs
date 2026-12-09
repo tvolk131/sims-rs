@@ -4,6 +4,11 @@
 //! its Sim, context and `#[stack_obj]` arguments and no argument word. Also: a call whose
 //! arguments are temps, locals, parameters and constants stages in place, storing only the
 //! words not already in their temps. All sources are synthetic.
+//!
+//! Since v3.2 Wave 6G-3, `f(temps)` and `f(temps(..))` are the lifter's intermediate forms
+//! alone: the byte-identity tests compile them under its guard
+//! ([`sims_antics::v2::lift_syntax_scope`]), since the lift's last pass writes each one as
+//! `call_with_temps!` on the strength of these bytes.
 
 use crate::v2_helpers::{air, compile_named, expect_err, tree_lines, try_compile};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
@@ -117,13 +122,32 @@ fn same(case: &str, a: &str, b: &str) {
     );
 }
 
+/// `f`'s value, run under the lifter's guard, where `f(temps)` and `f(temps(..))` parse.
+fn lifted<T>(f: impl FnOnce() -> T) -> T {
+    let _lift = sims_antics::v2::lift_syntax_scope();
+    f()
+}
+
+/// Asserts a user's body `explicit` builds the bytes of the lifter's spelling `temps` (built
+/// under its guard).
+#[track_caller]
+fn same_as_lift(case: &str, explicit: &str, temps: &str) {
+    let (sa, sb) = (obj(explicit), obj(temps));
+    assert!(
+        iff(&sa) == lifted(|| iff(&sb)),
+        "{case}: the two spellings differ\n--- explicit ---\n{explicit}\n{}\n--- lift ---\n{temps}\n{}",
+        air(&sa),
+        lifted(|| air(&sb))
+    );
+}
+
 /// Tree `t`'s `.air` lines for `body`.
 #[track_caller]
 fn t_lines(body: &str) -> Vec<String> {
     tree_lines(&air(&obj(body)), "t")
 }
 
-// ---- byte identity with `f(temps)` ----------------------------------------------------------
+// ---- byte identity with the lifter's `f(temps)` ----------------------------------------------------------
 
 #[test]
 fn call_with_temps_builds_the_bytes_of_the_temps_pass_through() {
@@ -194,7 +218,7 @@ fn call_with_temps_builds_the_bytes_of_the_temps_pass_through() {
             "        unsafe { temp[0] = 3; }\n        self.poke(sim, temps);",
         ),
     ] {
-        same(case, explicit, temps);
+        same_as_lift(case, explicit, temps);
         let air = t_lines(explicit);
         assert!(
             air.iter().any(|l| l.contains("(temps)")),
@@ -237,7 +261,12 @@ fn a_global_and_a_semi_global_call_take_it_too() {
         ),
     ] {
         let (a, b) = (with(explicit), with(temps));
-        assert!(iff(&a) == iff(&b), "{case}\n{}\n{}", air(&a), air(&b));
+        assert!(
+            iff(&a) == lifted(|| iff(&b)),
+            "{case}\n{}\n{}",
+            air(&a),
+            lifted(|| air(&b))
+        );
         let lines = tree_lines(&air(&a), "t");
         assert!(lines.contains(&node.to_owned()), "{case}: {lines:#?}");
     }
@@ -245,7 +274,7 @@ fn a_global_and_a_semi_global_call_take_it_too() {
 
 #[test]
 fn a_handle_passed_as_the_cursor_moves_it_first() {
-    same(
+    same_as_lift(
         "handle",
         "        let o: Object = self.n;\n        if unsafe { call_with_temps!(g::near(o)) } { self.n = 1; }",
         "        let o: Object = self.n;\n        if g::near(o, temps(temp[0], temp[1])) { self.n = 1; }",
@@ -254,8 +283,9 @@ fn a_handle_passed_as_the_cursor_moves_it_first() {
 
 #[test]
 fn bindings_and_analyses_read_it_as_the_pass_through() {
-    // Each pair compiles alike: to the same bytes, or to the same refusal (with the spelling
-    // of the call as the only difference in the message).
+    // Each pair compiles alike (the lifter's spelling under its guard): to the same bytes, or
+    // to the same refusal (with the spelling of the call as the only difference in the
+    // message).
     for (case, explicit, temps) in [
         (
             "a #[temp] binding read after the call",
@@ -278,7 +308,10 @@ fn bindings_and_analyses_read_it_as_the_pass_through() {
             "        let mut v = 0;\n        while v < 4 { v = self.get(sim, temps); }\n        self.n = v;",
         ),
     ] {
-        let (a, b) = (try_compile(&obj(explicit)), try_compile(&obj(temps)));
+        let (a, b) = (
+            try_compile(&obj(explicit)),
+            lifted(|| try_compile(&obj(temps))),
+        );
         match (&a, &b) {
             (Ok(ia), Ok(ib)) => assert!(ia == ib, "{case}: the bytes differ"),
             (Err(ea), Err(eb)) => assert_eq!(
@@ -350,7 +383,7 @@ fn call_with_temps_takes_one_call_and_no_argument_word() {
         ),
         (
             "        unsafe { call_with_temps!(g::two(temps(1, 2))); }",
-            "already passes the caller's temps",
+            "'temps(..)' no longer stages a call's arguments",
         ),
         (
             "        unsafe { call_with_temps!(call_with_temps!(g::two())); }",

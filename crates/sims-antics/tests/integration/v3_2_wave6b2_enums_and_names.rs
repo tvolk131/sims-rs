@@ -393,26 +393,22 @@ impl Plant {{
 #[test]
 fn an_extern_call_with_contexts_stages_its_temps_like_temps() {
     let typed = ext("g::pair(self.n, 2)?;");
-    same("temps(..)", &typed, &ext("g::pair(temps(self.n, 2))?;"));
     same(
         "manual staging",
         &typed,
-        &ext("unsafe { temp[0] = self.n; temp[1] = 2; } g::pair(temps)?;"),
-    );
-    same(
-        "one temp",
-        &ext("g::idle(7)?;"),
-        &ext("g::idle(temps(7))?;"),
+        &ext("unsafe { temp[0] = self.n; temp[1] = 2; call_with_temps!(g::pair())?; }"),
     );
     same(
         "one temp, manual",
         &ext("g::idle(7)?;"),
-        &ext("unsafe { temp[0] = 7; } g::idle(temps)?;"),
+        &ext("unsafe { temp[0] = 7; call_with_temps!(g::idle())?; }"),
     );
     same(
         "#[temp] binding passed through",
-        &ext("#[temp(0)] let mut roll = random(4); roll += 2; g::idle(temps(roll))?;"),
-        &ext("#[temp(0)] let mut roll = random(4); roll += 2; g::idle(temps)?;"),
+        &ext("unsafe { temp[0] = random(4); temp[0] += 2; call_with_temps!(g::idle())?; }"),
+        &ext(
+            "#[temp(0)] let mut roll = random(4); roll += 2; unsafe { call_with_temps!(g::idle())?; }",
+        ),
     );
 }
 

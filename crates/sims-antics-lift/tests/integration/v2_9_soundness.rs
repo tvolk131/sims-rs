@@ -1,6 +1,6 @@
 //! `.antics` soundness fixes after v2.8: `&mut` borrows of a stack object's cells, handles named
-//! like a BCON table, `f(temps)` to a tree another declaration types, and the lint's build
-//! budget for `untyped_engine_field`. All sources and names are synthetic. See
+//! like a BCON table, `call_with_temps!(f())` to a tree another declaration types, and the
+//! lint's build budget for `untyped_engine_field`. All sources and names are synthetic. See
 //! `docs/decisions/20261130-antics-soundness-and-cleanup.md`.
 
 use crate::v2_helpers::{compile_object, expect_err};
@@ -304,11 +304,11 @@ mod temps_aliases {
 
     fn aliased(prelude: &str, typed: &str) -> String {
         format!(
-            "{prelude}#[derive(Default)]\nstruct V29Alias {{}}\n\nimpl Object for V29Alias {{\n    const NAME: &str = \"V2.9 Alias\";\n    const GUID: u32 = 0x7F40_0902;\n}}\n\nimpl V29Alias {{\n    extern mod e {{\n        #[id(300)] fn typed(x: {typed}) -> bool;\n        #[id(300)] fn alias(x: i16) -> bool;\n    }}\n\n    #[bhav(id = 4200)] fn go(&mut self) {{\n        temp[0] = 2;\n        e::alias(temps)?;\n    }}\n}}\n"
+            "{prelude}#[derive(Default)]\nstruct V29Alias {{}}\n\nimpl Object for V29Alias {{\n    const NAME: &str = \"V2.9 Alias\";\n    const GUID: u32 = 0x7F40_0902;\n}}\n\nimpl V29Alias {{\n    extern mod e {{\n        #[id(300)] fn typed(x: {typed}) -> bool;\n        #[id(300)] fn alias(x: i16) -> bool;\n    }}\n\n    #[bhav(id = 4200)] fn go(&mut self) {{\n        temp[0] = 2;\n        unsafe {{ call_with_temps!(e::alias())?; }}\n    }}\n}}\n"
         )
     }
 
-    /// `e::alias(temps)` passes the caller's temps to tree 300; another declaration of tree
+    /// `call_with_temps!(e::alias())` passes the caller's temps to tree 300; another declaration of tree
     /// 300 types the parameter so that not every word is a value of it: refused.
     #[test]
     fn another_declaration_that_types_the_parameter() {

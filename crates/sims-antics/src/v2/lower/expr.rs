@@ -753,6 +753,11 @@ impl<'a> TreeLowerer<'a> {
                         "'call_with_temps!(..)' calls a tree or an 'extern mod' fn with the caller's temps as its arguments: write it around that call alone",
                     ));
                 }
+                if name == crate::v2::temp_args::TEMPS
+                    && !crate::v2::temp_args::pass_through_allowed()
+                {
+                    return Err(crate::v2::temp_args::retired_pass_through(*span));
+                }
                 if name == crate::v2::temp_args::STAGED {
                     return Err(Error::at(
                         *span,

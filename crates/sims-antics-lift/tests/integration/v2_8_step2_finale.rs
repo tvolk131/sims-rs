@@ -68,8 +68,8 @@ fn a_temps_call_passes_the_temps_through() {
     #[bhav(id = 4301)] fn caller(&mut self) {
         temp[0] = 3;
         temp[1] = 4;
-        self.add(temps)?;
-        if self.add(temps) {
+        unsafe { call_with_temps!(self.add())?; }
+        if unsafe { call_with_temps!(self.add()) } {
             self.n += 1;
         }
         self.add(1, 2)?;
@@ -109,7 +109,7 @@ fn a_sim_tree_passes_the_sim_and_the_temps() {
 
     #[bhav(id = 4301)] fn caller(&mut self, sim: &mut Sim) {
         sim.person[41] = 2;
-        self.helper(sim, temps)?;
+        unsafe { call_with_temps!(self.helper(sim))?; }
         self.helper(sim, 5)?;
     }
 "#,

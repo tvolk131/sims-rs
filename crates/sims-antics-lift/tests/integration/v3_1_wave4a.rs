@@ -9,10 +9,15 @@
 //! Each builds exactly the bytes of its raw spelling, and the lift writes both where it would
 //! otherwise stage the words by hand.
 //!
+//! v3.2 Wave 6G-3 retired both pass-throughs in a user's file: the lift alone writes them, on
+//! its way to a typed call or `call_with_temps!`, so their tests hold its scope
+//! ([`lift_syntax_scope`]).
+//!
 //! Every object, identifier and GUID (`0x7E3B_xxxx`) here is synthetic.
 
 use crate::common::assert_contains_all;
-use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
+use crate::v2_helpers::{compile_bytes, compile_err, lift_source, lifted};
+use sims_antics::v2::lift_syntax_scope;
 
 /// An object holding `items` (after the file's `head`).
 fn object_with(head: &str, items: &str) -> String {
@@ -48,6 +53,7 @@ fn assert_same_bytes(sugar: &str, raw: &str) {
 
 #[test]
 fn temps_is_the_stores_before_its_statement() {
+    let _lift = lift_syntax_scope();
     for (sugar, raw) in [
         (
             "        self.turn(temps(1, self.level));\n        true\n",
@@ -72,6 +78,7 @@ fn temps_is_the_stores_before_its_statement() {
 
 #[test]
 fn temps_stages_a_library_call() {
+    let _lift = lift_syntax_scope();
     let head = "extern mod globals {\n    #[id(256)]\n    fn chime();\n}\n\n";
     let sugar = object_with(
         head,
@@ -86,6 +93,7 @@ fn temps_stages_a_library_call() {
 
 #[test]
 fn temps_is_not_taken_by_a_binding_named_temps() {
+    let _lift = lift_syntax_scope();
     // A local named `temps` is an ordinary argument of `f(temps)`, not of `temps(..)`.
     let sugar = act("        let temps = 3;\n        self.tick(temps(temps));\n        true\n");
     let raw = act(
@@ -96,6 +104,7 @@ fn temps_is_not_taken_by_a_binding_named_temps() {
 
 #[test]
 fn temps_is_refused_in_its_bad_shapes() {
+    let _lift = lift_syntax_scope();
     for (body, want) in [
         (
             "        self.tick(temps());\n        true\n",
@@ -142,7 +151,7 @@ fn temps_is_refused_in_its_bad_shapes() {
 #[test]
 fn the_lift_writes_temps_in_each_mode() {
     let src = act(
-        "        temp[0] = 1;\n        temp[1] = self.level;\n        self.turn(temps);\n        temp[0] = 9;\n        self.tick();\n        true\n",
+        "        temp[0] = 1;\n        temp[1] = self.level;\n        unsafe {\n            call_with_temps!(self.turn());\n        }\n        temp[0] = 9;\n        self.tick();\n        true\n",
     );
     for behavioral in [false, true] {
         let lifted = lift_source(&src, behavioral);
@@ -243,6 +252,7 @@ fn proposals(src: &str, diags: &[sims_antics_lint::LintDiagnostic], rule: &str) 
 
 #[test]
 fn temp_args_folds_a_run_before_a_pass_through_or_argless_call() {
+    let _lift = lift_syntax_scope();
     for (raw, want) in [
         (
             "        temp[0] = 1;\n        temp[1] = self.level;\n        self.turn(temps);\n        true\n",
@@ -262,6 +272,7 @@ fn temp_args_folds_a_run_before_a_pass_through_or_argless_call() {
 
 #[test]
 fn temp_args_leaves_runs_it_cannot_write() {
+    let _lift = lift_syntax_scope();
     for raw in [
         // Not from `temp[0]`.
         "        temp[1] = 4;\n        self.turn(temps);\n        true\n",
@@ -291,6 +302,7 @@ fn temp_args_leaves_runs_it_cannot_write() {
 
 #[test]
 fn temps_takes_an_assignment_with_an_operator() {
+    let _lift = lift_syntax_scope();
     assert_same_bytes(
         &act("        self.level += self.gauge(temps(2));\n        true\n"),
         &act("        temp[0] = 2;\n        self.level += self.gauge();\n        true\n"),
@@ -299,6 +311,7 @@ fn temps_takes_an_assignment_with_an_operator() {
 
 #[test]
 fn a_later_value_calls_only_a_draw() {
+    let _lift = lift_syntax_scope();
     // The first value may call anything: no word is staged yet.
     assert_same_bytes(
         &act("        self.turn(temps(self.peek(), 1));\n        true\n"),
@@ -318,6 +331,7 @@ fn a_later_value_calls_only_a_draw() {
 
 #[test]
 fn temps_is_a_reserved_name() {
+    let _lift = lift_syntax_scope();
     for (head, items) in [
         ("fn temps() -> i16 {\n    1\n}\n\n", String::new()),
         (
@@ -338,6 +352,7 @@ fn temps_is_a_reserved_name() {
 
 #[test]
 fn temps_is_refused_where_no_statement_stages_it() {
+    let _lift = lift_syntax_scope();
     // In a closure body, an expression guard and a parameter default.
     let err = compile_err(&act(
         "        if lot.objects().any(|o| o.attr[0] == self.gauge(temps(1))) {\n            self.level = 1;\n        }\n        true\n",
@@ -363,6 +378,7 @@ fn temps_is_refused_where_no_statement_stages_it() {
 
 #[test]
 fn a_misplaced_form_is_named_as_written() {
+    let _lift = lift_syntax_scope();
     let err = compile_err(&act("        play_sound(temps(1));\n        true\n"));
     assert!(
         err.contains("temps(..)") && !err.contains("temps!"),
@@ -387,14 +403,17 @@ fn add_index_is_the_store_before_its_statement() {
             "        temp[0] = self.level + 2;\n        Headline::new(2, 0).options(4096).run();\n        true\n",
         ),
     );
-    let err = compile_err(&wrap(
-        "        Headline::new(2, 0).add_index(self.gauge(temps(1))).run();\n        true\n",
-    ));
+    let err = lifted(|| {
+        compile_err(&wrap(
+            "        Headline::new(2, 0).add_index(self.gauge(temps(1))).run();\n        true\n",
+        ))
+    });
     assert!(err.contains("'.add_index(n)' value cannot stage"), "{err}");
 }
 
 #[test]
 fn temp_args_keeps_the_run_on_its_own_lines_right_before_the_call() {
+    let _lift = lift_syntax_scope();
     for raw in [
         // A blank line before the call.
         "        temp[0] = 1;\n\n        self.turn(temps);\n        true\n",

@@ -1,7 +1,8 @@
 //! Integration tests for `.antics` v3.1 Wave 3C: cursor allocation (`v2::mir::cursor`) places
 //! the saves and restores of a cursor handle inside branches, guards, blocks and loops, after a
 //! `stack_obj = <value reading the handle>;` anywhere in its stretch, and for several handles
-//! at once; a `#[stack_obj]` argument is found before a trailing `temps(..)`; and a helper
+//! at once; a `#[stack_obj]` argument is found before a trailing `temps(..)` (the lift's
+//! intermediate form since v3.2 Wave 6G-3); and a helper
 //! parameter default the call supplies no longer counts as moving the cursor (#565). Each case
 //! builds exactly the bytes of its explicit cursor spelling. See
 //! `docs/decisions/20261207-antics-v3-1-wave3c-mir-cursor-allocation.md`.
@@ -9,7 +10,7 @@
 //! Every object, identifier and GUID (`0x7E3C_xxxx`) here is synthetic.
 
 use crate::common::{assert_contains_all, assert_same_bytes};
-use crate::v2_helpers::{compile_bytes, compile_err, expect_err};
+use crate::v2_helpers::{compile_bytes, compile_err, expect_err, lifted};
 
 /// An object holding `items`.
 fn object(items: &str) -> String {
@@ -117,18 +118,20 @@ fn interleaved_handles_in_a_branch_each_get_their_object() {
 fn a_stack_obj_argument_before_staged_temps() {
     let poke = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self, #[stack_obj] o: Object) {\n        o.attr[1] = temp[0];\n    }\n";
     let poke_raw = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self) {\n        stack_obj.attr[1] = temp[0];\n    }\n";
-    assert_same_bytes(
-        &act_with(
-            "        let o: Object = self.id;\n        self.poke(o, temps(1, 2));\n",
-            poke,
-        ),
-        &act_with(
-            "        stack_obj = self.id;\n        self.poke(temps(1, 2));\n",
-            poke_raw,
-        ),
-    );
+    lifted(|| {
+        assert_same_bytes(
+            &act_with(
+                "        let o: Object = self.id;\n        self.poke(o, temps(1, 2));\n",
+                poke,
+            ),
+            &act_with(
+                "        stack_obj = self.id;\n        self.poke(temps(1, 2));\n",
+                poke_raw,
+            ),
+        );
+    });
     // The slot still has to hold the cursor.
-    let err = compile_err(&act_with("        self.poke(4, temps(1, 2));\n", poke));
+    let err = lifted(|| compile_err(&act_with("        self.poke(4, temps(1, 2));\n", poke)));
     assert_contains_all(&err, &["a '#[stack_obj]' argument is the object"]);
 }
 
@@ -230,14 +233,16 @@ fn a_saved_handle_in_a_tree_branching_by_number_is_refused() {
 fn a_stack_obj_argument_before_staged_temps_with_value_parameters() {
     let poke = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self, #[stack_obj] o: Object, value: i16) {\n        o.attr[1] = value;\n    }\n";
     let poke_raw = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self, value: i16) {\n        stack_obj.attr[1] = value;\n    }\n";
-    assert_same_bytes(
-        &act_with(
-            "        let o: Object = self.id;\n        self.poke(o, temps(5));\n",
-            poke,
-        ),
-        &act_with(
-            "        stack_obj = self.id;\n        self.poke(temps(5));\n",
-            poke_raw,
-        ),
-    );
+    lifted(|| {
+        assert_same_bytes(
+            &act_with(
+                "        let o: Object = self.id;\n        self.poke(o, temps(5));\n",
+                poke,
+            ),
+            &act_with(
+                "        stack_obj = self.id;\n        self.poke(temps(5));\n",
+                poke_raw,
+            ),
+        );
+    });
 }

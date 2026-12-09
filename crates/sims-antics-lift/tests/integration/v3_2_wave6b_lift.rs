@@ -55,7 +55,9 @@ fn a_pass_through_names_the_bindings_it_stages() {
         if roll > 2 {
             roll += 1;
         }
-        self.helper(sim, temps(roll));
+        unsafe {
+            call_with_temps!(self.helper(sim));
+        }
     }
 ",
     );

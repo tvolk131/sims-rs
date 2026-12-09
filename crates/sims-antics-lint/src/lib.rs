@@ -661,11 +661,11 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     warn(
         TEMP_ARGS,
-        "the lift's runs of `temp[0] = v0; ..` right before a call taking its arguments in the temps (`f(temps)`, an argless tree or library call), written as the call's `temps(v0, ..)`; proposed by the lift alone",
+        "the lift's runs of `temp[0] = v0; ..` right before a call taking its arguments in the temps (`f(temps)`, an argless tree or library call), written as the call's `temps(v0, ..)`: the lift's intermediate form, which its last pass writes as the typed call or `call_with_temps!`; proposed by the lift alone, under its guard",
     ),
     warn(
         TEMP_BINDING,
-        "the lift's stores `temp[k] = v;` whose register later statements read, written as a `#[temp(k)] let` those reads name; proposed by the lift alone",
+        "the lift's stores `temp[k] = v;` whose register later statements read, written as a `#[temp(k)] let` those reads name (and its intermediate `f(temps)` as `f(temps(word_0, ..))`); proposed by the lift alone, under its guard",
     ),
     warn(
         UNUSED_UNSAFE,

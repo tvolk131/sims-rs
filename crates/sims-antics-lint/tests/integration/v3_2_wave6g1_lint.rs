@@ -99,17 +99,23 @@ fn temp_bindings(src: &str) -> Vec<String> {
 
 #[test]
 fn temp_binding_names_no_word_it_passes() {
-    // `f(temps)` after the stores of its words is the third shape: `f(temps(word_0, word_1))`.
+    // `f(temps)` after the stores of its words is the third shape: `f(temps(word_0, word_1))`,
+    // the lifter's intermediate forms, which parse under its guard alone (v3.2 Wave 6G-3).
+    let lift = sims_antics::v2::lift_syntax_scope();
     let words = "        temp[0] = self.level;\n        temp[1] = 2;\n";
     let temps = act(&format!(
         "{words}        if self.pair(temps) {{\n            self.level = 1;\n        }}\n        true\n"
     ));
     assert_eq!(temp_bindings(&temps).len(), 1, "{temps}");
+    let temps_bytes = compile_bytes(&temps);
+    drop(lift);
+    // A user's file is offered no `temps(..)`: the shape is the lifter's alone.
+    assert_eq!(temp_bindings(&temps), Vec::<String>::new());
     // `call_with_temps!(..)` reads them by register, unnamed: no proposal.
     let explicit = act(&format!(
         "{words}        if unsafe {{ call_with_temps!(self.pair()) }} {{\n            self.level = 1;\n        }}\n        true\n"
     ));
-    assert_eq!(compile_bytes(&explicit), compile_bytes(&temps));
+    assert_eq!(compile_bytes(&explicit), temps_bytes);
     assert_eq!(temp_bindings(&explicit), Vec::<String>::new());
     // A store read by register after it: the call may write the temp, so the range stops at
     // it, as at any call.

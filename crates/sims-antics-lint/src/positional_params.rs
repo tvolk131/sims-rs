@@ -14,7 +14,10 @@ impl FileLinter<'_> {
     /// may be assigned), so the tree builds the same nodes; its callers in the file, which
     /// call it with no arguments (`f()` or a Sim tree's `f(sim)`, the call that passes the
     /// caller's temps), now say so (`f(temps)`, `f(sim, temps)`), and an `args = N` pin the
-    /// parameters now declare is dropped.
+    /// parameters now declare is dropped. Its input, `#[param(N)] let`, is the lifter's own
+    /// form, so the rule runs under the lifter's guard alone, where `f(temps)` is its
+    /// intermediate pass-through too: the lift's last pass writes each as the typed call or
+    /// `call_with_temps!` (v3.2 Wave 6G-3), and no user's file is offered `temps`.
     /// Reported only where the rewrite builds the same bytes (the rewrite is the fix).
     ///
     /// A tree with a `#[param]` binding below its top level, two of one word, or a pin of

@@ -501,7 +501,7 @@ impl<'a> ObjectEnv<'a> {
 
     /// A parameter of a declaration of tree `id` other than `sig` (one that may describe it, as
     /// [`Self::extern_declarations`] picks them, or the object's own tree) that does not take
-    /// every word, as `(declaration, parameter, type)`: `f(temps)` through any declaration
+    /// every word, as `(declaration, parameter, type)`: `call_with_temps!` through any declaration
     /// passes whatever the temps hold to the one tree. `std::globals` declares only `i16`s.
     pub(super) fn other_declaration_refusing_any_word(
         &self,
@@ -793,7 +793,7 @@ impl<'a> ObjectEnv<'a> {
     }
 }
 
-/// Whether a parameter of type `ty` takes every word, as `f(temps)` passes them: `i16`,
+/// Whether a parameter of type `ty` takes every word, as `call_with_temps!` passes them: `i16`,
 /// untyped handles, `bitflags` types and the open `std::engine` enums do. A closed enum would
 /// reach a `match` arm it does not list, a typed handle would name an object of another type,
 /// and a `bool` compares as 0 or 1 (`b == true`).
