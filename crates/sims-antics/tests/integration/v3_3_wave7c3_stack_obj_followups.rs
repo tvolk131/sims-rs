@@ -181,7 +181,7 @@ fn an_imported_extern_call_keeps_the_cursor_and_handle_checks() {
     // object out.
     let err = error(&ledger(head, false, "lib::poke(3);"));
     assert!(
-        err.contains("'lib::poke' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out argument 1, '#[stack_obj] o'"),
+        err.contains("'lib::poke' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out '#[stack_obj] o', the object the cursor holds ('lib::poke' takes it as argument 1 of the 2 after its Sim and contexts)"),
         "{err}"
     );
 }
@@ -270,23 +270,23 @@ fn a_call_leaving_out_its_object_argument_names_the_slot() {
         (
             false,
             "zap(me, lot, 1)?;",
-            "'zap' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out argument 1, '#[stack_obj] target'",
+            "'zap' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out '#[stack_obj] target', the object the cursor holds ('zap' takes it as argument 1 of the 2 after its Sim and contexts)",
         ),
         (
             false,
             "self.poke(3);",
-            "'poke' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out argument 1, '#[stack_obj] o'",
+            "'poke' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out '#[stack_obj] o', the object the cursor holds ('poke' takes it as argument 1 of the 2 after its Sim and contexts)",
         ),
         (
             false,
             "self.pair(4);",
-            "'pair' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out argument 2, '#[stack_obj] o'",
+            "'pair' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out '#[stack_obj] o', the object the cursor holds ('pair' takes it as argument 2 of the 2 after its Sim and contexts)",
         ),
         // Counted from the end, the slot would fall on the Sim.
         (
             true,
             "self.hop(sim, 3);",
-            "'hop' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out argument 1, '#[stack_obj] seat'",
+            "'hop' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out '#[stack_obj] seat', the object the cursor holds ('hop' takes it as argument 1 of the 2 after its Sim and contexts)",
         ),
     ] {
         let err = compile_err(&callers(sim, call));

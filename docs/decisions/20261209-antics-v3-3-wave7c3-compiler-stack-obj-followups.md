@@ -101,16 +101,19 @@ parameters has no object argument. `Strip` then says which one it leaves out:
 
 ```text
 'zap' takes 2 argument(s) after its Sim and contexts, and this call passes 1: it leaves out
-argument 1, '#[stack_obj] target', the object the cursor holds (pass 'stack_obj', a handle, or
-an object value there)
+'#[stack_obj] target', the object the cursor holds ('zap' takes it as argument 1 of the 2 after
+its Sim and contexts): pass 'stack_obj', a handle, or an object value there
 ```
 
 A Sim tree's short call (`self.hop(sim, 3)`) gets the same message. Before, its slot fell on
 `sim`. The message for a wrong object argument also names the slot (`'lib::poke' takes it as
 argument 1 of the 2 after its Sim and contexts, as '#[stack_obj] o'`).
 
-Both messages keep the wording the lifter's tests match (`'poke' takes 2 argument(s)`,
-`takes it as argument 1 of the 1 after its Sim`).
+Both messages carry the same clause naming the slot's place (`'poke' takes it as argument 1 of
+the 1 after its Sim and contexts`), and keep the wording the lifter's tests match
+(`'poke' takes 2 argument(s)`, `takes it as argument 1 of the 1 after its Sim`). A Sim tree's
+call `o.poke(sim)` used to get the wrong-object message (its slot fell on `sim`); it now gets
+the missing-argument one, which still holds that clause.
 
 When two declarations of one name merge (a template's tree and its object's), the merged slot
 takes the smaller `lead` and the first name in order. So a call short for either is short for

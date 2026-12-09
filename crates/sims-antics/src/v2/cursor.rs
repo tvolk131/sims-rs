@@ -3084,7 +3084,7 @@ impl Strip<'_> {
                 return Err(Error::at(
                     span,
                     format!(
-                        "'{name}' takes {count} argument(s) after its Sim and contexts, and this call passes {passes}: it leaves out argument {}, '#[stack_obj] {param}', the object the cursor holds (pass 'stack_obj', a handle, or an object value there)",
+                        "'{name}' takes {count} argument(s) after its Sim and contexts, and this call passes {passes}: it leaves out '#[stack_obj] {param}', the object the cursor holds ('{name}' takes it as argument {} of the {count} after its Sim and contexts): pass 'stack_obj', a handle, or an object value there",
                         index + 1
                     ),
                 ));
