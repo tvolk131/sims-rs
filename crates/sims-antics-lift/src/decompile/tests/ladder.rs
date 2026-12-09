@@ -875,3 +875,50 @@ fn a_tree_check_key_names_its_mode() {
     );
     assert!(cache.get(&again).is_none());
 }
+
+/// Wave 6H: a tree an earlier lift wrote in the object's context after its Sim context
+/// failed starts there in the next lift (behavioral mode), and the private trees only it
+/// calls follow it, so the calls between them need no raw. Strict mode keeps the contexts
+/// the operands prefer.
+#[test]
+fn trees_forced_into_the_objects_context_take_their_callees_with_them() {
+    let iff = compile_source(
+        "#[derive(Default)]\nstruct ForcedChime {}\n\nimpl Object for ForcedChime {\n    const NAME: &str = \"Forced Chime\";\n    const GUID: u32 = 0x7E00_0291;\n}\n\nimpl ForcedChime {\n    #[bhav(id = 4300)] fn ring(&mut self, sim: &mut Sim) {\n        raw {\n            my.motive[1] := 2;\n            if call 4301(temps) {\n                temp[0] := 1;\n            }\n        }\n    }\n\n    #[bhav(id = 4301)] fn chime(&mut self, sim: &mut Sim) {\n        raw {\n            my.motive[2] := 3;\n        }\n    }\n}\n",
+    );
+    let behavioral = DecompileV2Options {
+        behavioral: true,
+        ..DecompileV2Options::default()
+    };
+    let own_sim = |model: &Model, id: u16| model.tree(id).expect("tree").own_sim();
+    let model = Model::build_with(&iff, &behavioral, &BTreeSet::new()).expect("model");
+    assert!(own_sim(&model, 4300) && own_sim(&model, 4301));
+    let forced = BTreeSet::from([4300]);
+    let model = Model::build_with(&iff, &behavioral, &forced).expect("model");
+    assert!(!own_sim(&model, 4300) && !own_sim(&model, 4301));
+    let strict = Model::build_with(&iff, &DecompileV2Options::default(), &forced).expect("model");
+    assert!(own_sim(&strict, 4300) && own_sim(&strict, 4301));
+}
+
+/// Wave 6H: a tree that runs the object's init tree is written in the object's context in
+/// behavioral mode, whatever its operands prefer (a Sim tree's call into an object hook
+/// builds only raw); one that does not stays as its operands prefer.
+#[test]
+fn a_tree_that_runs_the_init_tree_is_written_as_the_object() {
+    let iff = compile_source(
+        "#[derive(Default)]\nstruct HookCaller {\n    count: i16,\n}\n\nimpl Object for HookCaller {\n    const NAME: &str = \"Hook Caller\";\n    const GUID: u32 = 0x7E00_0292;\n\n    #[id(4096)]\n    fn init(&mut self) {\n        self.count = 0;\n    }\n}\n\nimpl HookCaller {\n    #[bhav(id = 4300)] fn reset(&mut self) {\n        raw {\n            my.motive[1] := 2;\n            if call 4096(temps) {\n                temp[0] := 1;\n            }\n        }\n    }\n\n    #[bhav(id = 4301)] fn cheer(&mut self) {\n        raw {\n            my.motive[2] := 3;\n        }\n    }\n}\n",
+    );
+    let behavioral = DecompileV2Options {
+        behavioral: true,
+        ..DecompileV2Options::default()
+    };
+    let sim_ctx = |options: &DecompileV2Options, id: u16| {
+        Model::build(&iff, options)
+            .expect("model")
+            .tree(id)
+            .expect("tree")
+            .sim_ctx
+    };
+    assert!(sim_ctx(&DecompileV2Options::default(), 4300));
+    assert!(!sim_ctx(&behavioral, 4300));
+    assert!(sim_ctx(&behavioral, 4301));
+}

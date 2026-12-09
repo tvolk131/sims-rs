@@ -283,16 +283,6 @@ impl Model {
             all.extend(trees.filter_map(|id| unpins.get(&id)));
             apply_fix_plan_raw(&text, &all).ok().map(|p| p.source)
         };
-        let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
-            let diags = lint_memo::lint_full(t).ok()?;
-            let mut m = BTreeMap::new();
-            for d in diags {
-                if sims_antics_lint::gates_lift_rewrites(d.rule) {
-                    *m.entry(d.rule).or_insert(0) += 1;
-                }
-            }
-            Some(m)
-        };
         let split = |todo: &mut BTreeMap<u16, Vec<Vec<LintFix>>>, id: u16, chunk: Vec<LintFix>| {
             if chunk.len() > 1 {
                 let mid = chunk.len() / 2;
@@ -362,22 +352,61 @@ impl Model {
                 }
             }
         }
-        let final_fixes: Vec<&LintFix> = kept.values().flatten().collect();
-        if final_fixes.is_empty() {
-            return (text, recompiled, checks);
-        }
-        let Some(edited) = apply(&final_fixes, &mut kept.keys().copied()) else {
+        // No gated rule may report more in the file. Where one does, each tree it reports more
+        // in gives up all its rewrites and the others stand without them: one tree's new
+        // finding does not cost every tree its proven rewrites. A grown count no kept tree
+        // shows (a finding outside a tree, or one that moved) gives up the lot.
+        let Some(before) = gated_counts_by_tree(&text) else {
             return (text, recompiled, checks);
         };
-        let lint_ok = match (lint_counts(&text), lint_counts(&edited)) {
-            (Some(before), Some(after)) => after
+        let mut edited = None;
+        for _ in 0..=LINT_DROP_ROUNDS {
+            let final_fixes: Vec<&LintFix> = kept.values().flatten().collect();
+            let Some(candidate) = (!final_fixes.is_empty())
+                .then(|| apply(&final_fixes, &mut kept.keys().copied()))
+                .flatten()
+            else {
+                return (text, recompiled, checks);
+            };
+            let Some(after) = gated_counts_by_tree(&candidate) else {
+                return (text, recompiled, checks);
+            };
+            let by_rule = |m: &BTreeMap<(Option<u16>, &'static str), usize>| {
+                let mut r: BTreeMap<&'static str, usize> = BTreeMap::new();
+                for ((_, rule), n) in m {
+                    *r.entry(*rule).or_insert(0) += n;
+                }
+                r
+            };
+            let (rules_before, rules_after) = (by_rule(&before), by_rule(&after));
+            let grown: BTreeSet<&'static str> = rules_after
                 .iter()
-                .all(|(rule, &n)| n <= before.get(rule).copied().unwrap_or(0)),
-            _ => false,
-        };
-        if !lint_ok {
-            return (text, recompiled, checks);
+                .filter(|(rule, n)| **n > rules_before.get(*rule).copied().unwrap_or(0))
+                .map(|(rule, _)| *rule)
+                .collect();
+            if grown.is_empty() {
+                edited = Some(candidate);
+                break;
+            }
+            // The trees a grown rule reports more in.
+            let worse: BTreeSet<Option<u16>> = after
+                .iter()
+                .filter(|((_, rule), _)| grown.contains(rule))
+                .filter(|(key, n)| **n > before.get(*key).copied().unwrap_or(0))
+                .map(|((tree, _), _)| *tree)
+                .collect();
+            if worse.is_empty()
+                || worse
+                    .iter()
+                    .any(|t| !t.is_some_and(|t| kept.contains_key(&t)))
+            {
+                return (text, recompiled, checks);
+            }
+            kept.retain(|id, _| !worse.contains(&Some(*id)));
         }
+        let Some(edited) = edited else {
+            return (text, recompiled, checks);
+        };
         let Ok(rebuilt) = self.compile(&edited) else {
             return (text, recompiled, checks);
         };
@@ -748,6 +777,43 @@ impl Model {
             })
             .collect()
     }
+}
+
+/// The most rounds [`Model::behavioral_fixes_in`] gives up the rewrites of the trees a
+/// gated rule reports more in (one tree's rewrites may be what hides another's finding).
+const LINT_DROP_ROUNDS: usize = 3;
+
+/// Each gated lint finding of `text` ([`sims_antics_lint::gates_lift_rewrites`]): its rule,
+/// its line, and the tree it is in (that of the last token at or before it; `None` outside
+/// one).
+pub(super) fn gated_findings_in(text: &str) -> Option<Vec<(Option<u16>, &'static str, usize)>> {
+    let diags = lint_memo::lint_full(text).ok()?;
+    let tokens = sims_antics::v2::lexer::tokenize(text).ok()?;
+    let trees = token_trees(&tokens);
+    let at: Vec<((usize, usize), Option<u16>)> = tokens
+        .iter()
+        .zip(&trees)
+        .map(|(t, tree)| ((t.span.line, t.span.column), *tree))
+        .collect();
+    Some(
+        diags
+            .iter()
+            .filter(|d| sims_antics_lint::gates_lift_rewrites(d.rule))
+            .map(|d| {
+                let i = at.partition_point(|(pos, _)| *pos <= (d.line, d.column));
+                (i.checked_sub(1).and_then(|i| at[i].1), d.rule, d.line)
+            })
+            .collect(),
+    )
+}
+
+/// [`gated_findings_in`] counted by tree and rule.
+fn gated_counts_by_tree(text: &str) -> Option<BTreeMap<(Option<u16>, &'static str), usize>> {
+    let mut m = BTreeMap::new();
+    for (tree, rule, _) in gated_findings_in(text)? {
+        *m.entry((tree, rule)).or_insert(0) += 1;
+    }
+    Some(m)
 }
 
 /// Whether no rule that gates the lift's rewrites

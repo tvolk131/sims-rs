@@ -226,7 +226,9 @@ fn a_tree_labelled_init_leaves_the_block_its_name() {
     }
 }
 
-/// `self.init()` is an object-tree call: a Sim tree keeps its temps call of the block numbered.
+/// `self.init()` is an object-tree call: a strict Sim tree keeps its temps call of the block
+/// numbered. A behavioral lift writes a tree that runs the init tree as the object (v3.3
+/// Wave 6H), so its call is `self.init()`.
 #[test]
 fn a_sim_tree_keeps_its_init_call() {
     let source = LIFECYCLE.replace("KIND", "").replace(
@@ -238,8 +240,9 @@ fn a_sim_tree_keeps_its_init_call() {
     for behavioral in [false, true] {
         let report = lift_report(&iff, behavioral);
         let again = function(&report.source, "again");
-        assert!(again.contains("sim: &mut Sim)"), "{again}");
-        assert!(!again.contains("self.init()"), "{again}");
+        assert_eq!(again.contains("sim: &mut Sim)"), !behavioral, "{again}");
+        assert_eq!(again.contains("self.init()"), behavioral, "{again}");
+        assert_eq!(again.contains("raw {"), !behavioral, "{again}");
     }
 }
 
