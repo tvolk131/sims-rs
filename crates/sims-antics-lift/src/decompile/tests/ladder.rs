@@ -607,8 +607,7 @@ impl FableClock {
 }
 "#,
     );
-    // Since v3.3 Wave 7C-2 the stored value is the tree's return value (`#[ret(temp = 0)]`).
-    has(&lifted, &["return if !self.ready() { 2 } else { 3 };"]);
+    has(&lifted, &["temp[0] = if !self.ready() { 2 } else { 3 };"]);
 }
 
 #[test]

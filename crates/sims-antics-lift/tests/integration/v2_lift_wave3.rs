@@ -305,7 +305,8 @@ fn an_inherit_tree_names_its_runners_temp_indexed_and_fame_words() {
                 "(me: &",
                 "temp[1] = me.person[temp[3]];",
                 "temp[2] = me.fame;",
-                "temp[4] = stack_obj.fame;",
+                // The caller tests `hum`, so its last store is its value (v3.3 Wave 7C-2).
+                "Some(stack_obj.fame)",
             ],
         );
         lacks(&lifted, &["raw {", "person[81]"]);

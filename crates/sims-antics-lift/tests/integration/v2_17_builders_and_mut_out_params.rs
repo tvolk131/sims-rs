@@ -480,7 +480,7 @@ fn lifter_emits_builders_mut_out_params_and_prelude_shorthands() {
     // expected snap shorthand
     // expected animate shorthand
     // expected a random draw value
-    // expected Rel::from_me().get(&mut ...)
+    // expected Rel::from_me().get() (the value form since v3.3 Wave 7C-2)
     assert_contains_all(
         &report.source,
         &[
@@ -488,7 +488,7 @@ fn lifter_emits_builders_mut_out_params_and_prelude_shorthands() {
             "snap(0)",
             "animate(7);",
             " = random(",
-            "Rel::from_me().get(&mut ",
+            " = Rel::from_me().get();",
         ],
     );
     assert!(

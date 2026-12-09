@@ -103,14 +103,56 @@ count.
 Pass 1D wrote a private tree `-> Option<i16>` only when some caller read the returned
 temp. A tree whose exits store a value right before `return true` and whose callers only
 test it (`if f(..)`) stayed `-> bool`, with `unsafe { temp[k] = v; }` before each exit.
-Such a tree is now an `Option` (or `i16`) tree too, when its exits return stored values and
-never `temp[k]` itself (`stored_value_exits`). A slot some caller reads is tried first, over
-every slot: a stored value alone claims a slot only when no slot has a reader. Its callers test it with `.is_some()`. This applies
-in both modes and is proven per tree as before.
+Such a tree is now an `Option` (or `i16`) tree too, when some call in the file tests it
+(`if f(..)` or `f(..)?`) and its exits return stored values and never `temp[k]` itself
+(`stored_value_exits`). A tree nothing in the file tests keeps its stores: another object
+may run it and read the temp, and a tree that is only called as a statement gains nothing.
+A slot some caller reads is tried first, over every slot: a stored value alone claims a
+slot only when no slot has a reader. Its callers test it with `.is_some()`. This applies in
+both modes and is proven per tree as before.
 
 ## 3. Results
 
-<!-- METRICS -->
+Full relift of all 1,191 objects, before (Wave 7B-2) and after (this wave). Counts are
+lines or occurrences in the lifted sources.
+
+| Metric | Behavioral before | Behavioral after | Strict before | Strict after |
+|---|---:|---:|---:|---:|
+| Total lines | 851,432 | 850,297 | 967,032 | 966,431 |
+| `unsafe` blocks | 27,290 | 26,957 | 32,572 | 32,355 |
+| Lines inside `unsafe` | 142,514 | 140,539 | 185,188 | 184,070 |
+| `raw { }` blocks | 869 | 804 | 11,305 | 11,283 |
+| Lines naming `stack_obj` | 27,656 | 27,596 | 52,932 | 52,941 |
+| Lines naming `temp[k]` | 16,873 | 16,707 | 25,037 | 24,924 |
+| `call_with_temps!` | 5,588 | 5,588 | 2,246 | 2,246 |
+| `#[ret(temp = k)]` trees | 279 | 405 | 154 | 259 |
+| Unset `let x: T;` | 5,486 | 5,484 | 15,823 | 15,823 |
+| `#[slot(N)]` | 3,388 | 3,372 | 18,428 | 18,428 |
+| Labelled blocks | 900 | 898 | 1,150 | 1,150 |
+| `Rel` value forms | 0 | 10 | 0 | 0 |
+| `Rel` out-parameter reads | 1,371 | 1,361 | 1,114 | 1,114 |
+| `self.<person word>` | 0 | 1,143 | 0 | 1,068 |
+| `me.<person word>` | 1,986 | 829 | 1,671 | 598 |
+| `self.object_version` | 0 | 72 | 0 | 65 |
+| Raw object-data reads of that cell | 81 | 0 | 87 | 22 |
+| `is_using_stack_obj` | 0 | 21 | 0 | 5 |
+| Interface-event builtins | 0 | 11 | 0 | 5 |
+
+Behavioral idiom floors:
+
+| Idiom | Floor | After |
+|---|---:|---:|
+| `for obj in SetToNext::` | ≥ 803 | 803 |
+| `.on(` | ≥ 3,397 | 3,397 |
+| `let x = if` | ≥ 206 | 207 |
+| `let x = match` | ≥ 56 | 56 |
+| `#[slot(N)]` | ≤ 3,388 | 3,372 |
+| `raw { }` | ≤ 869 | 804 |
+| Labelled blocks | ≤ 900 | 898 |
+
+Strict `raw { }` blocks only fall where the trial build keeps a typed builtin. Strict keeps
+every `Rel` out-parameter, because the per-object copy staging refuses each value form
+there (§4).
 
 ## 4. Tried and dropped
 
@@ -128,27 +170,47 @@ in both modes and is proven per tree as before.
 - **The Wave 7B-1 §3.2 raw builders.** The translator already has arms for each builder.
   The `raw { }` blocks left are cursor-loop bodies and goto-exit raw nodes written raw as a
   whole, not builder calls. There is nothing left to spell.
-- **Per-tree `Rel` value forms.** Only 9 behavioral sites build the same bytes, because the
+- **Per-tree `Rel` value forms.** Only 10 behavioral sites build the same bytes, because the
   compiler's `copy_staging` is per object (§2.4). Making the copy drop per tree is a
   compiler follow-up (Track 8). It would let the lint keep the rest.
 
 ## 5. Verification
 
-<!-- VERIFICATION -->
+- **Behavioral relift:** 1,191/1,191 objects, 26,206/26,206 trees proven (2,391 identical,
+  23,815 equivalent), 0 inconclusive, 0 omitted, 0 different. Wave 7B-2 had 2,399
+  identical and 23,807 equivalent.
+- **Strict relift:** 26,195 proven (24,278 identical, 1,917 equivalent), 10 inconclusive,
+  1 omitted, 0 different: the same as Wave 7B-2.
+- **`check-corpus`** on the behavioral tree, the strict tree and `open-pack/objects`: 0
+  check failures, 0 unformatted, 0 lint errors, 0 files `lint --fix` would change.
+- **`open-pack`:** the build is byte-identical, its 604 tests pass, and the verifier reports
+  0 violations.
+- **Cargo (1.99.0):** tests for `sims-antics`, `sims-antics-lint`, `sims-antics-lift` and
+  `sims-antics-verify`; clippy with `-D warnings` on all targets; `fmt --check`; and
+  `doc` with `-D warnings` and private items for the lifter and the linter. All pass.
 
 ## 6. Tests
 
-- `sims-antics-lint` `v3_3_wave7c2_lint` (6 tests): each of the four `Rel` value forms
+- `sims-antics-lint` `v3_3_wave7c2_lint` (8 tests): each of the four `Rel` value forms
   builds the same bytes; the kept forms (a read after the `if`, a non-leaving `else`,
   `Rel::legacy()`, an argument that reads the binding, a pinned declaration) are not
-  proposed; a `get` into a fresh `let` folds to one `let`.
+  proposed; a `get` into a fresh `let` folds to one `let` with the same bytes; a `mut`
+  binding keeps `mut` in the `?` form; a `mut` binding's pattern forms and a grouped
+  receiver are not proposed.
 - `sims-antics-lint` `v3_3_wave7a1_lint::object_version_is_proposed` (was "withheld").
-- `sims-antics-lift` `v3_3_wave7c2_lift` (5 tests, both modes):
+- `sims-antics-lift` `v3_3_wave7c2_lift` (6 tests, both modes):
   - `is_using_stack_obj()` and the interface events;
   - `is_using_stack_obj(person)`;
   - `Headline::..().local(x)`;
   - a stored-value exit as an `Option` return with no reader;
-  - a person object's own words through `self`.
+  - a person object's own words through `self`;
+  - a temp a caller reads wins over a stored value with no reader.
+- `sims-antics-lift` unit test
+  `person_self_words_need_every_input_definition_to_be_a_person`.
+- Older lift tests whose expectations changed (§7): `v2_lift_wave3` (a tested tree ends in
+  `Some(..)`), `v2_17_builders_and_mut_out_params` and `v2_lift_pilot` (`Rel` value forms),
+  `v2_20_purity_pass_and_std_followups` (`--fix` keeps the pattern form for a fresh `let`).
+  The older fixtures whose trees nothing tests are unchanged, which checks the §2.5 gate.
 
 ## 7. Review
 
@@ -176,7 +238,14 @@ One review round. Five findings, all fixed, each with a test:
 5. **A grouped receiver.** `(Rel::between(a, obj)).try_get(&mut x)?` sliced the chain from
    `Rel`, keeping the group's `)`. Such a chain is no longer proposed.
 
-The widened Option gate also changed two lifter unit-test expectations
-(`a_standalone_call_keeps_its_false_exit`, `node_order_puts_the_lower_branch_first`). Their
-trees store a value before `return true`, and now lift as `#[ret(temp = 0)]` trees, with
-the same bytes.
+After the review, the full test run showed the widened Option gate also firing on trees
+nothing in the file tests: about thirty older fixtures that store temps to show a spelling
+lost their `temp[k] = ..` lines. The gate now also needs a call that tests the tree (§2.5),
+and those fixtures lift as before. Four older expectations changed on purpose:
+
+- a tree the caller tests ends in `Some(..)` instead of a store;
+- two `Rel` reads lift as the value form (`x = Rel::..get()`, and a pinned
+  `let x: i16 = Rel::..get()`);
+- in `--fix`, a read into a fresh `let` takes `prefer_rel_value`'s `if let Some(x)` form
+  instead of the `std::rel` helper (`try_lifetime(&mut x)`), since the helper keeps the unset
+  `let`. The other `std::rel` reads keep their names.

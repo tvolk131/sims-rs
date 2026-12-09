@@ -936,9 +936,10 @@ pub fn value_return_groups_with_cache(
                 };
                 // A call site in the file reading its `temp[k]` return value takes the value; with
                 // none (the second pass, once no slot has a reader), the helper is lifted only where
-                // every value exit stores its value right before it (`temp[k] = v; return true;` is
-                // `return Some(v);`, v3.3 Wave 7C-2): the callers test it bare (`if f() {..}`,
-                // written `.is_some()` later) or drop it.
+                // some call in the file tests it (`if f() {..}` or `f()?`, written `.is_some()`
+                // later) and every value exit stores its value right before it (`temp[k] = v;
+                // return true;` is `return Some(v);`, v3.3 Wave 7C-2). A helper nothing in the file
+                // tests keeps its stores: another object may run it and read the temp.
                 let mut site_rws = Vec::new();
                 for_each_stmt_list(file, |stmts| {
                     for call_idx in 0..stmts.len() {
@@ -955,7 +956,11 @@ pub fn value_return_groups_with_cache(
                         }
                     }
                 });
-                if site_rws.is_empty() && !(stored_only && stored_value_exits(&body_rws, ret_k)) {
+                if site_rws.is_empty()
+                    && !(stored_only
+                        && used_as_bool_or_try.contains(&key)
+                        && stored_value_exits(&body_rws, ret_k))
+                {
                     continue;
                 }
                 let ret_ty = if try_option { "Option<i16>" } else { "i16" };

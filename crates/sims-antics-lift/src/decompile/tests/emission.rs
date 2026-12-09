@@ -205,11 +205,9 @@ impl FableClock {
 }
 "#,
     );
-    // Since v3.3 Wave 7C-2 the stored value is the tree's return value: an `Option` tree whose
-    // false exit is `return None;`.
     has(
         &lifted,
-        &["if !self.ready() {\n            return None;\n        }"],
+        &["if !self.ready() {\n            return false;\n        }"],
     );
     assert!(!lifted.contains("raw"), "{lifted}");
 }
