@@ -225,51 +225,65 @@ pub(super) fn same_bytes<'a>(
     // A file with `#[test] fn`s (v3.2 Wave 6E-1): the production build leaves them out, so a
     // rewrite of a test body would always build the same bytes. Its test build must too.
     let tests = TestState::of(input, pack.as_ref(), &input.source)?;
-    Some(move |source: &str| {
-        if !sims_antics::v2::take_trial_build() {
-            return false;
-        }
-        if !tests.admits(input, pack.as_ref(), source, true) {
-            return false;
-        }
-        if pack.is_none()
-            && let Some(base) = inc_base
+    // The incremental base checks a rewrite only when it builds this one object (no pack).
+    let inc_base = inc_base.filter(|base| {
+        pack.is_none()
             && original.len() == 1
             && base.base_iff_bytes() == original[0].iff_bytes.as_slice()
-        {
-            match base.try_compile(source, true) {
-                sims_antics::v2::lower::IncrementalOutcome::SameAsBase => return true,
-                sims_antics::v2::lower::IncrementalOutcome::DifferentBytes
-                | sims_antics::v2::lower::IncrementalOutcome::V2Err { .. }
-                | sims_antics::v2::lower::IncrementalOutcome::AirErr { .. } => return false,
-                sims_antics::v2::lower::IncrementalOutcome::Recompiled { .. } => unreachable!(),
-                sims_antics::v2::lower::IncrementalOutcome::Fallback => {}
-            }
-        }
-        let lowered = match &pack {
-            Some((label, config)) => sims_antics::v2::resolve_v2_source(label, source, config)
-                .and_then(|r| sims_antics::v2::lower_resolved_module(&r)),
-            None => sims_antics::v2::expand_v2_source_to_objects(
-                &input.name,
-                source,
-                &sims_antics::v2::PackResolverConfig::default(),
-            ),
-        };
-        let Ok(objects) = lowered else {
+    });
+    Some(move |source: &str| {
+        if !super::memo::take_build() {
             return false;
+        }
+        let builds_same = |source: &str| {
+            if let Some(base) = inc_base {
+                match base.try_compile(source, true) {
+                    sims_antics::v2::lower::IncrementalOutcome::SameAsBase => return true,
+                    sims_antics::v2::lower::IncrementalOutcome::DifferentBytes
+                    | sims_antics::v2::lower::IncrementalOutcome::V2Err { .. }
+                    | sims_antics::v2::lower::IncrementalOutcome::AirErr { .. } => return false,
+                    sims_antics::v2::lower::IncrementalOutcome::Recompiled { .. } => unreachable!(),
+                    sims_antics::v2::lower::IncrementalOutcome::Fallback => {}
+                }
+            }
+            let lowered = match &pack {
+                Some((label, config)) => sims_antics::v2::resolve_v2_source(label, source, config)
+                    .and_then(|r| sims_antics::v2::lower_resolved_module(&r)),
+                None => sims_antics::v2::expand_v2_source_to_objects(
+                    &input.name,
+                    source,
+                    &sims_antics::v2::PackResolverConfig::default(),
+                ),
+            };
+            let Ok(objects) = lowered else {
+                return false;
+            };
+            objects.len() == original.len()
+                && objects
+                    .into_iter()
+                    .zip(original)
+                    .enumerate()
+                    .all(|(i, (e, o))| {
+                        if i > 0 && !super::memo::take_build() {
+                            return false;
+                        }
+                        sims_antics::v2::compile_expanded_v2_object_for_check(e)
+                            .is_ok_and(|c| c.iff_bytes == o.iff_bytes)
+                    })
         };
-        objects.len() == original.len()
-            && objects
-                .into_iter()
-                .zip(original)
-                .enumerate()
-                .all(|(i, (e, o))| {
-                    if i > 0 && !sims_antics::v2::take_trial_build() {
-                        return false;
-                    }
-                    sims_antics::v2::compile_expanded_v2_object_for_check(e)
-                        .is_ok_and(|c| c.iff_bytes == o.iff_bytes)
-                })
+        // For a file on its own, both checks are pure functions of the rewrite, so their
+        // order cannot change the answer, only what it costs and what it charges. A
+        // one-object build charges nothing more, so it goes first, and the tests (a parse of
+        // the rewrite, and a test build when the file has tests) are checked only for a
+        // rewrite that builds the same bytes: most do not. A build of several objects
+        // charges for each one after the first, so there the tests stay first, and a rewrite
+        // they reject charges nothing more, as it always has. A pack file's checks each read
+        // the pack's other files from disk, so they keep their order too.
+        let admits = || tests.admits(input, pack.as_ref(), source, true);
+        if pack.is_none() && original.len() == 1 {
+            return builds_same(source) && admits();
+        }
+        admits() && builds_same(source)
     })
 }
 
@@ -322,6 +336,8 @@ impl TestState {
         source: &str,
         same_bytes: bool,
     ) -> bool {
+        #[cfg(test)]
+        tests::ADMITS.with(|n| n.set(n.get() + 1));
         if matches!(self.build, TestBuild::None) && !may_hold_test(source) {
             return true;
         }
@@ -581,3 +597,156 @@ pub(super) const GUID_NAME_RESERVED: &[&str] = &[
     "fn",
     "tree",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sims_antics::v2::{PackResolverConfig, TrialBudgetGuard};
+
+    const NAME: &str = "synth_trial.antics";
+
+    /// A synthetic object (clean-room name and GUID) with a tree and a test of it, as a
+    /// `struct` and its `impl`s.
+    fn object(name: &str, guid: u32, step: i16, expect: i16) -> String {
+        let test = name.to_lowercase();
+        format!(
+            "#[derive(Default)]\nstruct {name} {{\n    n: i16,\n}}\n\nimpl Object for {name} {{\n    const NAME: &str = \"{name}\";\n    const GUID: u32 = {guid:#x};\n}}\n\nimpl {name} {{\n    #[bhav(id = 4400)]\n    pub fn bump(&mut self) {{\n        self.n += {step};\n    }}\n\n    #[test]\n    fn {test}_counts(&mut self) {{\n        self.bump();\n        assert_eq!(self.n, {expect});\n    }}\n}}\n"
+        )
+    }
+
+    thread_local! {
+        /// The calls of [`TestState::admits`] on this thread.
+        pub(super) static ADMITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn admits_calls() -> usize {
+        ADMITS.with(std::cell::Cell::get)
+    }
+
+    /// Each rewrite's answer from the same-bytes check of `source`, the trial builds it
+    /// charged, and whether it checked the rewrite's tests. With `incremental`, the check
+    /// gets the incremental base of `source`'s build, as the lint's one-file runs do.
+    fn trials(source: &str, rewrites: &[String], incremental: bool) -> Vec<(bool, usize, bool)> {
+        let input = LintInput {
+            name: NAME.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        };
+        let (original, base): (Vec<_>, _) = if incremental {
+            let built = sims_antics::v2::lower::IncrementalV2Base::build_with_compile(NAME, source)
+                .expect("the source builds");
+            let base = built.base.expect("a one-object file has a base");
+            (vec![built.compiled], Some(base))
+        } else {
+            let objects = sims_antics::v2::expand_v2_source_to_objects(
+                NAME,
+                source,
+                &PackResolverConfig::default(),
+            )
+            .expect("the source expands")
+            .into_iter()
+            .map(|e| {
+                sims_antics::v2::compile_expanded_v2_object_for_check(e)
+                    .expect("the object compiles")
+            })
+            .collect();
+            (objects, None)
+        };
+        let check = same_bytes(&input, &original, base.as_deref()).expect("the source parses");
+        rewrites
+            .iter()
+            .map(|rewrite| {
+                let before = admits_calls();
+                let guard = TrialBudgetGuard::start(100);
+                let same = check(rewrite);
+                let (left, exhausted) = guard.finish();
+                assert!(!exhausted);
+                (same, 100 - left, admits_calls() > before)
+            })
+            .collect()
+    }
+
+    /// [`object`] with a second tree, which the incremental compiler builds in full.
+    fn with_extra_tree(source: &str) -> String {
+        source.replacen(
+            "    #[bhav(id = 4400)]",
+            "    #[bhav(id = 4401)]\n    pub fn rest(&mut self) {\n        self.n = 0;\n    }\n\n    #[bhav(id = 4400)]",
+            1,
+        )
+    }
+
+    #[test]
+    fn a_one_object_rewrite_builds_before_its_tests_are_checked() {
+        let a = |step, expect| object("SynthTrial", 0x7E00_0E54, step, expect);
+        let rewrites = [
+            a(1, 1),
+            // The same bytes, but a test that now fails its test build's bytes check.
+            a(1, 2),
+            // Other bytes: the tests are not checked.
+            a(2, 1),
+            a(2, 2),
+            with_extra_tree(&a(1, 1)),
+        ];
+        let expected = [
+            (true, 1, true),
+            (false, 1, true),
+            (false, 1, false),
+            (false, 1, false),
+            (false, 1, false),
+        ];
+        assert_eq!(trials(&a(1, 1), &rewrites, false), expected);
+    }
+
+    #[test]
+    fn a_one_object_rewrite_through_the_incremental_base_builds_first_too() {
+        // A file with tests has no incremental base, so this one has none.
+        let a = |step: i16| {
+            format!(
+                "#[derive(Default)]\nstruct SynthTrial {{\n    n: i16,\n}}\n\nimpl Object for SynthTrial {{\n    const NAME: &str = \"Synth Trial\";\n    const GUID: u32 = 0x7E00_0E57;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthTrial {{\n    #[bhav(label = \"Bump\")] fn bump(&mut self) {{\n        self.n += {step};\n    }}\n}}\n"
+            )
+        };
+        let extra = a(1).replace(
+            "    #[bhav(label = \"Bump\")]",
+            "    #[bhav(label = \"Rest\")] fn rest(&mut self) {\n        self.n = 0;\n    }\n\n    #[bhav(label = \"Bump\")]",
+        );
+        let rewrites = [a(1), a(2), extra];
+        let base = sims_antics::v2::lower::IncrementalV2Base::build_with_compile(NAME, &a(1))
+            .expect("the source builds")
+            .base
+            .expect("a one-object file without tests has a base");
+        // The second tree is built in full, by the incremental compiler's fallback.
+        assert!(matches!(
+            base.try_compile(&rewrites[2], true),
+            sims_antics::v2::lower::IncrementalOutcome::Fallback
+        ));
+        assert_eq!(
+            trials(&a(1), &rewrites, true),
+            [(true, 1, true), (false, 1, false), (false, 1, false)]
+        );
+    }
+
+    #[test]
+    fn a_rewrite_its_tests_reject_charges_no_build_of_a_later_object() {
+        let two = |step, expect| {
+            format!(
+                "{}\n{}",
+                object("SynthTrialA", 0x7E00_0E55, 1, 1),
+                object("SynthTrialB", 0x7E00_0E56, step, expect)
+            )
+        };
+        let got = trials(
+            &two(1, 1),
+            &[two(1, 1), two(1, 2), two(2, 1), two(2, 2)],
+            false,
+        );
+        // Here the tests go first, so a rewrite they turn away charges no build of the second
+        // object.
+        assert_eq!(got[0], (true, 2, true));
+        assert_eq!(got[1], (false, 1, true));
+        assert!(
+            got[2..].iter().all(|&(same, _, tested)| !same && tested),
+            "{got:?}"
+        );
+    }
+}
