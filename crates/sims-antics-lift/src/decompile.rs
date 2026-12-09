@@ -74,6 +74,7 @@ mod labels;
 mod ladder;
 mod let_scopes;
 mod library_contexts;
+mod lint_memo;
 mod loops;
 mod match_arms;
 mod model;

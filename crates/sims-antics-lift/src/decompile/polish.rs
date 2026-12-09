@@ -512,7 +512,7 @@ impl Model {
         self.apply_verified_lint_fixes(
             text,
             recompiled,
-            |t| sims_antics_lint::lint_v2_source(t, "decompiled.antics").unwrap_or_default(),
+            |t| lint_memo::lint_full(t).unwrap_or_default(),
             LATE_LINT_PASSES,
             LATE_LINT_BUILDS,
         )
@@ -1187,12 +1187,11 @@ impl Model {
         recompiled: &RecompiledFile,
         lints: &std::cell::RefCell<Vec<(String, Option<LintCounts>)>>,
     ) -> Vec<FrameGroup> {
-        use sims_antics_lint::lint_v2_source;
         let diagnostics = |t: &str| -> Option<LintCounts> {
             if let Some((_, counts)) = lints.borrow().iter().find(|(linted, _)| linted == t) {
                 return counts.clone();
             }
-            let counts = lint_v2_source(t, "decompiled.antics").ok().map(|found| {
+            let counts = lint_memo::lint_full(t).ok().map(|found| {
                 let mut out = LintCounts::new();
                 for d in found {
                     if sims_antics_lint::gates_lift_rewrites(d.rule) {

@@ -279,6 +279,7 @@ impl Model {
         // Built as the user's file is (`finish_finalize_lift`'s last build): an argument
         // word named outside the tree's argument count fails, rather than widening it.
         let _strict_params = sims_antics::v2::AmbientParamsGuard::set(false);
+        let _lint_memo = lint_memo::LintMemoPause::open();
         let lines = HeaderLines::new(&text);
         // A build, or the tree a failed one names (`None` when it names none) and whether the
         // error is a local read before it is set, which a dropped pin causes.

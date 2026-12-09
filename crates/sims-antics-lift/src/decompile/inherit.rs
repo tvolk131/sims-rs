@@ -298,6 +298,8 @@ pub(super) fn try_drop_callee_inherit(
                 trees: Vec<DecompiledTree>,
             }
             let started = builds_left;
+            // A lint in the trial charges its budget: what it reports depends on what is left.
+            let pause = lint_memo::LintMemoPause::open();
             let guard = sims_antics::v2::TrialBudgetGuard::start(started);
             let trial_result: Option<TrialOutcome> =
                 match run_ladder(model, &mut cand_plan, cache, None) {
@@ -356,6 +358,7 @@ pub(super) fn try_drop_callee_inherit(
                     _ => None,
                 };
             let (remaining, exhausted) = guard.finish();
+            drop(pause);
             total_used += started.saturating_sub(remaining);
             let cap_left = CALLEE_INHERIT_MAX_BUILDS.saturating_sub(total_used);
             builds_left = remaining.min(cap_left);
