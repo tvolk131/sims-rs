@@ -357,6 +357,64 @@ struct Decl<'a> {
     mutable: bool,
 }
 
+/// The primitives whose target is the cursor's object, as a chain's first word: what the
+/// later `.on(o)` rewrite (`cursor_targets`) folds a move of the cursor into.
+const CURSOR_PRIMITIVES: [&str; 6] = [
+    "PushInteraction",
+    "GoToRelative",
+    "Route",
+    "Rel",
+    "look_towards",
+    "notify_out_of_idle",
+];
+
+/// Whether statement `k` of a list (`starts`, each statement's first token) and the cursor
+/// move right before it (bare or in `unsafe { }`) are one to the rewrites that follow: a
+/// walk's reset `x = 0;` before its `while SetToNext::..` loop, or `stack_obj = ..;` before
+/// a statement that can take the move as `.on(o)` (an expression, an `if`, a `return` or a
+/// `let _ =`, whose chain starts with one of [`CURSOR_PRIMITIVES`]).
+fn after_cursor_move(tokens: &[Token], starts: &[usize], k: usize) -> bool {
+    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+    let past_unsafe = |i: usize| {
+        if word(tokens.get(i), "unsafe") && kind(i + 1) == Some(&K::LBrace) {
+            i + 2
+        } else {
+            i
+        }
+    };
+    let (Some(&prev), Some(&at)) = (starts.get(k.wrapping_sub(1)), starts.get(k)) else {
+        return false;
+    };
+    let r = past_unsafe(prev);
+    if !(matches!(kind(r), Some(K::Ident(_))) && kind(r + 1) == Some(&K::Assign)) {
+        return false;
+    }
+    let w = past_unsafe(at);
+    if matches!(kind(r + 2), Some(K::Int(0)))
+        && kind(r + 3) == Some(&K::Semicolon)
+        && word(tokens.get(w), "while")
+        && word(tokens.get(w + 1), "SetToNext")
+    {
+        return true;
+    }
+    if word(tokens.get(r), "stack_obj") {
+        let mut i = at;
+        if word(tokens.get(i), "if") || word(tokens.get(i), "return") {
+            i += 1;
+        } else if word(tokens.get(i), "let") {
+            if !(word(tokens.get(i + 1), "_") && kind(i + 2) == Some(&K::Assign)) {
+                return false;
+            }
+            i += 3;
+        }
+        while matches!(kind(i), Some(K::Bang | K::LParen)) {
+            i += 1;
+        }
+        return CURSOR_PRIMITIVES.iter().any(|p| word(tokens.get(i), p));
+    }
+    false
+}
+
 /// The [`Sink`] of the declaration `decl`, or `None` where it stays.
 fn sink_of(
     text: &str,
@@ -435,7 +493,17 @@ fn sink_of(
         lca += 1;
     }
     let (land_block, _) = first[lca];
-    let land_stmt = chains.iter().map(|c| c[lca].1).min()?;
+    let mut land_stmt = chains.iter().map(|c| c[lca].1).min()?;
+    // A cursor move and the statement after it are one to the rewrites that follow: a walk
+    // (`stack_obj = 0;` then `while SetToNext::X(..).step(..)` is `for obj in
+    // SetToNext::X(..)`) or a target (`stack_obj = o;` then a primitive is its `.on(o)`).
+    // Landing between them would part them, so the declaration lands before the move.
+    if land_stmt > 0 && after_cursor_move(tokens, &blocks.blocks[land_block].starts, land_stmt) {
+        land_stmt -= 1;
+        if lca == depth && land_stmt <= decl_stmt {
+            return None;
+        }
+    }
     let stmt_tok = blocks.blocks[land_block].starts[land_stmt];
     // The statement: `x = RHS;` with `x` nowhere in `RHS`, at the landing block's level?
     let stmt_end = blocks.blocks[land_block]
@@ -675,6 +743,56 @@ mod tests {
         // So does a pin with a comment after it.
         let noted = "        #[slot(2)] /* kept */ let v: i16;\n        self.a = 1;\n        v = 2;\n        self.c = v;\n        true\n";
         assert_eq!(sunk(noted), noted);
+    }
+
+    #[test]
+    fn a_declaration_lands_before_a_cursor_walk_s_reset() {
+        // Its first use is in the walk, its last after it: it lands before `stack_obj = 0;`, not between the
+        // reset and the loop the walk rewrite takes together.
+        for (reset, walk, close) in [
+            (
+                "        stack_obj = 0;\n",
+                "        while SetToNext::neighbor().step(&mut stack_obj) {\n",
+                "        }\n",
+            ),
+            (
+                "        unsafe {\n            stack_obj = 0;\n        }\n",
+                "        unsafe {\n            while SetToNext::neighbor().step(&mut stack_obj) {\n",
+                "            }\n        }\n",
+            ),
+        ] {
+            let body = format!(
+                "        #[slot(1)] let mut x: i16;\n        self.a = 1;\n{reset}{walk}            if self.b == 1 {{\n                x = 2;\n            }}\n{close}        self.c = x;\n        true\n"
+            );
+            assert_eq!(
+                sunk(&body),
+                format!(
+                    "        self.a = 1;\n        #[slot(1)] let mut x: i16;\n{reset}{walk}            if self.b == 1 {{\n                x = 2;\n            }}\n{close}        self.c = x;\n        true\n"
+                ),
+                "{body}"
+            );
+            // Declared right before the reset, it stays.
+            let kept = format!(
+                "        #[slot(1)] let mut x: i16;\n{reset}{walk}            if self.b == 1 {{\n                x = 2;\n            }}\n{close}        self.c = x;\n        true\n"
+            );
+            assert_eq!(sunk(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_declaration_lands_before_a_cursor_move() {
+        // `stack_obj = o;` then a primitive is the primitive's `.on(o)` to a later rewrite.
+        let body = "        #[slot(0)] let x: i16;\n        self.a = 1;\n        unsafe {\n            stack_obj = self.b;\n        }\n        if PushInteraction::new(2, x).run() {\n            self.c = 1;\n        }\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        #[slot(0)] let x: i16;\n        unsafe {\n            stack_obj = self.b;\n        }\n        if PushInteraction::new(2, x).run() {\n            self.c = 1;\n        }\n        true\n"
+        );
+        // A statement no primitive's `.on(o)` takes still has the declaration fused onto it.
+        let body = "        let x: i16;\n        self.a = 1;\n        unsafe {\n            stack_obj = self.b;\n        }\n        x = self.d;\n        self.c = x;\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        unsafe {\n            stack_obj = self.b;\n        }\n        let x = self.d;\n        self.c = x;\n        true\n"
+        );
     }
 
     #[test]

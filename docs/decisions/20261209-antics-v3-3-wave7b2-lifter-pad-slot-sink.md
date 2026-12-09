@@ -128,8 +128,20 @@ moves:
 - any one-word type. A fused declaration of another type keeps that type
   (`let o: ObjectId = v;`).
 
-Any other attribute still stays in place. The pass already ran before Wave 6I's
-`let_branch_inits`, so each new sink in front of an `if` / `match` can now fold.
+Any other attribute still stays in place. Two statement pairs are one to the later
+rewrites, so a declaration whose first use is the second lands before the first:
+
+- a walk's reset `stack_obj = 0;` and its loop `while SetToNext::X(..).step(..)`, which
+  `cursor_walks` writes as `for obj in SetToNext::X(..)`;
+- a cursor move `stack_obj = o;` and a statement `cursor_targets` can write with `.on(o)`:
+  an expression, an `if`, a `return` or a `let _ =` whose chain starts with a primitive
+  acting on the cursor's object (`PushInteraction`, `GoToRelative`, `Route`, `Rel`,
+  `look_towards`, `notify_out_of_idle`).
+
+The move may be bare or in `unsafe { }`. After any other cursor move the declaration still
+lands next to its use, so it can fuse with an assignment or fold into an `if`. The pass
+already ran before Wave 6I's `let_branch_inits`, so each new sink in front of an `if` /
+`match` can now fold.
 
 ### 2.4 Labelled blocks (item 4)
 
@@ -167,7 +179,9 @@ Behavioral corpus:
 | `let x = if ..` | 192 | 206 | +14 | 3, via Wave 6I's fold |
 | `let x = match ..` | 47 | 56 | +9 | 3, via Wave 6I's fold |
 | labelled blocks | 1,279 | 900 | −379 | 4 |
-| lines | 857,451 | 851,497 | −5,954 | all |
+| `for obj in SetToNext::..` walks | 802 | 803 | +1 | (kept, §2.3) |
+| cursor targets `.on(o)` | 3,382 | 3,397 | +15 | (kept, §2.3) |
+| lines | 857,451 | 851,432 | −6,019 | all |
 | `raw { }` blocks | 869 | 869 | 0 | |
 | check-corpus warnings | 7,013 | 7,013 | 0 | |
 
@@ -179,7 +193,7 @@ Behavioral corpus:
   showed the attribution split: there, items 2 and 3 alone reached 5,536 declarations and
   3,536 pins. The lint attribution, the stale size notes and the `separate_let_init` keep
   take the pins from 3,536 to 3,388.
-- The behavioral lift with check-corpus took 13 min 16 s, against 12 min 11 s for v95-6i.
+- The behavioral lift with check-corpus took 12 min 7 s, against 12 min 11 s for v95-6i.
 
 Strict corpus: the text is identical to v95-6i (`diff -r` is empty). Verdicts are 24,278
 identical, 1,917 equivalent, 10 inconclusive, 1 omitted and 0 different, the same as before.
@@ -226,7 +240,11 @@ check-corpus is unchanged at 8,399 warnings.
   the body, a multi-line test, `raw`).
 - `decompile/let_scopes.rs`: a pinned declaration moves with its pin and fuses; another type
   keeps its type when fused; a local passed bare keeps `: i16`; a `#[temp(k)]` binding moves
-  with its declaration; any other attribute stays.
+  with its declaration; any other attribute stays; a declaration lands before a cursor
+  walk's reset, not between it and its loop (`a_declaration_lands_before_a_cursor_walk_s_reset`),
+  and before a cursor move, not between it and the primitive that reads it, while a
+  statement after a move that no `.on(o)` takes still gets the declaration fused
+  (`a_declaration_lands_before_a_cursor_move`).
 - `decompile/idioms.rs`: a build error blames a line only when all of its tokens are one
   tree's; a finding on a comment line is in the tree the comment is over.
 - `decompile/unpin.rs`: a declaration the dropped lines leave over its assignment is named;
@@ -267,3 +285,13 @@ One review round. Six findings, all fixed, each with a test:
 6. **A comment between pin and `let`.** `#[slot(2)] /* .. */ let x: i16;` lost its comment
    when sunk. The sink now moves a same-line pin only when nothing but blanks separates it
    from `let`.
+
+A coordinator check of the first behavioral relift found one more regression: 22 cursor
+walks (`for obj in SetToNext::..`, 802 → 780 across 18 files) had stayed `while` loops,
+because a pinned declaration was sunk between the reset and the loop. The same sink also
+parted three cursor moves from their primitive (`.on(o)` 3,382 → 3,379). A first fix
+landed every declaration before any `stack_obj = o;`. That brought both back but cost 511
+fused declarations and 23 `let x = if` folds wherever the move did not feed a target. The
+rule in §2.3 is the narrow one: the landing moves up only for a walk's loop or for a
+statement that `.on(o)` can take. Final counts: 803 walks (no file has fewer than before), 3,397 targets (none
+fewer), and the `let` numbers above are unchanged by the fix.
