@@ -488,6 +488,10 @@ fn sink_of(
         let attr_end = offsets.of(&tokens[d - 1])? + 1;
         let attr = &text[attr_at..attr_end];
         if attr_at >= let_line.start {
+            // Only blanks between the attribute and its `let`: a comment there would be lost.
+            if !text[attr_end..let_at].bytes().all(|b| b == b' ') {
+                return None;
+            }
             (let_line.start, Some((attr, true)))
         } else {
             let attr_line = line_of(text, attr_at);
@@ -668,6 +672,9 @@ mod tests {
         // Another attribute stays.
         let other = "        #[cold(0)]\n        let v: i16;\n        self.a = 1;\n        v = 2;\n        self.c = v;\n        true\n";
         assert_eq!(sunk(other), other);
+        // So does a pin with a comment after it.
+        let noted = "        #[slot(2)] /* kept */ let v: i16;\n        self.a = 1;\n        v = 2;\n        self.c = v;\n        true\n";
+        assert_eq!(sunk(noted), noted);
     }
 
     #[test]

@@ -305,10 +305,11 @@ fn rewrite_block(lines: &[String]) -> Option<Vec<String>> {
         out.push(lines.last()?.clone());
     } else {
         // Its locals would outlive it: the statements after it may name another of the same.
-        if statements(&body, n + 4)?
-            .iter()
-            .any(|s| body[s.start].trim_start().starts_with("let "))
-        {
+        // A statement opening with an attribute may be a `let` too (`#[slot(0)] let x`).
+        if statements(&body, n + 4)?.iter().any(|s| {
+            let t = body[s.start].trim_start();
+            t.starts_with("let ") || t.starts_with("#[")
+        }) {
             return None;
         }
         out.extend(shifted(&body, -4)?);
@@ -347,15 +348,19 @@ fn labelled_blocks(lines: &[String]) -> Vec<(usize, usize)> {
 }
 
 /// `lines` with each labelled block in them rewritten ([`rewrite_block`]) where it rewrites,
-/// innermost first.
+/// innermost first: each outermost one (outside `raw { }`), whose rewrite takes the blocks
+/// inside it first. Each block is rewritten once.
 fn rewrite_inner_blocks(lines: &[String]) -> Vec<String> {
     let mut out = lines.to_vec();
-    // From the last head up: a block's rewrite moves only lines at and after its head.
-    let heads = labelled_blocks(&out);
-    for &(i, _) in heads.iter().rev() {
-        let Some(&(_, end)) = labelled_blocks(&out).iter().find(|(h, _)| *h == i) else {
-            continue;
-        };
+    let raw = raw_lines(lines);
+    let mut outermost: Vec<(usize, usize)> = Vec::new();
+    for (i, end) in labelled_blocks(lines) {
+        if !raw[i] && outermost.last().is_none_or(|&(_, e)| i > e) {
+            outermost.push((i, end));
+        }
+    }
+    // From the last up: a block's rewrite moves only lines at and after its head.
+    for &(i, end) in outermost.iter().rev() {
         if let Some(new) = rewrite_block(&out[i..=end]) {
             out.splice(i..=end, new);
         }
@@ -613,8 +618,62 @@ mod tests {
             "        'b: {\n            if self.a == 1\n                && self.b == 2\n            {\n                break 'b;\n            }\n            self.c = 1;\n        }\n",
             // Inside `raw { }`.
             "        raw {\n            'b: {\n                if x == 1 {\n                    break 'b;\n                }\n                y := 2;\n            }\n        }\n",
+            // A pinned local the dedent would leave in scope.
+            "        'b: {\n            #[slot(0)] let x = 1;\n            if self.a == x {\n                break 'b;\n            }\n            self.b = x;\n        }\n",
         ] {
             assert_eq!(rewritten(body), body, "{body}");
         }
+    }
+
+    #[test]
+    fn a_raw_block_inside_a_labelled_block_stays() {
+        let body = "        'a: {
+            raw {
+                'b: {
+                    if x == 1 {
+                        break 'b;
+                    }
+                    y := 2;
+                }
+            }
+            if self.a == 1 {
+                break 'a;
+            }
+            self.b = 1;
+        }
+";
+        assert_eq!(
+            rewritten(body),
+            "        raw {
+            'b: {
+                if x == 1 {
+                    break 'b;
+                }
+                y := 2;
+            }
+        }
+        if self.a != 1 {
+            self.b = 1;
+        }
+"
+        );
+    }
+
+    #[test]
+    fn deep_nesting_rewrites_each_block_once() {
+        // Thirty nested blocks none of which rewrites (each `break` sits in a loop): with
+        // each block rewritten once this returns at once; re-walking each block's inner
+        // blocks from every block around it would take 2^30 walks and never finish.
+        let depth = 30;
+        let mut body = String::new();
+        for d in 0..depth {
+            let pad = " ".repeat(8 + 4 * d);
+            body.push_str(&format!("{pad}'b{d}: {{\n{pad}    loop {{\n{pad}        if f() {{\n{pad}            break 'b{d};\n{pad}        }}\n{pad}    }}\n"));
+        }
+        for d in (0..depth).rev() {
+            let pad = " ".repeat(8 + 4 * d);
+            body.push_str(&format!("{pad}}}\n"));
+        }
+        assert_eq!(rewritten(&body), body);
     }
 }

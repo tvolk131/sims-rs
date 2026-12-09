@@ -248,10 +248,7 @@ fn raw_code_keeps_its_own_syntax() {
     );
     // Raw code reads the local's word by number: its pin stays. The behavioral lift moves
     // the pinned declaration onto its first write (v3.3 Wave 7B-2).
-    let pinned = [
-        "#[slot(0)] let slot_0: i16;",
-        "#[slot(0)] let slot_0 = p0;",
-    ];
+    let pinned = ["#[slot(0)] let slot_0: i16;", "#[slot(0)] let slot_0 = p0;"];
     for ((lifted, p), decl) in lift_both(source).iter().zip(["param_0", "p0"]).zip(pinned) {
         // The raw blocks are `.air`, left as they are.
         has(

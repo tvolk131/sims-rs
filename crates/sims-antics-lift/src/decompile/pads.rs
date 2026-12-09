@@ -34,15 +34,21 @@ fn past_close(text: &str, open: usize) -> Option<usize> {
 }
 
 /// The deletion of each pad clause of `text` (the module doc). A clause in a comment or a
-/// string, or spread over lines, stays.
+/// string (no `pad` word the lexer reads there), or spread over lines, stays.
 pub(super) fn pad_fixes(text: &str) -> Vec<LintFix> {
+    use sims_antics::v2::lexer::{TokenKind as K, tokenize};
+    let Ok(tokens) = tokenize(text) else {
+        return Vec::new();
+    };
+    let offsets = TokenOffsets::new(text);
+    let words: BTreeSet<usize> = tokens
+        .iter()
+        .filter(|t| matches!(&t.kind, K::Ident(w) if w == "pad"))
+        .filter_map(|t| offsets.of(t))
+        .collect();
     let mut fixes = Vec::new();
-    for (at, _) in text.match_indices("pad") {
+    for at in words {
         let before = &text[..at];
-        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
-        if line.contains("//") || line.matches('"').count() % 2 == 1 {
-            continue;
-        }
         let after = &text[at + 3..];
         let span = if before.ends_with('.') && after.starts_with('(') {
             // A builder's `.pad(k, 0xNN)`.
@@ -107,9 +113,12 @@ impl Model {
             .into_iter()
             .filter(|f| {
                 f.edits.first().is_some_and(|e| {
-                    tree_at.range(..=e.start).next_back().is_some_and(|(_, id)| {
-                        matches!(checks.get(id), Some(TreeCheck::Equivalent))
-                    })
+                    tree_at
+                        .range(..=e.start)
+                        .next_back()
+                        .is_some_and(|(_, id)| {
+                            matches!(checks.get(id), Some(TreeCheck::Equivalent))
+                        })
                 })
             })
             .collect();
@@ -140,7 +149,7 @@ mod tests {
 
     #[test]
     fn other_pads_stay() {
-        let text = "    fn init_low_pad(&mut self) {\n        self.pad = 1;\n        let s = \"x) pad 0xff\";\n        // f() pad 0xff\n        padding(3);\n        f() pad 0xffz;\n    }\n";
+        let text = "    fn init_low_pad(&mut self) {\n        self.pad = 1;\n        let s = \"x) pad 0xff\";\n        let t = \"\\\"\" ; let u = \"x.pad(1, 2) y) pad 0x01\";\n        // f() pad 0xff\n        padding(3);\n        f() pad 0xffz;\n    }\n";
         assert_eq!(without_pads(text), text);
     }
 }

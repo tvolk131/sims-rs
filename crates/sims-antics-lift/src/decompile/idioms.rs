@@ -396,6 +396,12 @@ impl Model {
             else {
                 return (text, recompiled, checks);
             };
+            // Behavioral: a size `allow` a rewrite leaves stale becomes its note.
+            let candidate = if self.behavioral {
+                stale_size_notes(candidate)
+            } else {
+                candidate
+            };
             let Some(after) = gated_counts_by_tree(&candidate) else {
                 return (text, recompiled, checks);
             };
@@ -811,17 +817,25 @@ impl Model {
 /// gated rule reports more in (one tree's rewrites may be what hides another's finding).
 const LINT_DROP_ROUNDS: usize = 3;
 
-/// The tree holding 1-based `line` of `text` (the first token on it), as a build error names
-/// a line.
+/// The tree holding 1-based `line` of `text`, as a build error names a line: `None` unless
+/// every token on it is that one tree's (a line may close one tree and open the next).
 fn tree_at_line(text: &str, line: usize) -> Option<u16> {
     let tokens = sims_antics::v2::lexer::tokenize(text).ok()?;
-    let k = tokens.iter().position(|t| t.span.line == line)?;
-    token_trees(&tokens).get(k).copied().flatten()
+    let trees = token_trees(&tokens);
+    let mut on_line = tokens
+        .iter()
+        .zip(&trees)
+        .filter(|(t, _)| t.span.line == line)
+        .map(|(_, tree)| *tree);
+    let first = on_line.next()??;
+    on_line.all(|t| t == Some(first)).then_some(first)
 }
 
 /// Each gated lint finding of `text` ([`sims_antics_lint::gates_lift_rewrites`]): its rule,
 /// its line, and the tree it is in (that of the last token at or before it; `None` outside
-/// one).
+/// one). A finding on a line holding no token (a comment's: the size `allow` written between
+/// a tree's attributes and its header line) is in the tree of the next token, the one the
+/// comment is over, since an attribute's tokens carry the tree before it.
 pub(super) fn gated_findings_in(text: &str) -> Option<Vec<(Option<u16>, &'static str, usize)>> {
     let diags = lint_memo::lint_full(text).ok()?;
     let tokens = sims_antics::v2::lexer::tokenize(text).ok()?;
@@ -837,10 +851,23 @@ pub(super) fn gated_findings_in(text: &str) -> Option<Vec<(Option<u16>, &'static
             .filter(|d| sims_antics_lint::gates_lift_rewrites(d.rule))
             .map(|d| {
                 let i = at.partition_point(|(pos, _)| *pos <= (d.line, d.column));
-                (i.checked_sub(1).and_then(|i| at[i].1), d.rule, d.line)
+                (finding_tree(&at, i, d.line), d.rule, d.line)
             })
             .collect(),
     )
+}
+
+/// The tree of a finding on `line`, where `i` is the first of `at` (each token's line,
+/// column and tree, in order) past it: that of the token before it, or, where no token is on
+/// `line` (a comment's line), that of the token after it.
+fn finding_tree(at: &[((usize, usize), Option<u16>)], i: usize, line: usize) -> Option<u16> {
+    let before = i.checked_sub(1).map(|i| at[i]);
+    let on_line =
+        |t: Option<&((usize, usize), Option<u16>)>| t.is_some_and(|((l, _), _)| *l == line);
+    match at.get(i) {
+        Some((_, next)) if !on_line(before.as_ref()) && !on_line(at.get(i)) => *next,
+        _ => before.and_then(|(_, tree)| tree),
+    }
 }
 
 /// [`gated_findings_in`] counted by tree and rule.
@@ -931,4 +958,49 @@ pub(super) fn no_verdict_regressed(
                 _ => a == b,
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TREES: &str = "object X {
+    #[bhav(id = 4096)]
+    fn a(&mut self) -> bool {
+        true
+    } #[bhav(id = 4097)] fn b(&mut self) -> bool { true }
+    #[bhav(id = 4098)]
+    // a note
+    fn c(&mut self) -> bool {
+        true
+    }
+}
+";
+
+    #[test]
+    fn a_build_error_blames_a_line_of_one_tree_only() {
+        assert_eq!(tree_at_line(TREES, 4), Some(4096));
+        // The line closing one tree and opening the next blames neither.
+        assert_eq!(tree_at_line(TREES, 5), None);
+        assert_eq!(tree_at_line(TREES, 9), Some(4098));
+    }
+
+    #[test]
+    fn a_finding_on_a_comment_line_is_in_the_tree_it_is_over() {
+        let tokens = sims_antics::v2::lexer::tokenize(TREES).expect("lex");
+        let trees = token_trees(&tokens);
+        let at: Vec<((usize, usize), Option<u16>)> = tokens
+            .iter()
+            .zip(&trees)
+            .map(|(t, tree)| ((t.span.line, t.span.column), *tree))
+            .collect();
+        let tree = |line: usize, column: usize| {
+            let i = at.partition_point(|(pos, _)| *pos <= (line, column));
+            finding_tree(&at, i, line)
+        };
+        // The attribute's tokens carry the tree before it; the comment under it is over `c`.
+        assert_eq!(tree(6, 5), Some(4097));
+        assert_eq!(tree(7, 5), Some(4098));
+        assert_eq!(tree(4, 9), Some(4096));
+    }
 }

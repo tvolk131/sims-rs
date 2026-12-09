@@ -244,6 +244,9 @@ fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
     let discarded = function(&report.source, "discarded");
     assert_contains_all(
         discarded,
-        &["PushInteraction::new(59, local[7])", "PlaySound::new(8).play();"],
+        &[
+            "PushInteraction::new(59, local[7])",
+            "PlaySound::new(8).play();",
+        ],
     );
 }

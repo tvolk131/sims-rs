@@ -88,6 +88,28 @@ On the three largest social-interaction objects, scope-sink budget losses fell f
 18 (kept: 183 → 517), and whole-declaration budget losses fell from 201 to 0 (kept: 90 →
 479).
 
+Three more fixes came from the one object whose pins rose in the first full run (67 → 166,
+the corpus total only −5):
+
+- **A lint finding on a comment line is in the tree below it.** The size `allow` that
+  `write_frame_allow` writes sits between a tree's attributes and its `fn` line. An
+  attribute's tokens carry the tree *before* it, so `gated_findings_in` blamed the previous
+  tree when the `allow` went stale. The unpin pass then kept that innocent tree's pins, the
+  real tree's pins still made the `allow` stale, and the whole file's pin pass was given up.
+  A finding on a line with no token now belongs to the tree of the next token.
+- **A size `allow` that pins kept in force becomes its note once they go.** Dropping a tree's
+  pins can bring it back inside `frame_headroom`'s limits. Before, the stale `allow` counted
+  as a new finding and the tree kept every pin. In behavioral mode, the candidate text now
+  turns each stale size `allow` into its plain note (`stale_size_notes`, the rewrite
+  `loop_allows` already makes), both in the unpin pass's lint rounds and in
+  `behavioral_fixes_in`'s final lint check. Only an `allow` that suppresses nothing changes,
+  so no finding is hidden.
+- **The whole-declaration pass keeps one declaration, not the whole tree, for a
+  `separate_let_init`.** Dropping every bare layout declaration between `#[slot(0)] let a: i16;`
+  and `a = v;` puts the two side by side, and the lint grows. That tree used to keep all its
+  declarations. Now the first dropped declaration after the reported `let` is kept, and the
+  lint rounds repeat.
+
 The pins still left are the ones the checker refuses. Most of those refusals (`$Local`
 string tokens that may format the frame, expression or trace divergence after a frame
 move) are verifier limits, outside the lifter's scope. Others are pins whose removal makes
@@ -143,7 +165,8 @@ RESULTS_TABLE
 - **Fusing `separate_let_init` growth in the unpin and dead-local passes.** Dropping a pin
   or a dead local can leave a `let x: T;` next to `x = v;`, and the lint then grows. Fusing
   in the same fix would need the type rules of §2.3 in three more places for about 340
-  trees. The tree keeps its pins instead, and the later sink fuses what it can.
+  trees. The pin stays instead (the whole-declaration pass keeps just the one declaration
+  that separates them, §2.2), and the later sink fuses what it can.
 - **Splitting a local's live ranges.** Some top-of-function declarations stay because the
   local is used in two separate regions (each region assigns it first). Giving each region
   its own binding is a rename, not a sink, and was left out.
@@ -167,6 +190,11 @@ VERIFICATION
 - `decompile/let_scopes.rs`: a pinned declaration moves with its pin and fuses; another type
   keeps its type when fused; a local passed bare keeps `: i16`; a `#[temp(k)]` binding moves
   with its declaration; any other attribute stays.
+- `decompile/idioms.rs`: a build error blames a line only when all of its tokens are one
+  tree's; a finding on a comment line is in the tree the comment is over.
+- `decompile/unpin.rs`: a declaration the dropped lines leave over its assignment is named;
+  a size `allow` that suppresses nothing becomes its note.
+- `decompile/pads.rs` and `decompile/label_blocks.rs` also cover each review finding of §7.
 - Three integration expectations change. All three describe the behavioral lift's final
   text, which these passes now improve:
   - `raw_code_keeps_its_own_syntax`: the behavioral lift writes `#[slot(0)] let slot_0 = p0;`;
@@ -175,3 +203,28 @@ VERIFICATION
     `a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out`: these `Equivalent`
     trees still converge with the pads (same proof and 0 raw statements as before), and the
     pad pass then drops each pad the checker proves nothing reads.
+
+## 7. Review
+
+One review round. Six findings, all fixed, each with a test:
+
+1. **Pads in strings.** An escaped quote (`"\""`) fooled the odd-quote check, so a
+   `.pad(..)` inside a later string on the line could be deleted. `pad_fixes` now takes only
+   `pad` words the lexer reads, so strings and comments are never searched.
+2. **Exponential label recursion.** `rewrite_inner_blocks` walked every labelled block in its
+   lines, and each `rewrite_block` walked its own inner blocks again. Thirty nested blocks
+   that do not rewrite meant 2^30 walks. Now only the outermost blocks are walked, and each
+   one's rewrite handles the blocks inside it, so each block is rewritten once
+   (`deep_nesting_rewrites_each_block_once`).
+3. **Blame by a line's first token.** A line can close one tree and open the next, so
+   blaming the tree of the first token could pick the wrong tree and starve the right one's
+   fixes. A build error now blames a line only when all its tokens belong to one tree, and
+   otherwise falls back to the old split.
+4. **`raw { }` in the recursion.** The recursion found labelled blocks inside `raw { }` that
+   the top level skipped. `rewrite_inner_blocks` now applies the same raw mask.
+5. **`#[slot(N)] let` in a dedented body.** The scope check looked only for lines starting
+   with `let `, so dedenting a body could widen the scope of `#[slot(0)] let x`. A statement
+   that opens with an attribute now also refuses the dedent.
+6. **A comment between pin and `let`.** `#[slot(2)] /* .. */ let x: i16;` lost its comment
+   when sunk. The sink now moves a same-line pin only when nothing but blanks separates it
+   from `let`.
