@@ -10,17 +10,18 @@
 //!
 //! Lifting asks the same question again and again (strict mode re-proves a tree for each
 //! candidate rewrite of its object, `docs/decisions/20261209-antics-v3-3-wave5e2-verify-speed.md`).
-//! The memo keeps at most [`MAX_ENTRIES`] verdicts and about [`MAX_WEIGHT`] bytes of
-//! keys, dropping the oldest first.
+//! The memo keeps at most [`MAX_ENTRIES`] verdicts and at most [`MAX_WEIGHT`] bytes of
+//! keys (estimated generously, [`Ctx::new`]), dropping the oldest first.
 
 use super::*;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Most verdicts kept.
 const MAX_ENTRIES: usize = 2048;
-/// Most bytes (estimated, [`Key::weight`]) of keys kept.
+/// Most bytes of keys kept (estimated, [`Key::weight`] and [`Ctx::new`]).
 const MAX_WEIGHT: usize = 64 << 20;
 /// How many of the newest entries a new key looks through for contexts to share.
 const RECENT: usize = 8;
@@ -35,18 +36,24 @@ struct Key {
 }
 
 /// A context, shared by the entries that use it (an object's checks mostly do), with
-/// about how many bytes it holds: as printed (each map entry prints at least as long as
-/// it is stored, give or take a small factor), worked out once.
+/// how many bytes it holds at most, and how many entries in the memo use it (only
+/// changed under the memo's lock), so that it is counted once while any does.
 struct Ctx {
     ctx: LiveContext,
     weight: usize,
+    entries: AtomicUsize,
 }
 
 impl Ctx {
+    /// The weight is eight times the printed length: every element of the context's
+    /// maps, sets and vectors prints as at least two characters (`1,` or `[]`, and a
+    /// `u16` key with its separator as at least three), and is stored in at most 56
+    /// bytes, B-tree nodes being at least half full (`u16` keys beside 24-byte vectors).
     fn new(ctx: &LiveContext) -> Self {
         Self {
             ctx: ctx.clone(),
-            weight: format!("{ctx:?}").len(),
+            weight: 256 + 8 * format!("{ctx:?}").len(),
+            entries: AtomicUsize::new(0),
         }
     }
 }
@@ -67,12 +74,21 @@ impl Key {
             && self.ctx_b.ctx == *ctx_b
     }
 
-    /// About how many bytes the key holds, counting a shared context in full for each
-    /// key that uses it (which only overestimates).
+    /// About how many bytes the key holds apart from its contexts.
     fn weight(&self) -> usize {
-        let chunk =
-            |c: &BhavChunk| 64 + c.label.len() + c.instructions.len() * 12 + c.trailing.len();
-        256 + chunk(&self.a) + chunk(&self.b) + self.ctx_a.weight + self.ctx_b.weight
+        let chunk = |c: &BhavChunk| {
+            std::mem::size_of::<BhavChunk>()
+                + c.label.len()
+                + c.instructions.len() * std::mem::size_of::<Instruction>()
+                + c.trailing.len()
+        };
+        256 + chunk(&self.a) + chunk(&self.b)
+    }
+
+    /// Its contexts, each once.
+    fn contexts(&self) -> impl Iterator<Item = &Arc<Ctx>> {
+        let b = (!Arc::ptr_eq(&self.ctx_a, &self.ctx_b)).then_some(&self.ctx_b);
+        std::iter::once(&self.ctx_a).chain(b)
     }
 }
 
@@ -167,6 +183,7 @@ fn key_hash(
 struct Entry {
     hash: u64,
     key: Key,
+    /// [`Key::weight`].
     weight: usize,
     result: EquivResult,
 }
@@ -176,6 +193,7 @@ struct Memo {
     by_hash: BTreeMap<u64, Vec<Arc<Entry>>>,
     /// Oldest first.
     order: VecDeque<Arc<Entry>>,
+    /// The entries' weights and their distinct contexts' weights.
     weight: usize,
 }
 
@@ -196,19 +214,30 @@ impl Memo {
             .cloned()
     }
 
-    /// `ctx`, shared with a recent entry that has an equal one, or a new copy.
-    fn intern(&self, ctx: &LiveContext) -> Arc<Ctx> {
+    /// `ctx`, shared with a recent entry that has an equal one.
+    fn intern(&self, ctx: &LiveContext) -> Option<Arc<Ctx>> {
         self.order
             .iter()
             .rev()
             .take(RECENT)
             .flat_map(|e| [&e.key.ctx_a, &e.key.ctx_b])
             .find(|c| c.ctx == *ctx)
-            .map_or_else(|| Arc::new(Ctx::new(ctx)), Arc::clone)
+            .cloned()
+    }
+
+    /// The weight `entry` adds: its own and that of each context no entry uses yet.
+    fn added_weight(entry: &Entry) -> usize {
+        entry.weight
+            + entry
+                .key
+                .contexts()
+                .filter(|c| c.entries.load(Ordering::Relaxed) == 0)
+                .map(|c| c.weight)
+                .sum::<usize>()
     }
 
     fn insert(&mut self, entry: Entry) {
-        if entry.weight > MAX_WEIGHT / 16 {
+        if Self::added_weight(&entry) > MAX_WEIGHT / 16 {
             return;
         }
         let bucket = self.by_hash.entry(entry.hash).or_default();
@@ -219,15 +248,23 @@ impl Memo {
         }) {
             return;
         }
+        self.weight += Self::added_weight(&entry);
+        for c in entry.key.contexts() {
+            c.entries.fetch_add(1, Ordering::Relaxed);
+        }
         let entry = Arc::new(entry);
         bucket.push(Arc::clone(&entry));
-        self.weight += entry.weight;
         self.order.push_back(entry);
         while self.order.len() > MAX_ENTRIES || self.weight > MAX_WEIGHT {
             let Some(old) = self.order.pop_front() else {
                 break;
             };
             self.weight -= old.weight;
+            for c in old.key.contexts() {
+                if c.entries.fetch_sub(1, Ordering::Relaxed) == 1 {
+                    self.weight -= c.weight;
+                }
+            }
             if let Some(bucket) = self.by_hash.get_mut(&old.hash) {
                 bucket.retain(|e| !Arc::ptr_eq(e, &old));
                 if bucket.is_empty() {
@@ -250,31 +287,44 @@ pub(super) fn check_live_memoized(
     live: &LiveOptions,
 ) -> EquivResult {
     let hash = key_hash(a, ctx_a, b, ctx_b, live);
-    // A poisoned lock (a panic elsewhere mid-update) only turns the memo off.
-    let hit = MEMO
-        .lock()
-        .ok()
-        .and_then(|memo| memo.as_ref()?.get(hash, a, ctx_a, b, ctx_b, live));
-    if let Some(entry) = hit {
-        return entry.result.clone();
-    }
+    // A poisoned lock (a panic elsewhere mid-update) only turns the memo off. Contexts
+    // are shared with recent entries while the lock is held, and copied and weighed
+    // outside it.
+    let (shared_a, shared_b) = {
+        let Ok(memo) = MEMO.lock() else {
+            return check_bhav_live_equivalent(a, ctx_a, b, ctx_b, live);
+        };
+        let memo = memo.as_ref();
+        if let Some(entry) = memo.and_then(|m| m.get(hash, a, ctx_a, b, ctx_b, live)) {
+            return entry.result.clone();
+        }
+        (
+            memo.and_then(|m| m.intern(ctx_a)),
+            memo.and_then(|m| m.intern(ctx_b)),
+        )
+    };
     let result = check_bhav_live_equivalent(a, ctx_a, b, ctx_b, live);
+    let ctx_a = shared_a.unwrap_or_else(|| Arc::new(Ctx::new(ctx_a)));
+    let ctx_b = match shared_b {
+        Some(shared) => shared,
+        None if ctx_a.ctx == *ctx_b => Arc::clone(&ctx_a),
+        None => Arc::new(Ctx::new(ctx_b)),
+    };
+    let key = Key {
+        a: a.clone(),
+        ctx_a,
+        b: b.clone(),
+        ctx_b,
+        live: *live,
+    };
+    let entry = Entry {
+        hash,
+        weight: key.weight(),
+        key,
+        result: result.clone(),
+    };
     if let Ok(mut memo) = MEMO.lock() {
-        let memo = memo.get_or_insert_with(Memo::default);
-        let key = Key {
-            a: a.clone(),
-            ctx_a: memo.intern(ctx_a),
-            b: b.clone(),
-            ctx_b: memo.intern(ctx_b),
-            live: *live,
-        };
-        let entry = Entry {
-            hash,
-            weight: key.weight(),
-            key,
-            result: result.clone(),
-        };
-        memo.insert(entry);
+        memo.get_or_insert_with(Memo::default).insert(entry);
     }
     result
 }
@@ -366,9 +416,11 @@ mod tests {
         assert!(get(&memo, &last).is_some());
 
         let mut memo = Memo::default();
+        let ctx_weight = key(0).ctx_a.weight;
         for id in 0..40 {
-            memo.insert(entry(key(id), MAX_WEIGHT / 32));
+            memo.insert(entry(key(id), MAX_WEIGHT / 32 - ctx_weight));
         }
+        assert_eq!(memo.weight, accounted(&memo));
         assert!(memo.weight <= MAX_WEIGHT);
         assert_eq!(memo.order.len(), 32);
         // A key heavier than a sixteenth of the bound is never kept.
@@ -376,6 +428,55 @@ mod tests {
         assert_eq!(memo.order.len(), 32);
         let total: usize = memo.by_hash.values().map(Vec::len).sum();
         assert_eq!(total, memo.order.len());
+    }
+
+    /// The entries' weights plus each distinct context's once, worked out afresh.
+    fn accounted(memo: &Memo) -> usize {
+        let mut contexts: Vec<&Arc<Ctx>> = Vec::new();
+        for e in &memo.order {
+            for c in e.key.contexts() {
+                if !contexts.iter().any(|d| Arc::ptr_eq(d, c)) {
+                    contexts.push(c);
+                }
+            }
+        }
+        memo.order.iter().map(|e| e.weight).sum::<usize>()
+            + contexts.iter().map(|c| c.weight).sum::<usize>()
+    }
+
+    #[test]
+    fn a_shared_context_weighs_once_until_its_last_entry_goes() {
+        let big = LiveContext {
+            local_bcons: Some((0..4096).map(|i| (i, Vec::new())).collect()),
+            ..LiveContext::default()
+        };
+        let shared = Arc::new(Ctx::new(&big));
+        // Stored, the map takes at least its keys and vector headers; the weight is more.
+        assert!(shared.weight >= 4096 * (2 + std::mem::size_of::<Vec<i16>>()) * 2);
+        let keyed = |id: u16, ctx: &Arc<Ctx>| Key {
+            ctx_a: Arc::clone(ctx),
+            ctx_b: Arc::clone(ctx),
+            ..key(id)
+        };
+        let mut memo = Memo::default();
+        for id in 0..10 {
+            memo.insert(entry(keyed(id, &shared), 100));
+            assert_eq!(memo.weight, accounted(&memo));
+        }
+        assert_eq!(memo.weight, 10 * 100 + shared.weight);
+        assert_eq!(shared.entries.load(Ordering::Relaxed), 10);
+        // Fill the rest with light entries until the shared context's are all evicted.
+        for id in 10..(MAX_ENTRIES as u16 + 10) {
+            memo.insert(entry(key(id), 1));
+            assert!(memo.weight <= MAX_WEIGHT);
+        }
+        assert_eq!(shared.entries.load(Ordering::Relaxed), 0);
+        assert_eq!(memo.weight, accounted(&memo));
+        // A duplicate adds nothing.
+        let again = key(MAX_ENTRIES as u16 + 9);
+        let before = memo.weight;
+        memo.insert(entry(again, 1));
+        assert_eq!(memo.weight, before);
     }
 
     #[test]
@@ -393,14 +494,12 @@ mod tests {
     fn recent_contexts_are_shared() {
         let mut memo = Memo::default();
         memo.insert(entry(key(1), 1));
-        let shared = memo.intern(&LiveContext::default());
+        let shared = memo.intern(&LiveContext::default()).unwrap();
         assert!(Arc::ptr_eq(&shared, &memo.order[0].key.ctx_a));
         let other = LiveContext {
             my_attribute_count: LiveContext::default().my_attribute_count + 1,
             ..LiveContext::default()
         };
-        let fresh = memo.intern(&other);
-        assert!(!Arc::ptr_eq(&fresh, &memo.order[0].key.ctx_a));
-        assert!(fresh.ctx == other);
+        assert!(memo.intern(&other).is_none());
     }
 }

@@ -16,9 +16,10 @@
   changed.
 - **Builds on:** [Wave 6G-2](20261208-antics-v3-2-wave6g2-lifter-call-with-temps.md) §5,
   whose scratch-word demotion the verifier limits (§2.5 here).
-- **Bound:** no verdict changes. On the benchmark below, every live check returns what it
-  returned on main, and the lifted output is byte-identical to main's, behavioral and
-  strict.
+- **Bound:** the speedups change no verdict. The scratch-pointer relaxation (§2.5) can only
+  turn `Inconclusive` into `Equivalent` where the VM proves it. On the benchmark below, every
+  live check returns what it returned on main, and the lifted output is byte-identical to
+  main's, behavioral and strict.
 
 ## 1. Problem
 
@@ -115,10 +116,18 @@ environment or global state, and iterates only ordered maps, so its verdict is a
 these inputs. That holds across objects and threads too. Two objects share a verdict only when
 they pass the same trees in the same contexts, so nothing an object assumes reaches another.
 
-It keeps at most 2,048 verdicts and about 64 MiB of keys, estimated with each context's
-printed size, and drops the oldest first. A key over 4 MiB is not kept. Contexts equal to one
-of the newest 8 entries' are shared rather than copied. A poisoned lock turns the memo off.
-The lookup does not hold the lock while checking.
+It keeps at most 2,048 verdicts and at most 64 MiB of keys, and drops the oldest first. A
+context's weight is eight times its printed length. Every element of its maps, sets and
+vectors prints as at least two characters, and is stored in at most 56 bytes, since B-tree
+nodes are at least half full. A new key that would add over 4 MiB is not kept.
+
+A context equal to one of the newest 8 entries' contexts is shared rather than copied. It is
+weighed once while any entry uses it, and its weight is freed with the last entry that
+uses it.
+
+The lock is held only for the lookup, the search for contexts to share, and the insert. The
+check itself, copying the key and weighing new contexts all happen outside it. A poisoned
+lock turns the memo off.
 
 ### 2.5 Part B: the scratch-pointer check
 
@@ -164,34 +173,69 @@ run no tree, remove no object and leave `scratch_ptrs` alone:
 The state before them is now compared only where it can show: after them, and at their
 fault exits.
 
-On the benchmark this changes no verdict. Each of these primitives can fault, and the lift
-observes the state at fault exits (`observe_fault_scratch_pointer`), so the difference moves
-to the fault exit. Where Action String follows, the next difference is the frame word itself,
-which its `$Local` formatting may read. So the 6G-2 demotions stay blocked for reasons the
-lift cannot remove. The relaxation shows only under `--ignore-fault-scratch-pointer`.
+Under the default options, the state before them still shows at their fault exits. So the
+relaxation applies where both trees enter the primitive in the same state, and only one
+sets it again after. That is the case where one tree has a test after the primitive that
+the other leaves out.
+
+The 6G-2 demotion is the other case: the scratch word's test before the primitive is deleted.
+The two trees then enter in different states, and each of these primitives can fault, so the
+lift's `observe_fault_scratch_pointer` still sees the difference there. Where Action String
+follows, the next difference is the frame word itself, which its `$Local` formatting may
+read. So the 6G-2 demotions stay blocked for reasons the verifier cannot remove, and on the
+benchmark the relaxation changes no verdict. Without the fault exit observed
+(`--ignore-fault-scratch-pointer`), it covers the demotion case too.
 
 The new integration test `primitives_that_never_read_the_scratch_pointer_pass_its_state_on`
 checks both directions:
 
-- **Positive:** for 6, 23, 41, 49 and 50, a test before the primitive is `Equivalent` with
-  the fault exit unobserved, and `Inconclusive` with it observed. Without the change in
-  `scratch_effect`, the positive assertion fails.
+- **Positive:** for 6, 23, 41, 49 and 50:
+  - a test before the primitive in one tree only is `Equivalent` with the fault exit
+    unobserved, and `Inconclusive` with it observed;
+  - a test after the primitive in one tree only, both testing before it, is `Equivalent`
+    under the default behavioral options.
+
+  Without the change in `scratch_effect`, the positive assertions fail.
 - **Negative:** Remove 18, UI Effect 34, Animate Sim 44 and a call stay `Inconclusive`.
 
 ## 3. Results
 
-TIMINGS
+The benchmark was run three times, main and the branch back to back each time, with the
+`sims-antics` release binary at `-j4`. The third round used the final branch, after review.
+The machine was shared with other work (load average 60 to 170), so wall times are noisy;
+user CPU is steadier.
 
-Live-check time, from timing each call on the benchmark (machine shared with other work, so
-the per-call totals are noisy but in step with the profile):
+| benchmark | main wall | branch wall | main user | branch user |
+|---|---:|---:|---:|---:|
+| behavioral, round 1 | 97.7 s | 87.3 s | 135.5 s | 110.2 s |
+| behavioral, round 2 | 67.0 s | 54.7 s | 126.6 s | 100.7 s |
+| behavioral, round 3 | 66.7 s | 56.8 s | 130.7 s | 102.7 s |
+| **behavioral, mean** | **77.1 s** | **66.3 s (−14%)** | **130.9 s** | **104.5 s (−20%)** |
+| strict, round 1 | 57.8 s | 36.0 s | 100.1 s | 80.1 s |
+| strict, round 2 | 42.9 s | 44.7 s | 97.6 s | 83.6 s |
+| strict, round 3 | 45.0 s | 39.1 s | 103.0 s | 88.8 s |
+| **strict, mean** | **48.6 s** | **39.9 s (−18%)** | **100.2 s** | **84.2 s (−16%)** |
+
+In every round, the branch's lifted directories and its summary log are byte-identical to
+main's, behavioral and strict (`diff -rq`, `cmp`).
+
+The open pack is too small for the changes to show (10 runs each, mean):
+
+| command | main wall | branch wall | main user | branch user |
+|---|---:|---:|---:|---:|
+| `sims-antics verify open-pack` (99/99) | 0.32 s | 0.36 s | 0.26 s | 0.26 s |
+| `sims-antics test open-pack` (604/604) | 1.08 s | 1.03 s | 0.77 s | 0.74 s |
+
+Time in the live checker alone, summed over its calls, from a build (not committed) that
+timed each call. It is noisy like the rest, but in step with the profiles:
 
 | | main | branch |
 |---|---:|---:|
 | behavioral | 47.4 s | 18.1 s |
 | strict | 36.5 s | 7.8 s |
 
-Both runs return the same verdict and reason (first 90 characters) for every call. The
-lifted directories and summaries are byte-identical to main's.
+The instrumented builds returned the same verdict and reason (first 90 characters) for every
+call as main.
 
 ## 4. Rejected
 
@@ -210,9 +254,14 @@ lifted directories and summaries are byte-identical to main's.
 ## 5. Tests
 
 - `verify::live::conditions::tests::path_cond_extension_matches_full_solve` (§2.1 to §2.3).
+  It keeps up to four sibling branches alive, each with literals of its own, and switches
+  between them. Each one's literals, index and facts are checked again at the end, so
+  nothing one branch adds may reach the others.
 - `verify::memo::tests`:
   - every input takes part in a match;
   - bounded eviction by count and by weight, and keys over the bound are not kept;
+  - a shared context is weighed once, its weight is freed with its last entry, and a
+    context's weight covers what it stores;
   - the hash is a function of the inputs;
   - contexts are shared.
 - `live_equiv::live::primitives_that_never_read_the_scratch_pointer_pass_its_state_on`

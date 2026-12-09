@@ -709,17 +709,71 @@ mod tests {
         (atom, rng.next(2) == 0)
     }
 
+    /// Checks `cond`'s kept facts against solving it again, and its index of first values
+    /// against a scan. Returns whether every literal since the facts last solved extended
+    /// them, and whether that crossed [`Delta::MAX`] into a copy of the facts.
+    fn check(cond: &PathCond, interner: &Interner, probe: Atom) -> (bool, bool) {
+        let extends = cond.solved.borrow().as_ref().is_some_and(|s| {
+            let mut delta = s.delta.clone();
+            s.n < cond.len()
+                && cond[s.n..]
+                    .iter()
+                    .all(|&l| match s.facts.extension(l, interner, &delta) {
+                        None => false,
+                        Some(Extension::Same) => true,
+                        Some(Extension::Range(sym, r)) => {
+                            delta.ranges.push((sym, r));
+                            true
+                        }
+                        Some(Extension::Other(a, v)) => {
+                            delta.others.push((a, v));
+                            true
+                        }
+                    })
+        });
+        // The index of first values agrees with a scan, for atoms in the condition (some
+        // taken both ways) and others.
+        let probes: Vec<Atom> = cond.iter().rev().step_by(5).map(|&(a, _)| a).collect();
+        for atom in probes.into_iter().chain([probe]) {
+            let scan = cond.iter().find(|(a, _)| *a == atom).map(|&(_, v)| v);
+            assert_eq!(cond.find(atom), scan);
+        }
+        let mut solved = cond.solved.borrow_mut();
+        let delta_before = solved.as_ref().map_or(0, |s| s.delta.len());
+        let got = cond
+            .bring_up_to_date(&mut solved, interner)
+            .map(|s| s.facts.with(s.delta.clone()));
+        // Changes past `Delta::MAX` were made to a copy of the facts.
+        let merged = extends
+            && solved
+                .as_ref()
+                .is_some_and(|s| s.delta.len() < delta_before);
+        drop(solved);
+        let want = Facts::solve(cond, interner);
+        assert_eq!(
+            format!("{got:?}"),
+            format!("{want:?}"),
+            "condition {:?}",
+            &**cond
+        );
+        (extends, merged)
+    }
+
     /// The facts [`PathCond`] keeps, extended literal by literal, are what solving the
     /// whole condition again finds, on every prefix of many random conditions (forked
-    /// and read at random points, mostly over leaves, so the extension applies).
+    /// and read at random points, mostly over leaves, so the extension applies). The
+    /// branches of a split live on side by side and take different literals, so nothing
+    /// one adds to the facts or the index it shares may reach the other.
     #[test]
     fn path_cond_extension_matches_full_solve() {
         let mut interner = Interner::new();
         let vals = symbols(&mut interner);
         let mut rng = Lcg(0x5eed);
-        let (mut extended, mut checked, mut merged) = (0, 0, 0);
+        let (mut extended, mut checked, mut merged, mut siblings_checked) = (0, 0, 0, 0);
         for _ in 0..3000 {
             let mut cond = PathCond::default();
+            // Other branches, with the literals each must still hold.
+            let mut siblings: Vec<(PathCond, Vec<(Atom, bool)>)> = Vec::new();
             let mode = rng.next(3);
             let len = if mode == 2 {
                 rng.next(120) + 40
@@ -739,60 +793,37 @@ mod tests {
                     continue;
                 }
                 if rng.next(4) == 0 {
-                    cond = cond.fork();
+                    // The other branch takes a literal of its own and waits.
+                    let mut other = cond.fork();
+                    other.push(literal(&mut rng, &vals, mode));
+                    let literals = other.to_vec();
+                    if siblings.len() == 4 {
+                        siblings.remove(0);
+                    }
+                    siblings.push((other, literals));
                 }
-                // Whether every literal since the facts last solved extends them.
-                let extends = cond.solved.borrow().as_ref().is_some_and(|s| {
-                    let mut delta = s.delta.clone();
-                    s.n < cond.len()
-                        && cond[s.n..].iter().all(|&l| {
-                            match s.facts.extension(l, &interner, &delta) {
-                                None => false,
-                                Some(Extension::Same) => true,
-                                Some(Extension::Range(sym, r)) => {
-                                    delta.ranges.push((sym, r));
-                                    true
-                                }
-                                Some(Extension::Other(a, v)) => {
-                                    delta.others.push((a, v));
-                                    true
-                                }
-                            }
-                        })
-                });
-                // The index of first values agrees with a scan, for atoms in the condition
-                // (some taken both ways) and others.
-                let probes: Vec<Atom> = cond.iter().rev().step_by(5).map(|&(a, _)| a).collect();
-                for atom in probes.into_iter().chain([literal(&mut rng, &vals, mode).0]) {
-                    let scan = cond.iter().find(|(a, _)| *a == atom).map(|&(_, v)| v);
-                    assert_eq!(cond.find(atom), scan);
+                if !siblings.is_empty() && rng.next(8) == 0 {
+                    // Carry on down a waiting branch instead.
+                    let i = rng.next(siblings.len() as u64) as usize;
+                    let literals = cond.to_vec();
+                    let (other, _) =
+                        std::mem::replace(&mut siblings[i], (std::mem::take(&mut cond), literals));
+                    cond = other;
                 }
-                let mut solved = cond.solved.borrow_mut();
-                let delta_before = solved.as_ref().map_or(0, |s| s.delta.len());
-                let got = cond
-                    .bring_up_to_date(&mut solved, &interner)
-                    .map(|s| s.facts.with(s.delta.clone()));
-                // Changes past `Delta::MAX` were made to a copy of the facts.
-                merged += usize::from(
-                    extends
-                        && solved
-                            .as_ref()
-                            .is_some_and(|s| s.delta.len() < delta_before),
-                );
-                drop(solved);
-                let want = Facts::solve(&cond, &interner);
-                assert_eq!(
-                    format!("{got:?}"),
-                    format!("{want:?}"),
-                    "condition {:?}",
-                    &*cond
-                );
+                let (extends, crossed) = check(&cond, &interner, literal(&mut rng, &vals, mode).0);
+                merged += usize::from(crossed);
                 checked += 1;
                 extended += usize::from(extends);
+            }
+            for (other, literals) in &siblings {
+                assert_eq!(&**other, &literals[..]);
+                check(other, &interner, literal(&mut rng, &vals, mode).0);
+                siblings_checked += 1;
             }
         }
         // The extension is exercised, not only the fallback.
         assert!(extended > checked / 10, "{extended} of {checked}");
         assert!(merged > 100, "{merged}");
+        assert!(siblings_checked > 1000, "{siblings_checked}");
     }
 }

@@ -399,6 +399,29 @@ fn primitives_that_never_read_the_scratch_pointer_pass_its_state_on() {
         let (a, b) = pair(opcode);
         assert_inconclusive(&live_with(&a, &b, &ctx, &lenient));
     }
+
+    // With the fault exit observed (the default), the state still passes through when it
+    // is the same going in: both trees test before the primitive, and only one tests
+    // again after it.
+    let behavioral = LiveOptions {
+        behavioral: true,
+        ..LiveOptions::default()
+    };
+    let same_going_in = |opcode: u16| {
+        let ops = [0; 8];
+        (
+            tree(4096, 0, 0, vec![test(1), prim(opcode, ops, T, T)]),
+            tree(4096, 0, 0, vec![test(1), prim(opcode, ops, 2, 2), test(T)]),
+        )
+    };
+    for opcode in [6, 23, 41, 49, 50] {
+        let (a, b) = same_going_in(opcode);
+        assert_equivalent(&live_with(&a, &b, &ctx, &behavioral));
+    }
+    for opcode in [18, 34, 44, 0x1000] {
+        let (a, b) = same_going_in(opcode);
+        assert_inconclusive(&live_with(&a, &b, &ctx, &behavioral));
+    }
 }
 
 #[test]
