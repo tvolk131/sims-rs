@@ -233,6 +233,66 @@ fn a_binding_the_relationship_or_else_arm_reads_keeps_its_earlier_meaning() {
     );
 }
 
+// Sol review: where a numbered raw branch counts nodes, `get()` keeps its copy, so the jump
+// lands where it did before this wave.
+#[test]
+fn get_keeps_its_copy_where_numbered_raw_jumps_count_nodes() {
+    let raw = "self.n = 5;\n        raw { random(temp[2], 1) -> true: 4, false: 4; }\n        ";
+    for read in [
+        "let x = Rel::from_me().get();\n        self.n = x;",
+        "let mut x: i16 = 0;\n        x = Rel::from_me().get();\n        self.n = x;",
+    ] {
+        let lines = t_lines(&obj("", &format!("{raw}{read}\n        self.n += 1;")));
+        assert!(
+            lines.iter().any(|l| l.contains("__rel")),
+            "{read}: the copy is dropped\n{}",
+            lines.join("\n")
+        );
+        // Without the numbered jump the read goes straight into the binding.
+        let lines = t_lines(&obj("", &format!("self.n = 5;\n        {read}")));
+        assert!(
+            lines.iter().all(|l| !l.contains("__rel")),
+            "{read}\n{}",
+            lines.join("\n")
+        );
+    }
+}
+
+// Sol review: a binding typed other than `i16`, or named `Rel`, keeps `get()`'s value lowering.
+#[test]
+fn a_binding_typed_other_than_i16_or_named_rel_keeps_get_s_value_lowering() {
+    for body in [
+        "let id: ObjectId = Rel::from_me().get();\n        obj.attr[0] = id;",
+        "let Rel = Rel::from_me().get();\n        obj.attr[0] = Rel;",
+    ] {
+        let lines = t_lines(&obj("", body));
+        assert!(
+            lines.iter().any(|l| l.contains("__rel")),
+            "{body}\n{}",
+            lines.join("\n")
+        );
+    }
+    // The `try_get()` forms have no other lowering: refused.
+    for body in [
+        "let Rel = Rel::from_me().try_get()?;\n        obj.attr[0] = Rel;",
+        "let Some(Rel) = Rel::from_me().try_get() else { return false; };\n        obj.attr[0] = Rel;",
+        "if let Some(Rel) = Rel::from_me().try_get() { obj.attr[0] = Rel; }",
+    ] {
+        expect_err(&obj("", body), "binds 'Rel' before the read");
+    }
+}
+
+// Sol review: `?` on `try_get()` in a helper returning no `Option` is refused, as `?` on a
+// helper's `Option` is there; only a tree body takes the error exit.
+#[test]
+fn try_get_question_mark_in_a_helper_returning_no_option_is_refused() {
+    let helper = "    fn daily(&self) -> i16 {\n        let v = Rel::from_me().try_get()?;\n        v\n    }";
+    expect_err(
+        &obj(helper, "self.n = self.daily();"),
+        "cannot use '?' on 'Option<i16>' in a function that returns 'i16'",
+    );
+}
+
 // ---- is_using_stack_obj -------------------------------------------------------------------------
 
 #[test]
@@ -263,6 +323,51 @@ fn is_using_stack_obj_is_refused_where_me_is_an_object() {
         "    #[bhav(id = 4301)]\n    fn own(&mut self) -> bool {\n        is_using_stack_obj()\n    }\n\n    #[bhav(id = 4300)]",
     );
     expect_err(&src, "in an object's own tree 'me' is the object");
+}
+
+// Sol review: opcode 37 runs on a person, whichever it asks about. A hook reaching it through
+// a functional runs it on the object.
+#[test]
+fn a_hook_reaching_is_using_stack_obj_is_refused() {
+    for read in ["is_using_stack_obj()", "is_using_stack_obj(who)"] {
+        let functional = format!(
+            "    #[functional(prep)]\n    fn prep(&mut self, sim: &mut Sim) {{\n        let who: ObjectId = sim.id;\n        if {read} {{ self.n = 1; }}\n    }}"
+        );
+        let hooked = obj(&functional, "").replace(
+            "    const GUID: u32 = 0x7F40_0711;",
+            "    const GUID: u32 = 0x7F40_0711;\n\n    fn init(&mut self) {\n        self.run_functional(prep);\n    }",
+        );
+        expect_err(&hooked, "runs on the object, which is no person");
+        // A Sim's tree dispatching it runs it on the Sim.
+        crate::v2_helpers::try_compile(&obj(&functional, "self.run_functional(prep);"))
+            .unwrap_or_else(|e| panic!("{read}: {e}"));
+    }
+}
+
+// Sol review: a person that is statically none is native error 0x1c.
+#[test]
+fn is_using_stack_obj_of_no_person_is_refused() {
+    expect_err(
+        &obj("", "if is_using_stack_obj(self) { obj.attr[0] = 1; }"),
+        "'self' is this object, which is no person",
+    );
+    for id in ["0", "-1"] {
+        expect_err(
+            &obj(
+                "",
+                &format!("if is_using_stack_obj({id}) {{ obj.attr[0] = 1; }}"),
+            ),
+            "an object ID of 0 or less names no object",
+        );
+    }
+}
+
+// Sol review: the primitive only reads, so `sim: &Sim` is enough.
+#[test]
+fn is_using_stack_obj_only_reads_the_sim() {
+    let src = obj("", "if is_using_stack_obj() { obj.attr[0] = 1; }")
+        .replace("sim: &mut Sim", "sim: &Sim");
+    crate::v2_helpers::try_compile(&src).unwrap_or_else(|e| panic!("{e}"));
 }
 
 // ---- Headline::local on an object handle -------------------------------------------------------
@@ -336,6 +441,23 @@ fn a_non_person_object_keeps_refusing_person_words_on_self() {
     let err =
         crate::v2_helpers::try_compile(&src).expect_err("a non-person object has no person words");
     assert!(err.contains("visitor_kind"), "{err}");
+}
+
+// Sol review: a person object's own state named as a group keeps the name.
+#[test]
+fn a_person_object_s_state_named_as_a_group_keeps_its_name() {
+    let src = person("self.skill.creativity = 8;")
+        .replace("struct Walker {}", "struct Walker {\n    skill: i16,\n}");
+    let err = crate::v2_helpers::try_compile(&src).expect_err("'skill' is the object's state");
+    assert!(err.contains("self.skill.creativity"), "{err}");
+    let src = person("self.skill = 8;")
+        .replace("struct Walker {}", "struct Walker {\n    skill: i16,\n}");
+    let lines = tree_lines(&air(&src), "init tree");
+    assert!(
+        lines.iter().any(|l| l.contains("attr[0] := 8")),
+        "{}",
+        lines.join("\n")
+    );
 }
 
 // ---- interface event ownership ------------------------------------------------------------------

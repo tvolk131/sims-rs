@@ -299,14 +299,11 @@ impl TreeLowerer<'_> {
     }
 
     /// Refuses `?` on an `Option<ty>` outside a function returning `Option`, as Rust does.
-    fn check_option_try(&self, span: Span, ty: &ValueType) -> Result<()> {
+    pub(super) fn check_option_try(&self, span: Span, ty: &ValueType) -> Result<()> {
         if self.option_try_returns_none() {
             return Ok(());
         }
-        let option_tree = self.inline_call_stack.is_empty()
-            && (self.tuple_return.is_some()
-                || self.value_return.as_ref().is_some_and(|abi| abi.option));
-        if option_tree {
+        if self.inline_call_stack.is_empty() && self.option_tree() {
             // A tree body's `?` on a tree call takes the error exit (corpus trees rely on it),
             // so `?` on a helper's `Option` there would read two ways: refuse it for now.
             return Err(Error::at(
@@ -325,6 +322,18 @@ impl TreeLowerer<'_> {
                 self.innermost_return_display()
             ),
         ))
+    }
+
+    /// Whether the tree (outside any helper) returns an `Option` or a tuple.
+    fn option_tree(&self) -> bool {
+        self.tuple_return.is_some() || self.value_return.as_ref().is_some_and(|abi| abi.option)
+    }
+
+    /// Whether `?` on a built-in's `Option` (`try_get()?`) takes the error exit: in a tree
+    /// body that returns neither an `Option` nor a tuple, as a tree's `?` does. In a helper,
+    /// or such a tree, it follows [`Self::check_option_try`].
+    pub(super) fn option_try_is_error_exit(&self) -> bool {
+        self.inline_call_stack.is_empty() && !self.option_tree()
     }
 
     /// How the innermost function (a helper, else the tree) declares its return, for

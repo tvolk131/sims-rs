@@ -241,7 +241,10 @@ impl<'a> TreeLowerer<'a> {
                             "'sim' is not available in init/main (object lifecycle context)",
                         ));
                     }
-                    let person_self = self.self_is_person(rname);
+                    // A person object's own state of the group's name keeps it: `self.<state>`
+                    // names the state, whose value has no fields.
+                    let person_self =
+                        self.self_is_person(rname) && !self.env.states.contains_key(group.as_str());
                     if person_self {
                         self.check_self_readable(rname, *rspan)?;
                     }

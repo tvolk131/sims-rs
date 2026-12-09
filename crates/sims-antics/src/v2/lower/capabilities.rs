@@ -872,6 +872,15 @@ impl<'a> Walker<'a, '_> {
             // In a Sim's tree it writes the object's graphic (`stack.data[0]`), which the
             // receiver governs.
             Some("set_graphic") if self.sim_unit => true,
+            // Test Sim Interacting With only reads, but runs on a person: on a runner that is
+            // no person it is native error 0x05, whichever person it asks about (`sims-vm`
+            // `primitives/interacting.rs`). A person need, as a person cell is.
+            Some("is_using_stack_obj") => {
+                if self.out.person.is_none() {
+                    self.out.person = Some(span);
+                }
+                true
+            }
             _ => false,
         };
         if let Some(name) = self.tree_callee(callee) {
@@ -1432,7 +1441,7 @@ fn check_person_runners(
         return Err(Error::at(
             at,
             format!(
-                "{} runs on the object, which is no person, but this call reaches a tree that reads or writes a person cell of its runner ('me.person[N]', a named person word, a skill or trait): call it from a Sim's tree or interaction",
+                "{} runs on the object, which is no person, but this call reaches a tree that reads or writes a person cell of its runner ('me.person[N]', a named person word, a skill or trait) or asks 'is_using_stack_obj()' of it: call it from a Sim's tree or interaction",
                 u.display
             ),
         ));

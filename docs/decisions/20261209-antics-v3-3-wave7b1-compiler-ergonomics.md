@@ -6,10 +6,10 @@
 - **Scope:**
   - **A person object's own engine words through `self`** (§2): `v2/lower/{mod, tree,
     lvalue}.rs`, `v2/lower/object/expand.rs`, `v2/lower/incremental/trial.rs`.
-  - **Primitive builders** (§3): `v2/lower/{builtins, prim_table}.rs`,
+  - **Primitive builders** (§3): `v2/lower/{builtins, prim_table, capabilities}.rs`,
     `v2/lower/builders/effects.rs`.
   - **Value forms of `Rel`'s out-parameter terminals** (§4): `v2/lower/stmt.rs`,
-    `v2/lower/stmt/rel_value.rs` (new).
+    `v2/lower/stmt/{rel_value (new), option_helper}.rs`.
   - **Tests:** `sims-antics` `tests/integration/v3_3_wave7b1_compiler_ergonomics.rs`.
 - **Builds on:** [Wave 7A-1](20261209-antics-v3-3-wave7a1-option-try-and-fields.md) (`Option`
   helpers, `?` returning `None`, the engine-word audit of §3 there).
@@ -60,7 +60,9 @@ self_is_person`, `lvalue.rs` `my_person_cell`). The same applies to `self.motive
 `self.skill.x` and `self.personality.x`, which resolve to the `my.` groups.
 
 - **Precedence:** states and object data words keep precedence over person words, so no
-  existing name changes meaning.
+  existing name changes meaning. That includes the groups: a state named `skill`, `motive`
+  or `personality` keeps `self.skill.x` an error (a state's value has no fields), not the
+  engine group (review finding 5).
 - **Typing:** a word keeps its type. Strict enums (`gender_kind`, `posture`) refuse
   arithmetic, as they do for `sim.`.
 - **Other objects:** a non-person object still refuses person words on `self`.
@@ -92,10 +94,17 @@ of a `raw { }` block.
   Interacting With (opcode 37), which had no typed form. It asks whether the running person,
   or the person whose object ID `person` holds, lists the stack object among the objects it
   uses (`primitives/interacting.rs`). It builds `test_sim_interacting_with()` /
-  `test_sim_interacting_with(<person>)`, the same `.air` text as the raw sites. The engine
-  raises a native error when `me` is not a person, so the call is refused in an object's own
-  tree unless the object is a person (§2.1). `person` may be an object handle or an `i16`
-  object ID. That covers 25 of the 43 lines. The 18 that carry dead operand bytes (`pad(1: 0x07)`, or eight `0xff`
+  `test_sim_interacting_with(<person>)`, the same `.air` text as the raw sites. `person` may
+  be an object handle or an `i16` object ID. That covers 25 of the 43 lines.
+  - **Where `me` is no person:** the primitive raises native error 0x05 whenever `me` is not
+    a person, whichever person it asks about. So it is refused in an object's own tree unless
+    the object is a person (§2.1), and the capability pass counts it as a person need, as a
+    person cell is: a lifecycle hook that reaches it (through a tree call or a
+    `run_functional` dispatch) is refused (review finding 2).
+  - **A person that is statically none:** `is_using_stack_obj(self)` on an object that is no
+    person, or a constant ID of 0 or less, is native error 0x1c, and refused (finding 6).
+  - **Contexts:** it only reads, so a Sim tree may call it with `sim: &Sim` (finding 7).
+  - **The raw lines left:** the 18 that carry dead operand bytes (`pad(1: 0x07)`, or eight `0xff`
   bytes, which the engine reads only when byte 0 is 1) stay raw.
 - **`take_interface_events()` / `release_interface_events()`** (11 sites). This is opcode 10
   (`.air` `tutorial(mode)`), which had no typed form. Mode 0 takes ownership of interface
@@ -152,8 +161,9 @@ with no scratch local and the same bytes by construction (each pair is tested eq
 | --- | --- |
 | `let [mut] x[: T] = Rel::..().get();` | `let [mut] x: T; Rel::..().get(&mut x);` (`T` defaults to `i16`; `#[slot(N)]` is kept) |
 | `x = Rel::..().get();` (`x` an `i16` local) | `Rel::..().get(&mut x);` |
-| `let x = Rel::..().try_get()?;` in a tree | `let x: i16; Rel::..().try_get(&mut x)?;` (the error exit) |
+| `let x = Rel::..().try_get()?;` in a tree body | `let x: i16; Rel::..().try_get(&mut x)?;` (the error exit) |
 | `let x = Rel::..().try_get()?;` in a helper returning `Option` | `let x: i16; if !Rel::..().try_get(&mut x) { return None; }`, as `try_lock()?` does there (7A-1) |
+| `let x = Rel::..().try_get()?;` in a helper returning anything else | refused, as `?` on a helper's `Option` is there (7A-1 `check_option_try`; finding 4) |
 | `let Some(x) = Rel::..().try_get() else { B };` | `let x: i16; if !Rel::..().try_get(&mut x) { B }` (`B` must diverge, as before) |
 | `if let Some(x) = Rel::..().try_get() { A } else { B }` | `{ let x: i16; if Rel::..().try_get(&mut x) { A } else { B } }` (the binding ends with the `if`) |
 
@@ -168,11 +178,27 @@ the only path into `B` (or `None`, or the error exit), where `x` is not in scope
 `let .. else` / `if let .. else` arm see the name's *earlier* binding. The desugar binds the
 new one first. So:
 
-- `get()` keeps its scratch-local lowering when an argument names the binding.
+- `get()` keeps its scratch-local lowering when an argument names the binding, or the
+  binding is named `Rel` (it would shadow the noun before the call names it; finding 3).
 - The `try_get()` patterns, which have no other lowering, are refused with "binds 'x' before
   the read, so the 'else' arm would see the new 'x'".
 - `Rel::..().legacy()` writes into a parameter, so it keeps its explicit `&mut param[N]`
   form.
+
+**Where `get()` keeps its copy** (review findings 1 and 3). The `get()` forms are the only
+ones that had a lowering before this wave, so they fall back to it wherever dropping the copy
+could change existing code:
+
+- **A kept layout.** A numbered raw branch target (`raw { .. -> true: 4 }`) counts nodes, so
+  removing the copy node moves the jump. `get()` keeps its copy wherever calls stage in the
+  copying form (`TreeLowerer::copy_staging`: a kept layout, an explicit `kind`, a `#[temp]`
+  loop, global 34, frame-word text). Elsewhere the rewrite counts as a staging in place, so
+  `finish` lowers the object again without it where the result turns out observable, as for
+  any in-place call staging.
+- **A binding typed other than `i16`.** `let id: ObjectId = Rel::..().get();` converts the
+  read through its scratch local; the node's value operand must be an `i16` cell.
+
+The `try_get()` forms are new syntax, so they have no earlier node layout to keep.
 
 The corpus has no `= Rel::..().get()` right-hand side and no zero-argument `try_get()`, so it
 is unchanged (§5). The 210 `get(&mut x)` and 89 `try_get(&mut x)` sites are 7B-2's to rewrite.
@@ -224,6 +250,7 @@ is unchanged (§5). The 210 `get(&mut x)` and 89 `try_get(&mut x)` sites are 7B-
   - each §4.1 form against its written-out form (byte-equal), including `#[slot]`, `mut`,
     the `Option` helper's `None` and the tree's error exit;
   - the shadowing fallback and refusals, and the `let .. else` divergence check;
+  - each review finding in §6;
   - `is_using_stack_obj` (its `.air`, and its refusal where `me` is an object);
   - `Headline::local` on an object handle (byte-equal to an `i16` local);
   - the interface-event builtins;
@@ -232,7 +259,25 @@ is unchanged (§5). The 210 `get(&mut x)` and 89 `try_get(&mut x)` sites are 7B-
 
 ## 6. Review
 
-*(Filled in after the review round.)*
+One Sol (GPT-6.2, high) round. Each finding is fixed and has a regression test in
+`v3_3_wave7b1_compiler_ergonomics`:
+
+| # | Finding | Fix | Test |
+| --- | --- | --- | --- |
+| 1 | High: dropping `get()`'s copy moves a numbered raw jump target (a VM test went from `n == 1` to `n == 6`) | `get()` keeps its copy where calls stage in the copying form, and counts as a staging in place elsewhere (§4.1) | `get_keeps_its_copy_where_numbered_raw_jumps_count_nodes` |
+| 2 | High: a hook dispatching a functional that calls `is_using_stack_obj()` faults (native 0x05) | a person need in the capability pass (§3.1) | `a_hook_reaching_is_using_stack_obj_is_refused` |
+| 3 | Medium: `let Rel = Rel::..().get()` shadowed the noun; `let id: ObjectId = ..get()` was refused | both keep `get()`'s value lowering; the `try_get()` forms refuse a `Rel` binding (§4.1) | `a_binding_typed_other_than_i16_or_named_rel_keeps_get_s_value_lowering` |
+| 4 | Medium: `try_get()?` in a helper returning `i16` took the error exit | refused there, as `?` on a helper's `Option` is (§4.1) | `try_get_question_mark_in_a_helper_returning_no_option_is_refused` |
+| 5 | Medium: a person object's state `skill` let `self.skill.x` reach the engine group | the state keeps the name (§2.1) | `a_person_object_s_state_named_as_a_group_keeps_its_name` |
+| 6 | Medium: `is_using_stack_obj(self)` / `(0)` on an object that is no person (native 0x1c) | refused (§3.1) | `is_using_stack_obj_of_no_person_is_refused` |
+| 7 | Low: `is_using_stack_obj()` asked for `sim: &mut Sim` | read-only (§3.1) | `is_using_stack_obj_only_reads_the_sim` |
+
+Sol found no problem with `#[slot]`, shadowing in the arguments or `else` arm, closures,
+guarded `break` / `continue`, match arms, nested `Option` helpers, `#[temp]`,
+`Headline::local(ObjectId)` or the interface-event transitions.
+
+`try_lock()?` in a helper returning no `Option` still takes the error exit (7A-1); finding 4
+makes `try_get()?` stricter than that. §7 lists aligning the two.
 
 ## 7. Follow-ups
 
@@ -241,6 +286,9 @@ is unchanged (§5). The 210 `get(&mut x)` and 89 `try_get(&mut x)` sites are 7B-
 - **Wave 7B-3 (lint):** propose the §4.1 forms where a `get(&mut x)` / `try_get(&mut x)`
   binds a fresh local, byte-checked as the other proposals are.
 - A `SetToNext::..().first()` value for the one-step `if let` (§4.2).
+- `try_lock()?` in a helper returning no `Option` takes the error exit, where `try_get()?`
+  is refused (§6, finding 4). Refusing it too would align them, as a separate change with its
+  own corpus check.
 - `let Some(x) = h() else { .. }` on an `Option` helper builds a `Some` local, a loop wrapper
   and an empty `if 1 == 0 {}` (§4.2). Tightening that would make `std::rel` `Option` helpers
   zero-scratch.

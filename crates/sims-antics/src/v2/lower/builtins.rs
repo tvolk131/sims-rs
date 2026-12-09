@@ -800,8 +800,12 @@ impl<'a> TreeLowerer<'a> {
     /// Interacting With, whether the running person, or the person whose object ID `person`
     /// holds, lists the stack object among the objects it uses (`sims-vm`
     /// `primitives/interacting.rs`: operand byte 0 is 1 with an operand at bytes 1..=3, 0 for
-    /// the running person). The primitive raises a native error when `me` is no person, so an
-    /// object's own tree (`me` the object) may call it only when the object is a person.
+    /// the running person). The primitive raises native error 0x05 when `me` is no person,
+    /// whichever person it asks about, so an object's own tree (`me` the object) may call it
+    /// only when the object is a person, and a tree that calls it needs a person runner
+    /// (`capabilities.rs`), as one that names a person cell does. A `person` that is
+    /// statically none (`self` of an object that is no person, a constant ID of 0 or less) is
+    /// native error 0x1c, and refused.
     fn format_is_using_stack_obj(&mut self, args: &[CallArg], span: Span) -> Result<Call> {
         if matches!(self.tree_ctx, TreeContext::ObjectSelf) && !self.env.person_object {
             return Err(Error::at(
@@ -812,6 +816,24 @@ impl<'a> TreeLowerer<'a> {
         match args {
             [] => Ok(Call::new("test_sim_interacting_with")),
             [person] => {
+                // A person argument that is statically none (no object, or this object when
+                // it is no person) is native error 0x1c: refuse it here.
+                let no_person = match &person.value {
+                    V2Expr::Ident(_, n) if self.is_self_ident(n) => (!self.env.person_object)
+                        .then_some("'self' is this object, which is no person"),
+                    other => match self.try_const_i16_air_operand(other)? {
+                        Some((_, n)) if n <= 0 => Some("an object ID of 0 or less names no object"),
+                        _ => None,
+                    },
+                };
+                if let Some(why) = no_person {
+                    return Err(Error::at(
+                        person.span,
+                        format!(
+                            "is_using_stack_obj(person): {why}, so the primitive refuses it (pass a person's object ID)"
+                        ),
+                    ));
+                }
                 let (air, ty) = self.lower_value_expr(&person.value)?;
                 if !(ty.is_object_handle() || i16_like(&ty)) {
                     return Err(Error::at(
