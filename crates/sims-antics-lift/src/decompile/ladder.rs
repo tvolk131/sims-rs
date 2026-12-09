@@ -722,6 +722,14 @@ pub(super) fn finish_finalize_lift(
         let text = model.allow_kept_negations(text);
         model.drop_stale_negation_allows(text)
     };
+    // Each `let x: T;` and the `if` / `match` after it assigning `x` on every arm, as `let x =
+    // if ..;` / `let x = match ..;` (v3.3 Wave 6I): after every pass that reads or moves a
+    // `let` or writes its binding (the temp bindings' `#[temp(k)] let`s, the pass-through
+    // calls), before `mut` is settled.
+    let (text, recompiled, checks) = model.let_branch_inits(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
     // final build asks (the same bytes).
     let text = polish::with_needed_mut(&text).unwrap_or(text);
