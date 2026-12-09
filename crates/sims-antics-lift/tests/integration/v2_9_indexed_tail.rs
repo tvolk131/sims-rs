@@ -337,11 +337,12 @@ mod vm {
         run_specs("plain", &object(&three_nodes("")), &cases);
     }
 
-    /// A caller passes the entry in `temp[0]` (`pick(temps)`), as the original's callers do.
+    /// A caller passes the entry in `temp[0]` (`call_with_temps!(pick())`), as the original's
+    /// callers do.
     #[test]
     fn a_call_through_temps_enters_at_temp_0() {
         let src = object(&format!(
-            "{}\n    #[bhav(id = 4201)] fn caller(&mut self, k: i16) {{ temp[0] = k; self.pick(temps); self.m = 9; }}",
+            "{}\n    #[bhav(id = 4201)] fn caller(&mut self, k: i16) {{ temp[0] = k; unsafe {{ call_with_temps!(self.pick()); }} self.m = 9; }}",
             three_nodes(", no_trailing_return")
         ));
         let cases: String = [(0, 1), (1, 2), (2, 3), (7, 3)]

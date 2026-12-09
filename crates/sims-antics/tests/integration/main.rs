@@ -32,3 +32,4 @@ mod v3_2_wave6e1_inline_tests;
 mod v3_2_wave6f1_const_branch;
 mod v3_2_wave6f1_let_mut;
 mod v3_2_wave6g1_call_with_temps;
+mod v3_2_wave6g3_retired_temps;

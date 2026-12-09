@@ -1605,7 +1605,7 @@ mod tests {
             )
         };
         for kept in [
-            "        semi_globals::init_wall(temps(if self.id.is_type(0x7E62_0202) { 1 } else if self.id.is_type(0x7E62_0203) { 2 } else { 4 }, 40))?;",
+            "        semi_globals::init_wall(if self.id.is_type(0x7E62_0202) { 1 } else if self.id.is_type(0x7E62_0203) { 2 } else { 4 }, 40)?;",
             "        foo(if self.n > 0 { 1 } else { 2 });",
             "        foo(3, if self.n > 0 { 1 } else if self.n < 0 { 2 } else { 3 });",
             "        let x = if self.n > 0 { 1 } else { 2 };",

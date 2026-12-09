@@ -12,6 +12,14 @@ use sims_antics_lift::{
 use sims_antics_lint::lint_v2_source;
 use sims_formats::iff::Iff;
 
+/// `f` run while this thread accepts the lifter's intermediate forms
+/// ([`sims_antics::v2::lift_syntax_scope`]), such as the staged `f(temps(..))` v3.2 Wave 6G-3
+/// retired in a user's file: for the tests of what those forms build inside the lift.
+pub fn lifted<T>(f: impl FnOnce() -> T) -> T {
+    let _lift = sims_antics::v2::lift_syntax_scope();
+    f()
+}
+
 /// The lift of `iff`, asserted to recompile and to lint clean of the gated rules.
 #[track_caller]
 pub fn lift_report(iff: &Iff, behavioral: bool) -> DecompileV2Report {

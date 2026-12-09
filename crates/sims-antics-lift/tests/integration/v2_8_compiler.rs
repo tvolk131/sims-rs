@@ -1,4 +1,5 @@
-//! `.antics` v2.8 Step 1: the temps pass-through call `f(temps)`, calls to an object's own
+//! `.antics` v2.8 Step 1: the temps pass-through call (`call_with_temps!` since v3.2 Wave
+//! 6G-3, which retired `f(temps)` in a user's file), calls to an object's own
 //! `init` / `main` blocks, and the native spellings and typed names added for lifted code. All
 //! sources and library names are synthetic.
 
@@ -111,7 +112,7 @@ mod temps_pass_through {
     }
 "#;
 
-    /// `f(temps)` is the native `call ID(temps)`: no staging and no frame local, whatever the
+    /// `call_with_temps!(f())` is the native `call ID(temps)`: no staging and no frame local, whatever the
     /// callee's parameters, as a statement, a condition, a `?` and a negated condition, to
     /// private trees and externs alike.
     #[test]
@@ -119,39 +120,51 @@ mod temps_pass_through {
         same_as_raw(
             CALLEES,
             &[
-                ("", "self.add(temps);", "if call 4300(temps) { }"),
                 (
                     "",
-                    "if self.add(temps) { self.m = 1; }",
+                    "unsafe { call_with_temps!(self.add()); }",
+                    "if call 4300(temps) { }",
+                ),
+                (
+                    "",
+                    "if unsafe { call_with_temps!(self.add()) } { self.m = 1; }",
                     "if call 4300(temps) { my.attr[1] := 1; }",
                 ),
                 (
                     "",
-                    "if !self.add(temps) { panic!(); } self.m = 2;",
+                    "if !unsafe { call_with_temps!(self.add()) } { panic!(); } self.m = 2;",
                     "if !call 4300(temps) { return error; } my.attr[1] := 2;",
                 ),
                 (
                     "",
-                    "self.add(temps)?; self.m = 2;",
+                    "unsafe { call_with_temps!(self.add())?; } self.m = 2;",
                     "if !call 4300(temps) { return error; } my.attr[1] := 2;",
                 ),
-                ("", "self.pick(temps);", "if call 4301(temps) { }"),
-                ("", "self.none(temps);", "if call 4302(temps) { }"),
                 (
                     "",
-                    "g::two(temps)?;",
+                    "unsafe { call_with_temps!(self.pick()); }",
+                    "if call 4301(temps) { }",
+                ),
+                (
+                    "",
+                    "unsafe { call_with_temps!(self.none()); }",
+                    "if call 4302(temps) { }",
+                ),
+                (
+                    "",
+                    "unsafe { call_with_temps!(g::two())?; }",
                     "if !call 290(temps) { return error; }",
                 ),
                 (
                     ", args = 2",
-                    "temp[0] = 3; temp[1] = 4; self.add(temps)?; self.m = temp[0];",
+                    "unsafe { temp[0] = 3; temp[1] = 4; call_with_temps!(self.add())?; } self.m = temp[0];",
                     "temp[0] := 3; temp[1] := 4; if !call 4300(temps) { return error; } my.attr[1] := temp[0];",
                 ),
             ],
         );
     }
 
-    /// A Sim tree names the Sim first: `f(sim, temps)`.
+    /// A Sim tree names the Sim first: `call_with_temps!(f(sim))`.
     #[test]
     fn a_sim_tree_names_the_sim_first() {
         let src = wrap_probe(
@@ -164,7 +177,7 @@ mod temps_pass_through {
     }
 
     #[bhav(id = 4200)] fn native(&mut self, sim: &mut Sim) {
-        self.helper(sim, temps)?;
+        unsafe { call_with_temps!(self.helper(sim))?; }
     }
 
     #[bhav(id = 4201)] fn raw_form(&mut self, sim: &mut Sim) {
@@ -251,7 +264,7 @@ impl V28Shadow {{
         );
     }
 
-    /// `temps` alone: not mixed with other arguments, not named.
+    /// `temps` is no argument in a user's file (v3.2 Wave 6G-3): not alone, mixed or named.
     #[test]
     fn temps_stands_alone() {
         for body in ["add(temps, 1);", "add(a: temps);", "add(1, temps);"] {
@@ -301,8 +314,10 @@ impl V28Alone {{
         temp[0] = 4;
         temp[1] = 7;
         temp[3] = 9;
-        self.add(temps)?;
-        self.pick(temps)?;
+        unsafe {
+            call_with_temps!(self.add())?;
+            call_with_temps!(self.pick())?;
+        }
     }
 "#,
         );
@@ -343,13 +358,16 @@ impl V28Fmt {{
     {CALLEES}
 
     #[bhav(id = 4200)] fn t(&mut self) {{
-        add(temps)?;
+        unsafe {{ call_with_temps!(self.add())?; }}
     }}
 }}
 "#
         );
         let formatted = format_v2_source(&src).expect("formats");
-        assert!(formatted.contains("add(temps)?;"), "{formatted}");
+        assert!(
+            formatted.contains("call_with_temps!(self.add())?;"),
+            "{formatted}"
+        );
         assert!(is_v2_formatted(&formatted).expect("checks"));
     }
 }
@@ -844,7 +862,7 @@ mod refusals {
         }
     }
 
-    /// The temps are 8 words: a frame that reads more is refused, for `f(temps)` and for
+    /// The temps are 8 words: a frame that reads more is refused, for `call_with_temps!` and for
     /// `self.init()` / `self.run()`.
     #[test]
     fn a_frame_past_eight_words_is_refused() {
@@ -852,7 +870,7 @@ mod refusals {
             &object(
                 "",
                 "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) -> bool { self.n = unsafe { param[8] }; return true; }",
-                "self.f(temps)?;",
+                "unsafe { call_with_temps!(self.f())?; }",
             ),
             "reads 9 argument words",
         );
@@ -890,7 +908,7 @@ mod refusals {
             &object(
                 "enum Mode { A = 0, B = 1 }",
                 "#[bhav(id = 4300)] fn f(&mut self, m: Mode) { self.n = 1; }",
-                "temp[0] = 99; self.f(temps);",
+                "unsafe { temp[0] = 99; call_with_temps!(self.f()); }",
             ),
             "parameter 'm' is a 'Mode'",
         );
@@ -898,7 +916,7 @@ mod refusals {
             &object(
                 "",
                 "#[bhav(id = 4300)] fn f(&mut self, h: Self) { self.n = 1; }",
-                "self.f(temps);",
+                "unsafe { call_with_temps!(self.f()); }",
             ),
             "parameter 'h'",
         );
@@ -907,14 +925,14 @@ mod refusals {
             &object(
                 "",
                 "#[bhav(id = 4300)] fn f(&mut self, b: bool) { self.n = 1; }",
-                "self.f(temps);",
+                "unsafe { call_with_temps!(self.f()); }",
             ),
             "parameter 'b' is a 'bool'",
         );
         compile_object(&object(
             "use std::engine::Direction;",
             "#[bhav(id = 4300)] fn f(&mut self, d: Direction, h: ObjectId) { self.n = 1; }",
-            "self.f(temps);",
+            "unsafe { call_with_temps!(self.f()); }",
         ));
     }
 
@@ -951,7 +969,7 @@ mod refusals {
             &object(
                 "",
                 "extern mod g {\n        #[id(300)] #[frame(args = 9)] fn wide();\n        #[id(300)] #[frame(args = unknown)] fn alias(x: i16);\n    }",
-                "g::alias(temps);",
+                "unsafe { call_with_temps!(g::alias()); }",
             ),
             "reads 9 argument words",
         );
@@ -968,7 +986,7 @@ mod refusals {
     }
 
     #[bhav(id = 4200)] fn go(&mut self) {
-        e::alias(temps)?;
+        unsafe { call_with_temps!(e::alias())?; }
     }
 "#,
             ),

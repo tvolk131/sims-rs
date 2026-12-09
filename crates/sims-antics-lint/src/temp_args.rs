@@ -10,6 +10,11 @@
 //! stays quarantined), or may move the cursor, a value after the first that calls anything but
 //! `random(..)` (the form refuses it), and a call whose site the form does not take are left
 //! alone.
+//!
+//! `temps(..)` is the lifter's intermediate form, which parses under its guard alone (v3.2
+//! Wave 6G-3, `sims_antics::v2::temp_args`): the lift's last pass writes each call as the
+//! typed call or `call_with_temps!`. So the rule is proposed in the lift's mode under that
+//! guard alone, and never offers a user's file `temps(..)`.
 
 use super::cursor_walk::member_bodies;
 use super::*;
@@ -57,6 +62,9 @@ impl FileLinter<'_> {
     /// taking its arguments in the temps in the file's trees, hooks and handlers, written as
     /// the call's `temps(..)`, kept where the object builds the same bytes.
     pub(super) fn temp_args(&mut self, members: &[ObjectMember]) {
+        if !sims_antics::v2::temp_args::pass_through_allowed() {
+            return;
+        }
         let moving =
             cursor::params_in_unresolved_source(self.source).map(|p| p.moving_fns().clone());
         let bodies = member_bodies(members);

@@ -320,6 +320,7 @@ impl Parser {
                             ),
                         ));
                     }
+                    refuse_staged_temps(&expr)?;
                     let type_args = self.parse_turbofish_type_args()?;
                     let args = self.parse_call_args(false)?;
                     expr = V2Expr::Call {
@@ -388,6 +389,7 @@ impl Parser {
                             ),
                         ));
                     }
+                    refuse_staged_temps(&expr)?;
                     let args = self.parse_call_args(false)?;
                     expr = V2Expr::Call {
                         span,
@@ -740,6 +742,22 @@ impl Parser {
             }
         }
         Ok(V2Expr::Array(span, elems))
+    }
+}
+
+/// v3.2 Wave 6G-3 retired `f(.., temps(..))` (see [`crate::v2::temp_args`]): a call of the bare
+/// name `temps` is refused where it is read, so `fmt`, `lint` and a `check` that lowers
+/// nothing refuse it too, unless the lifter's guard is held. A bare call `temps(..)` named that
+/// form before, never an item, so no other call is refused.
+fn refuse_staged_temps(callee: &V2Expr) -> Result<()> {
+    match callee {
+        V2Expr::Ident(at, n)
+            if n == crate::v2::temp_args::TEMPS
+                && !crate::v2::temp_args::pass_through_allowed() =>
+        {
+            Err(crate::v2::temp_args::retired_staged(*at))
+        }
+        _ => Ok(()),
     }
 }
 

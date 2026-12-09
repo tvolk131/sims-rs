@@ -12,6 +12,12 @@
 //!   (or a declaration before the statement whose branches store it), and the call written
 //!   `f(temps(word_0, .., word_m))`.
 //!
+//! The last shape reads and writes the lifter's intermediate pass-throughs, which parse under
+//! its guard alone (v3.2 Wave 6G-3, `sims_antics::v2::temp_args`): the lift's last pass writes
+//! each as the typed call or `call_with_temps!`. So that shape is proposed under the guard
+//! alone, and no user's file is offered `temps` or `temps(..)`; a `call_with_temps!(..)`
+//! reads the temps unnamed, so the stores before one are no shape at all.
+//!
 //! Each `temp[k]` in the range is written as the name. The range ends at a statement reading
 //! the register (a name only stored would never be read), up to the next store of the
 //! register that does not read it, cut back (to an earlier such statement) until the
@@ -701,8 +707,12 @@ fn ends(list: &[V2Stmt], i: usize, k: u8) -> Vec<usize> {
         .collect()
 }
 
-/// The pass-through `temps`, the last argument of the call of `s`.
+/// The lifter's pass-through `temps`, the last argument of the call of `s` (under its guard
+/// alone: a user's file passes no `temps`, and is offered no `temps(..)`).
 fn pass_through(s: &V2Stmt) -> Option<&V2Expr> {
+    if !sims_antics::v2::temp_args::pass_through_allowed() {
+        return None;
+    }
     let (V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. }) =
         sims_antics::v2::temp_args::staged_call(s)?
     else {

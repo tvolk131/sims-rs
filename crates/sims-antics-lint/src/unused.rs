@@ -1,6 +1,7 @@
 //! Unreachable code, unused labels and unused `let`s, and their unwrap trials.
 
 use super::*;
+use sims_antics::v2::temp_args::is_call_with_temps;
 
 impl FileLinter<'_> {
     /// `unreachable_code`: the first statement of `list` after one that always leaves it.
@@ -292,6 +293,13 @@ impl FileLinter<'_> {
         // A raw block that addresses `local[N]` may be reading or writing this binding's
         // slot, which the source does not say.
         let mut by_slot = false;
+        // A `#[temp(k)]` binding names `temp[k]` itself, which a later
+        // `call_with_temps!(<call>)` passes to its callee unnamed (v3.2 Wave 6G-3): the call
+        // reads every temp, so it reads the binding.
+        let temp_bound = matches!(
+            &list[i],
+            V2Stmt::Let { temp: Some(_), .. } | V2Stmt::LetUninit { temp: Some(_), .. }
+        );
         walk_stmts(rest, &mut |s| {
             if let V2Stmt::RawAir { code, .. } = s {
                 read |= raw_names(code, name);
@@ -312,7 +320,8 @@ impl FileLinter<'_> {
                     continue;
                 }
                 // `SetToNext::...step(&mut x)` reads `x`; `random(&mut x, ..)` only writes it.
-                read |= reads_ident(e, name, &|f| self.local_user_fn(f));
+                read |= reads_ident(e, name, &|f| self.local_user_fn(f))
+                    || (temp_bound && expr_any(e, &mut is_call_with_temps));
             }
         });
         if by_slot {

@@ -1,7 +1,18 @@
-//! Words staged in the temps before a statement (v3.1 Wave 4A): a call's arguments,
-//! `temps(v0, .., vn-1)`, and a Headline's index, `Headline::..add_index(n)`.
+//! Words staged in the temps before a statement: a Headline's index,
+//! `Headline::..add_index(n)` (v3.1 Wave 4A), and the lifter's intermediate pass-throughs
+//! `f(.., temps)` and `f(.., temps(v0, .., vn-1))`.
 //!
-//! A call whose callee takes its arguments in the temps (`call ID(temps)`: the temps
+//! `unsafe { call_with_temps!(<call>) }` (v3.2 Wave 6G-1, [`CALL_WITH_TEMPS`]) is the one
+//! pass-through a user's file writes: the call names no word, and the caller stores the words
+//! with `temp[N] = ..;` itself. v3.2 Wave 6G-3 deleted the call overloading `f(.., temps)`
+//! and `f(.., temps(..))` from the language: a user's file that passes `temps` or `temps(..)`
+//! as a call argument is refused ([`retired_pass_through`], [`retired_staged`]), pointing to
+//! `call_with_temps!` or to the typed call.
+//!
+//! The lifter still writes both forms between its passes, under
+//! [`crate::v2::LiftSyntaxGuard`] alone, and its last passes rewrite each one (the typed call,
+//! else `call_with_temps!`), so its final build, which runs without the guard, never sees one.
+//! There, a call whose callee takes its arguments in the temps (`call ID(temps)`: the
 //! pass-through `f(temps)`, or an argless tree or library call) reads `temp[0]..` as its
 //! caller left them. `temps(v0, .., vn-1)` as the last argument of such a call names the words
 //! it passes: the statement holding the call (an expression statement, `let`, an assignment's
@@ -18,11 +29,11 @@
 //! after the first calls anything but `random(..)` (a tree, helper or builtin may read the
 //! words already staged) or reads a dynamic-sprite flag by a computed index (staged in
 //! `temp[0]`). A call takes one to eight words, and `temps(..)` anywhere else is
-//! refused, as is a helper, tree or import named `temps` (which the form would hide).
+//! refused.
 //!
-//! `call_with_temps!(<call>)` (v3.2 Wave 6G-1, [`CALL_WITH_TEMPS`]) is the explicit form of
-//! the pass-through, allowed only inside `unsafe { }`: the call names no word, and the caller
-//! stores the words with `temp[N] = ..;` itself.
+//! The word `temps` stays reserved in every file: a helper, tree or import named `temps`, or a
+//! `#[temp(N)]` binding of that name, is refused, so a file reads the same with the guard and
+//! without it.
 //!
 //! In the same way, the statement holding `Headline::..add_index(n)` is `temp[0] = n;` and
 //! then the statement with the Headline's `HeadlineFlags::AddTemp0` bit set (the primitive
@@ -32,8 +43,34 @@ use crate::error::{Error, Result, Span};
 use crate::v2::analysis::ast_walk::{stmt_blocks, stmt_exprs, walk_expr};
 use crate::v2::ast::{CallArg, V2AssignOp, V2Expr, V2Stmt, V2UnaryOp};
 
-/// The form's name: `temps(v0, .., vn-1)`.
+/// The lifter's pass-through word: `f(temps)` and `f(temps(v0, .., vn-1))`.
 pub const TEMPS: &str = "temps";
+
+/// Whether this thread accepts the lifter's pass-throughs `f(temps)` and `f(temps(..))`
+/// ([`crate::v2::LiftSyntaxGuard`]): v3.2 Wave 6G-3 refuses both in a user's file.
+#[must_use]
+pub fn pass_through_allowed() -> bool {
+    crate::v2::lift_syntax_allowed()
+}
+
+/// The refusal of the bare pass-through `temps` at `at` in a user's file (v3.2 Wave 6G-3).
+#[must_use]
+pub fn retired_pass_through(at: Span) -> Error {
+    Error::at(
+        at,
+        "'temps' no longer passes the caller's temps as a call's arguments (v3.2 Wave 6G-3): write the call inside 'unsafe { call_with_temps!(..) }' ('unsafe { call_with_temps!(self.f(sim)) }'), or pass its arguments by name",
+    )
+}
+
+/// The refusal of the staged pass-through `temps(..)` at `at` in a user's file (v3.2 Wave
+/// 6G-3).
+#[must_use]
+pub fn retired_staged(at: Span) -> Error {
+    Error::at(
+        at,
+        "'temps(..)' no longer stages a call's arguments in the temps (v3.2 Wave 6G-3): pass the arguments by name ('self.f(sim, a, b)'), or store them and pass the temps explicitly ('unsafe { temp[0] = a; temp[1] = b; call_with_temps!(self.f(sim)) }')",
+    )
+}
 
 /// What `temps(..)` leaves in the call: the pass-through `temps`, under a name no source can
 /// spell, so a binding or `const` named `temps` does not take it (and a message that names it
@@ -269,13 +306,14 @@ pub(crate) fn refuse_staged_in(e: &V2Expr, what: &str) -> Result<()> {
     }
 }
 
-/// Refuses an item named `temps` that a call `temps(..)` would reach: `what` says what it is.
+/// Refuses an item named `temps`, which a lifter's `temps(..)` would reach: `what` says what
+/// it is.
 pub(crate) fn refuse_named_temps(name: &str, at: Span, what: &str) -> Result<()> {
     if name == TEMPS {
         return Err(Error::at(
             at,
             format!(
-                "{what} cannot be named 'temps': 'temps(..)' stages a call's arguments in the temps"
+                "{what} cannot be named 'temps': the word is reserved for the lifter's pass-through"
             ),
         ));
     }
@@ -285,7 +323,8 @@ pub(crate) fn refuse_named_temps(name: &str, at: Span, what: &str) -> Result<()>
 /// Rewrites each statement of `list` (not of the lists nested in it) whose call stages its
 /// arguments with `temps(v0, .., vn-1)` to `temp[0] = v0; ..` and the statement with the
 /// pass-through `temps`, and each whose Headline adds `.add_index(n)` to `temp[0] = n;` and
-/// the statement with the bit alone. Refuses a `temps(..)` anywhere else.
+/// the statement with the bit alone. Refuses a `temps(..)` anywhere else (a user's file
+/// never reaches here with one: the parser refuses it, [`pass_through_allowed`]).
 pub(crate) fn expand_staged_temps(list: &mut Vec<V2Stmt>) -> Result<()> {
     let mut out: Vec<V2Stmt> = Vec::with_capacity(list.len());
     for mut s in std::mem::take(list) {

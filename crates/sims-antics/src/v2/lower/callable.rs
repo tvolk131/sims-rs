@@ -429,7 +429,7 @@ impl<'a> TreeLowerer<'a> {
             && is_with_temps(&last.value)
         {
             if let Some(extra) = args.iter().find(|a| !is_with_temps(&a.value)) {
-                if self.is_temps_pass_through(&extra.value) {
+                if is_staged(&extra.value) || self.names_temps_word(&extra.value) {
                     return Err(Error::at(
                         extra.span,
                         "'call_with_temps!(..)' already passes the caller's temps: drop the call's 'temps' argument",
@@ -447,13 +447,19 @@ impl<'a> TreeLowerer<'a> {
             return Ok(format!("call {}(temps)", sig.id));
         }
 
-        // `f(temps)` passes the caller's temps through as the arguments, whatever the callee's
+        // The lifter's `f(temps)` (under `LiftSyntaxGuard` alone, see `crate::v2::temp_args`)
+        // passes the caller's temps through as the arguments, whatever the callee's
         // parameters: the native `call ID(temps)` with nothing staged and no locals copied. The
         // callee reads its positional parameters from `temp[0]..` and each `#[temp(N)]` one from
         // `temp[N]`, as the caller left them. A binding or `const` named `temps` is an ordinary
-        // argument instead.
+        // argument instead. A user's file is refused the form (v3.2 Wave 6G-3).
         // `temps(v0, ..)` left its pass-through `temps` (see `crate::v2::temp_args`), which is
         // the call's only argument.
+        if !crate::v2::temp_args::pass_through_allowed()
+            && let Some(arg) = args.iter().find(|a| self.names_temps_word(&a.value))
+        {
+            return Err(crate::v2::temp_args::retired_pass_through(arg.span));
+        }
         if args.len() > 1
             && let Some(arg) = args.iter().find(|a| is_staged(&a.value))
         {
@@ -749,13 +755,18 @@ impl<'a> TreeLowerer<'a> {
         Ok(())
     }
 
-    /// Whether `expr` is the `temps` of a pass-through call `f(temps)`: the bare word `temps`,
-    /// naming no binding, no `const` item and no object parameter.
+    /// Whether `expr` is the `temps` of the lifter's pass-through call `f(temps)` (only under
+    /// its guard, [`crate::v2::temp_args::pass_through_allowed`]), or what its `temps(..)`
+    /// left.
     pub(super) fn is_temps_pass_through(&self, expr: &V2Expr) -> bool {
-        if is_staged(expr) {
-            return true;
-        }
-        matches!(expr, V2Expr::Ident(_, n) if n == "temps")
+        is_staged(expr)
+            || (crate::v2::temp_args::pass_through_allowed() && self.names_temps_word(expr))
+    }
+
+    /// Whether `expr` is the bare word `temps`, naming no binding, no `const` item and no
+    /// object parameter.
+    pub(super) fn names_temps_word(&self, expr: &V2Expr) -> bool {
+        matches!(expr, V2Expr::Ident(_, n) if n == crate::v2::temp_args::TEMPS)
             && self.lookup_var("temps").is_none()
             && self.const_item("temps").is_none()
             && !self.env.i16_params.contains_key("temps")
