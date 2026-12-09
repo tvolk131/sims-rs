@@ -145,7 +145,7 @@ impl<'a> TreeLowerer<'a> {
             else_body: Vec::new(),
         };
         let (callee_span, callee) = match init {
-            V2Expr::Try { .. } => return self.lower_stmt(&as_stmt),
+            V2Expr::Try { .. } => return self.lower_desugared_stmt(&as_stmt),
             V2Expr::Call { span, callee, .. } => (*span, Some(callee.as_ref())),
             V2Expr::MethodCall { method, .. }
                 if matches!(
@@ -173,9 +173,9 @@ impl<'a> TreeLowerer<'a> {
                             .lookup_fn(&self.owner_module, method, self.in_object_scope)
                 {
                     return if self.helper_returns_condition(&module, &decl, true) {
-                        self.lower_stmt(&as_if)
+                        self.lower_desugared_stmt(&as_if)
                     } else {
-                        self.lower_stmt(&as_stmt)
+                        self.lower_desugared_stmt(&as_stmt)
                     };
                 }
                 // A cursor-wrapped `self.<sim_method>(sim, ...)` discard lowers directly with
@@ -208,7 +208,10 @@ impl<'a> TreeLowerer<'a> {
                 return self.trial_lower(false, |t| t.lower_hidden_discard(span, init));
             }
             _ => {
-                if self.trial_lower(true, |t| t.lower_stmt(&as_if)).is_ok() {
+                if self
+                    .trial_lower(true, |t| t.lower_desugared_stmt(&as_if))
+                    .is_ok()
+                {
                     return Ok(());
                 }
                 return self.lower_hidden_discard(span, init);
@@ -217,19 +220,19 @@ impl<'a> TreeLowerer<'a> {
         if let Some(callee) = callee {
             if let Some((module, decl, local)) = self.stmt_dispatch_helper(callee, callee_span)? {
                 return if self.helper_returns_condition(&module, &decl, local) {
-                    self.lower_stmt(&as_if)
+                    self.lower_desugared_stmt(&as_if)
                 } else {
-                    self.lower_stmt(&as_stmt)
+                    self.lower_desugared_stmt(&as_stmt)
                 };
             }
             if self.resolve_callable(callee, callee_span)?.is_none() {
                 return self.lower_builtin_discard(span, init);
             }
         }
-        let Err(if_err) = self.trial_lower(true, |t| t.lower_stmt(&as_if)) else {
+        let Err(if_err) = self.trial_lower(true, |t| t.lower_desugared_stmt(&as_if)) else {
             return Ok(());
         };
-        let Err(stmt_err) = self.trial_lower(true, |t| t.lower_stmt(&as_stmt)) else {
+        let Err(stmt_err) = self.trial_lower(true, |t| t.lower_desugared_stmt(&as_stmt)) else {
             return Ok(());
         };
         // A value call (`Result<i16>`) discards into a local. The statement's error is the one
@@ -252,7 +255,7 @@ impl<'a> TreeLowerer<'a> {
             span,
             expr: init.clone(),
         };
-        let Err(stmt_err) = self.trial_lower(true, |t| t.lower_stmt(&as_stmt)) else {
+        let Err(stmt_err) = self.trial_lower(true, |t| t.lower_desugared_stmt(&as_stmt)) else {
             return Ok(());
         };
         let as_if = V2Stmt::If {
@@ -261,7 +264,10 @@ impl<'a> TreeLowerer<'a> {
             then_body: Vec::new(),
             else_body: Vec::new(),
         };
-        if self.trial_lower(true, |t| t.lower_stmt(&as_if)).is_ok() {
+        if self
+            .trial_lower(true, |t| t.lower_desugared_stmt(&as_if))
+            .is_ok()
+        {
             return Ok(());
         }
         self.trial_lower(true, |t| t.lower_hidden_discard(span, init))

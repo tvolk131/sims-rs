@@ -173,14 +173,36 @@ impl<'a> ObjectEnv<'a> {
         name: &str,
         allow_local_fns: bool,
     ) -> Option<(String, FnDecl, bool)> {
+        self.lookup_fn_ref(owner_module, name, allow_local_fns)
+            .map(|(m, decl, local)| (m.to_owned(), decl.clone(), local))
+    }
+
+    /// Whether a helper `owner_module` can call (or an object-local one) returns `Option`.
+    pub(super) fn any_option_helper(&self, owner_module: &str) -> bool {
+        let option = |decl: &FnDecl| matches!(decl.return_type, Some(V2Type::Option(_)));
+        self.local_fns.values().any(|(_, decl)| option(decl))
+            || self
+                .resolved
+                .module_scopes
+                .get(owner_module)
+                .is_some_and(|s| s.functions.values().any(|(_, decl)| option(decl)))
+    }
+
+    /// [`Self::lookup_fn`] without cloning the declaration.
+    pub(super) fn lookup_fn_ref(
+        &self,
+        owner_module: &str,
+        name: &str,
+        allow_local_fns: bool,
+    ) -> Option<(&str, &FnDecl, bool)> {
         if allow_local_fns && let Some((m, decl)) = self.local_fns.get(name) {
-            return Some((m.clone(), decl.clone(), true));
+            return Some((m.as_str(), decl, true));
         }
         self.resolved
             .module_scopes
             .get(owner_module)
             .and_then(|s: &ModuleScope| s.functions.get(name))
-            .map(|(m, decl)| (m.clone(), decl.clone(), false))
+            .map(|(m, decl)| (m.as_str(), decl, false))
     }
 
     /// Unified lexical type lookup used identically by declarations, paths, and constant folding:

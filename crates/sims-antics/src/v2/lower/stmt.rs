@@ -14,6 +14,7 @@ pub(in crate::v2::lower) use guard::unknown_method;
 mod lets;
 mod loops;
 mod option;
+mod option_helper;
 mod random_value;
 pub(in crate::v2::lower) use random_value::RANDOM_NEVER_FAILS;
 
@@ -54,11 +55,14 @@ impl<'a> TreeLowerer<'a> {
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {
+        if !std::mem::take(&mut self.desugared_stmt) && self.any_option_helper {
+            self.check_bare_option_helpers(stmt)?;
+        }
         self.reject_ambient_params(stmt)?;
         self.check_with_temps_callees(stmt)?;
         // `f(..).is_some()` / `.is_none()` lower as the conditions `f(..)` / `!f(..)`.
         if let Some(rewritten) = self.rewrite_option_tests(stmt)? {
-            return self.lower_stmt(&rewritten);
+            return self.lower_desugared_stmt(&rewritten);
         }
         if let Some(split) = self.split_inline_specialization(stmt)? {
             return self.lower_stmt(&split);

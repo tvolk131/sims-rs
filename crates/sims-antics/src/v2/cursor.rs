@@ -890,7 +890,7 @@ fn is_cursor(e: &V2Expr) -> bool {
 }
 
 /// Whether `s` (nested statements included) names `name` as an identifier.
-fn mentions(s: &V2Stmt, name: &str) -> bool {
+pub(crate) fn mentions(s: &V2Stmt, name: &str) -> bool {
     let list = std::slice::from_ref(s);
     let mut found = false;
     walk_stmts(list, &mut |st| {
@@ -2234,7 +2234,7 @@ fn list_at<'l>(
 }
 
 /// Whether `e` names `name` as an identifier.
-fn mentions_expr(e: &V2Expr, name: &str) -> bool {
+pub(crate) fn mentions_expr(e: &V2Expr, name: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
         found |= matches!(x, V2Expr::Ident(_, n) if n == name);

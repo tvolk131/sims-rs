@@ -1421,6 +1421,19 @@ impl<'a> TreeLowerer<'a> {
                             "'return' cannot exit out of an 'on_drop' closure",
                         ));
                     }
+                    // A `-> Option<T>` helper returns as a `bool` one once `Some(v)` stored `v`.
+                    let as_bool;
+                    let value = if let Some((slot, ty)) = &active_fn.option_slot {
+                        let Some(b) =
+                            self.lower_option_helper_return(*span, value.as_ref(), slot, ty)?
+                        else {
+                            return Ok(());
+                        };
+                        as_bool = Some(b);
+                        &as_bool
+                    } else {
+                        value
+                    };
                     let ret_val = match active_fn.target {
                         InlineReturnTarget::Void => String::new(),
                         InlineReturnTarget::Store(dest) => dest,

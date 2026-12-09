@@ -37,6 +37,10 @@ impl<'a> TreeLowerer<'a> {
                         format!("'{what}' cannot exit out of an 'on_drop' closure"),
                     ));
                 }
+                // `self.pick(..)?;` on a `-> Option<T>` helper (`assert!` keeps the error exit).
+                if !*assert && let Some(ty) = self.option_helper_some_type(inner)? {
+                    return self.lower_option_helper_try(*span, inner, ty).map(|_| ());
+                }
                 if let V2Expr::Call {
                     span: cspan,
                     callee,

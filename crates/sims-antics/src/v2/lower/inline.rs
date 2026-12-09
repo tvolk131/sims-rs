@@ -638,6 +638,13 @@ impl<'a> TreeLowerer<'a> {
                     ty: expected,
                 }
             }
+            // Only a helper's return is spelled `Option<T>` (the parser takes it nowhere else).
+            V2Type::Option(_) => {
+                return Err(Error::at(
+                    param.span,
+                    format!("parameter '{}' cannot take an 'Option'", param.name),
+                ));
+            }
             V2Type::MutRef(inner) => {
                 let mut lval = match arg_expr {
                     V2Expr::MutRef { inner: place, .. } => {
@@ -1092,7 +1099,8 @@ impl<'a> TreeLowerer<'a> {
         is_local: bool,
     ) -> bool {
         match decl.return_type.as_ref() {
-            Some(V2Type::Bool) => true,
+            // A `-> Option<T>` helper is a `bool` one whose `Some` also stores its value.
+            Some(V2Type::Bool | V2Type::Option(_)) => true,
             Some(V2Type::Named(name)) if name == "Result" => {
                 self.env.lookup_named_type(module, name, is_local).is_none()
             }
@@ -1115,8 +1123,9 @@ impl<'a> TreeLowerer<'a> {
             return false;
         };
         // `return error;` (a binding named `error`) keeps the lowering it had when it parsed
-        // as the error exit, which was never a tail return.
-        if *bare_error {
+        // as the error exit, which was never a tail return. An `Option` helper's `Some` stores
+        // its value, so its tail is a statement too.
+        if *bare_error || matches!(fn_decl.return_type, Some(V2Type::Option(_))) {
             return false;
         }
         // (An `on_drop` guard's scope runs to its block's end, so it is never in `prefix`.)
@@ -1138,6 +1147,8 @@ impl<'a> TreeLowerer<'a> {
         mode: InlineCallMode<'_>,
         via_self: bool,
     ) -> Result<Option<(Inlined, ValueType)>> {
+        // Taken before the arguments run, so an `Option` helper called in one cannot take it.
+        let pending_option_slot = self.pending_option_slot.take();
         self.check_receiver_call(&fn_decl.name, fn_decl.receiver, via_self, call_span)?;
         let fqn = format!(
             "{}::{fn_mod}::{}",
@@ -1355,6 +1366,29 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
 
+        let option_slot = match &fn_decl.return_type {
+            Some(V2Type::Option(inner)) => {
+                let ty = match self
+                    .env
+                    .resolve_value_type(inner, fn_mod, is_local_fn, fn_decl.span)
+                {
+                    Ok(ty) => ty,
+                    Err(e) => {
+                        self.inline_call_stack.pop();
+                        return Err(e);
+                    }
+                };
+                // A bare test (`if self.pick(..)`, `.is_some()`) keeps the value nowhere else.
+                let slot = pending_option_slot.unwrap_or_else(|| {
+                    let s = self.fresh("opt_some");
+                    self.emit_decl(&s);
+                    s
+                });
+                Some((slot, ty))
+            }
+            _ => None,
+        };
+
         if matches!(mode, InlineCallMode::TailCondition) {
             let prev_vars = std::mem::replace(&mut self.var_scopes, vec![bound_params]);
             let prev_active_fn = self.active_inline_fn.take();
@@ -1499,6 +1533,7 @@ impl<'a> TreeLowerer<'a> {
                 ret_flag,
                 target,
                 ret_kind: ret_kind.clone(),
+                option_slot,
                 owner_glue_id: self.current_glue_id,
             });
         }

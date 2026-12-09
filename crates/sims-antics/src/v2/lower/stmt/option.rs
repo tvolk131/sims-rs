@@ -38,7 +38,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// The type a `{form} Some(name[: ann])` pattern binds for a result of type `inferred`.
-    fn some_binding_type(
+    pub(super) fn some_binding_type(
         &self,
         form: &str,
         span: Span,
@@ -63,6 +63,13 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
         Ok(expected)
+    }
+
+    /// Whether `e` calls a tree returning `Option<T>` with `#[ret(temp = N)]`.
+    pub(super) fn returns_option_value(&mut self, e: &V2Expr) -> Result<bool> {
+        Ok(self
+            .binding_callable(e)?
+            .is_some_and(|(sig, ..)| matches!(sig.ret, ResolvedReturnAbi::OptionValue { .. })))
     }
 
     fn binding_callable<'b>(&mut self, init: &'b V2Expr) -> Result<Option<BindingCall<'b>>> {
@@ -249,7 +256,7 @@ impl<'a> TreeLowerer<'a> {
         let bindings = self.tuple_binding_fields(span, names, &sig)?;
         let call = self.prepare_callable_call(&sig, args, cspan)?;
         let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
-        self.emit_try_fail_branch_restore(&call, saved.as_deref(), cspan)?;
+        self.emit_try_fail_branch_restore(&call, saved.as_deref(), cspan, true)?;
         for (name, ty, temp) in bindings {
             self.bind_option_temp(name, ty, temp);
         }
@@ -324,6 +331,13 @@ impl<'a> TreeLowerer<'a> {
                 .is_some_and(|(_, m, ..)| m == "holder")
         {
             return self.lower_if_let_holder(span, name, ty_ann, init, then_body, else_body);
+        }
+        if let Some(ty) = self.option_helper_some_type(init)? {
+            let OptionPattern::Single(name, ty_ann) = pattern else {
+                return Err(Error::at(span, TUPLE_BINDING_CALL));
+            };
+            return self
+                .lower_if_let_option_helper(span, name, ty_ann, init, ty, then_body, else_body);
         }
         let Some((sig, cspan, args, wrap)) = self.binding_callable(init)? else {
             return Err(Error::at(
@@ -421,6 +435,26 @@ impl<'a> TreeLowerer<'a> {
             .is_some_and(|(_, m, ..)| m == "holder")
         {
             return self.lower_let_holder(span, name, ty_ann, init, else_body);
+        }
+        // `let Some(v) = self.pick(..) else { .. };` on a `-> Option<T>` helper: `v` is the
+        // local the helper's `Some` stored, from here on.
+        if let Some(ty) = self.option_helper_some_type(init)? {
+            let ty = self.some_binding_type("let", span, name, ty_ann, ty)?;
+            let not_some = V2Expr::Unary {
+                span,
+                op: V2UnaryOp::Not,
+                inner: Box::new(init.clone()),
+            };
+            let slot = self.with_option_slot(&ty, |c| {
+                c.lower_desugared_stmt(&V2Stmt::If {
+                    span,
+                    cond: not_some,
+                    then_body: else_body.to_vec(),
+                    else_body: Vec::new(),
+                })
+            })?;
+            self.bind_var(name.to_owned(), Binding::Local { air_name: slot, ty });
+            return Ok(());
         }
         // Form 1: `let Some(val) = obj.run_functional[_with_icon](kind [, args...]) else { ... };`
         if let V2Expr::MethodCall {
@@ -878,22 +912,26 @@ fn holds_option_test(s: &V2Stmt) -> bool {
 }
 
 impl TreeLowerer<'_> {
-    /// The call an `Option` adapter's receiver makes, checked: a call to a tree returning
-    /// `Option<..>` with no type arguments on the adapter. The `Option<T>` type for `T`
-    /// adapters (`unwrap_or`), any `Option` for the tests.
-    fn option_adapter_call<'b>(
+    /// The `Some` type of an `Option` adapter's receiver, checked: a call to a tree returning
+    /// `Option<..>` or to a `-> Option<T>` helper, with no type arguments on the adapter. The
+    /// type is required for `T` adapters (`unwrap_or`); a tuple `Option` (`None` here) takes
+    /// only the tests.
+    fn option_adapter_call(
         &mut self,
         span: Span,
-        receiver: &'b V2Expr,
+        receiver: &V2Expr,
         method: &str,
         has_type_args: bool,
         value: bool,
-    ) -> Result<(BindingCall<'b>, Option<(ValueType, u8)>)> {
+    ) -> Result<Option<ValueType>> {
         if has_type_args {
             return Err(Error::at(
                 span,
                 format!("'.{method}()' takes no type arguments"),
             ));
+        }
+        if let Some(ty) = self.option_helper_some_type(receiver)? {
+            return Ok(Some(ty));
         }
         let parens = if value { "(..)" } else { "()" };
         let needs = if value {
@@ -905,24 +943,21 @@ impl TreeLowerer<'_> {
             return Err(Error::at(
                 span,
                 format!(
-                    "'.{method}{parens}' needs a call to a tree returning {needs} (bind other values with 'if let' / 'let Some(v) = .. else {{ .. }}')"
+                    "'.{method}{parens}' needs a call to a tree or helper returning {needs} (bind other values with 'if let' / 'let Some(v) = .. else {{ .. }}')"
                 ),
             ));
         };
-        let some = match &call.0.ret {
-            ResolvedReturnAbi::OptionValue { ty, temp } => Some((ty.clone(), *temp)),
-            ResolvedReturnAbi::OptionTuple { .. } if !value => None,
-            _ => {
-                return Err(Error::at(
-                    span,
-                    format!(
-                        "'.{method}{parens}' needs a call returning {needs}, but {} does not",
-                        call.0.display
-                    ),
-                ));
-            }
-        };
-        Ok((call, some))
+        match &call.0.ret {
+            ResolvedReturnAbi::OptionValue { ty, .. } => Ok(Some(ty.clone())),
+            ResolvedReturnAbi::OptionTuple { .. } if !value => Ok(None),
+            _ => Err(Error::at(
+                span,
+                format!(
+                    "'.{method}{parens}' needs a call returning {needs}, but {} does not",
+                    call.0.display
+                ),
+            )),
+        }
     }
 
     /// The default an `unwrap_or(d)` / `unwrap_or_else(|| d)` gives on `None`.
@@ -979,8 +1014,9 @@ impl TreeLowerer<'_> {
         if !method.starts_with("unwrap_or") {
             return Ok(None);
         }
-        let (_, some) = self.option_adapter_call(span, receiver, method, has_type_args, true)?;
-        let (ty, _) = some.expect("checked a value Option");
+        let ty = self
+            .option_adapter_call(span, receiver, method, has_type_args, true)?
+            .expect("checked a value Option");
         let default = self.unwrap_default(span, method, args)?;
         let assign = |value: V2Expr| {
             vec![V2Stmt::Assign {
@@ -1029,8 +1065,9 @@ impl TreeLowerer<'_> {
         let Some((span, receiver, method, _, has_type_args)) = option_adapter(e) else {
             return Ok(None);
         };
-        let (_, some) = self.option_adapter_call(span, receiver, method, has_type_args, true)?;
-        let (ty, _) = some.expect("checked a value Option");
+        let ty = self
+            .option_adapter_call(span, receiver, method, has_type_args, true)?
+            .expect("checked a value Option");
         self.push_scope(ScopeFrame::block());
         self.bind_var(
             UNWRAP_DEST.to_owned(),

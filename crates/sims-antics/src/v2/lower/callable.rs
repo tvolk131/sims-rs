@@ -996,11 +996,14 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// Emits `if !<call> { <restore?> <all cleanups> return error; } <restore?>` for `?` propagation.
+    /// With `option` (the call returns `Option`) in a function returning `Option`, the failing
+    /// edge is `return None;` instead ([`Self::option_try_returns_none`]).
     pub(super) fn emit_try_fail_branch_restore(
         &mut self,
         call: &str,
         saved: Option<&str>,
         span: Span,
+        option: bool,
     ) -> Result<()> {
         if self.in_glue() {
             return Err(Error::at(
@@ -1012,13 +1015,38 @@ impl<'a> TreeLowerer<'a> {
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
-        self.emit_cleanups_down_to(0)?;
-        self.emit(mir::Inst::ret(mir::Ret::Error));
+        if option && self.option_try_returns_none() {
+            self.lower_none_return(span)?;
+        } else {
+            self.emit_cleanups_down_to(0)?;
+            self.emit(mir::Inst::ret(mir::Ret::Error));
+        }
         self.close();
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
         Ok(())
+    }
+
+    /// Whether `?` on an `Option` returns `None` here, as in Rust: the innermost function is a
+    /// `-> Option<T>` inline helper. A tree body (even `#[ret(temp = N)] -> Option<T>`) keeps
+    /// the error exit: corpus trees rely on it (v3.3 Wave 7A-1 ADR).
+    pub(super) fn option_try_returns_none(&self) -> bool {
+        !self.inline_call_stack.is_empty()
+            && self
+                .active_inline_fn
+                .as_ref()
+                .is_some_and(|active| active.option_slot.is_some())
+    }
+
+    /// `return None;` from the innermost function, which returns `Option`: every cleanup on
+    /// the way out runs, as for the written statement.
+    pub(super) fn lower_none_return(&mut self, span: Span) -> Result<()> {
+        self.lower_stmt(&V2Stmt::Return {
+            span,
+            value: Some(V2Expr::Ident(span, "None".to_owned())),
+            bare_error: false,
+        })
     }
 
     /// Lowers a callable used as a statement (`f(..);` or `f(..)?;`).
@@ -1078,7 +1106,8 @@ impl<'a> TreeLowerer<'a> {
             (_, true) => {
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
-                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span)
+                let option = matches!(sig.ret, ResolvedReturnAbi::OptionValue { .. });
+                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span, option)
             }
         }
     }
@@ -1130,9 +1159,10 @@ impl<'a> TreeLowerer<'a> {
                 true,
             ) => {
                 let (ty, temp) = (ty.clone(), *temp);
+                let option = matches!(sig.ret, ResolvedReturnAbi::OptionValue { .. });
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
-                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span)?;
+                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span, option)?;
                 Ok((self.capture_temp(temp, raw), ty))
             }
             (ResolvedReturnAbi::OptionValue { .. }, false) => Err(Error::at(

@@ -28,6 +28,102 @@ impl FileLinter<'_> {
             .map(|_| segs.join("::"))
     }
 
+    /// `prefer_question_mark` in a helper returning `Option` (v3.3 Wave 7A-1): `let Some(v)
+    /// = f(..) else { return None; };` is `let v = f(..)?;`, which lowers the same way (`?`
+    /// on an `Option` returns `None` from such a helper). Closures are not looked into.
+    pub(super) fn prefer_option_question_mark(&mut self, body: &[V2Stmt]) {
+        for s in body {
+            self.option_let_else_question_mark(s);
+            if !matches!(
+                s,
+                V2Stmt::Let { .. } | V2Stmt::Expr { .. } | V2Stmt::Assign { .. }
+            ) {
+                for b in sims_antics::v2::specialize::stmt_bodies(s) {
+                    self.prefer_option_question_mark(b);
+                }
+            }
+        }
+    }
+
+    fn option_let_else_question_mark(&mut self, s: &V2Stmt) {
+        let V2Stmt::LetSome {
+            span,
+            name,
+            tuple: None,
+            ty: None,
+            init,
+            else_body,
+        } = s
+        else {
+            return;
+        };
+        let [
+            V2Stmt::Return {
+                value: Some(V2Expr::Ident(_, none)),
+                bare_error: false,
+                ..
+            },
+        ] = else_body.as_slice()
+        else {
+            return;
+        };
+        if none != "None" {
+            return;
+        }
+        let src = self.source;
+        let open = match init {
+            V2Expr::Call { span: open, .. } => self.offset(*open),
+            V2Expr::MethodCall { span: dot, .. } => self
+                .offset(*dot)
+                .and_then(|at| src[at..].find('(').map(|rel| at + rel)),
+            _ => None,
+        };
+        let (Some(open), Some(start), Some(call_start)) =
+            (open, self.offset(*span), self.offset(expr_start(init)))
+        else {
+            return;
+        };
+        if !src[start..].starts_with("let") {
+            return;
+        }
+        let Some(call_end) = group_end(src, open) else {
+            return;
+        };
+        let at = skip_ws(src, call_end);
+        if !src[at..].starts_with("else") {
+            return;
+        }
+        let at = skip_ws(src, at + 4);
+        if !src[at..].starts_with('{') {
+            return;
+        }
+        let Some(block_end) = group_end(src, at) else {
+            return;
+        };
+        let at = skip_ws(src, block_end);
+        if !src[at..].starts_with(';') {
+            return;
+        }
+        let end = at + 1;
+        if has_comment(&src[start..end]) {
+            return;
+        }
+        let text = format!("let {name} = {}?;", &src[call_start..call_end]);
+        self.propose(
+            PREFER_QUESTION_MARK,
+            *span,
+            "this `let .. else` only returns `None`".to_owned(),
+            format!("write `{text}`; `?` returns `None` the same way"),
+            text.clone(),
+            vec![TextEdit {
+                start,
+                end,
+                replacement: text,
+            }],
+            None,
+        );
+    }
+
     /// `prefer_question_mark`: `if !f(..) { panic!(); }` or
     /// `if f(..) {} else { panic!(); }` on a call that returns `Result`.
     pub(super) fn prefer_question_mark(&mut self, s: &V2Stmt) {

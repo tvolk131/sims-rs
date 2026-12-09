@@ -14,7 +14,25 @@ impl Parser {
         let (name, _) = self.expect_ident("function name")?;
         let (receiver, params) = self.parse_fn_params(true, allow_receiver)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
-            Some(self.parse_type()?)
+            // `-> Option<T>`: a helper that returns `Some(value)` or `None` (v3.3 Wave 7A-1).
+            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "Option")
+                && self.peek_at(1).kind == TokenKind::Lt
+            {
+                let at = self.span();
+                self.bump();
+                self.bump();
+                if self.peek().kind == TokenKind::LParen {
+                    return Err(Error::at(
+                        at,
+                        "a helper cannot return an 'Option' tuple: return 'Option<T>' of one value, or make it a '#[bhav] fn' with '#[ret(temp = [..])]'",
+                    ));
+                }
+                let inner = self.parse_type()?;
+                self.expect(&TokenKind::Gt, "'>'")?;
+                Some(V2Type::Option(Box::new(inner)))
+            } else {
+                Some(self.parse_type()?)
+            }
         } else {
             None
         };

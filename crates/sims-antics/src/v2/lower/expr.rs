@@ -1135,6 +1135,7 @@ impl<'a> TreeLowerer<'a> {
                         self.env
                             .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                     {
+                        option_helper_value_misuse(&fn_decl, *span)?;
                         let ret = self
                             .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, false)?;
                         let (rv, vty) = ret.ok_or_else(|| {
@@ -1230,6 +1231,7 @@ impl<'a> TreeLowerer<'a> {
                         self.env
                             .lookup_fn(&self.owner_module, method, self.in_object_scope)
                 {
+                    option_helper_value_misuse(&fn_decl, *span)?;
                     let ret =
                         self.inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, true)?;
                     let (rv, vty) = ret.ok_or_else(|| {
@@ -1243,6 +1245,9 @@ impl<'a> TreeLowerer<'a> {
                 Err(crate::v2::lower::stmt::unknown_method(method, *span))
             }
             V2Expr::Try { span, inner, .. } => {
+                if let Some(ty) = self.option_helper_some_type(inner)? {
+                    return self.lower_option_helper_try(*span, inner, ty);
+                }
                 if let V2Expr::Call {
                     span: cspan,
                     callee,
@@ -1807,4 +1812,20 @@ fn is_has_function_read(expr: &V2Expr) -> bool {
     matches!(expr, V2Expr::Index { base, .. }
         if matches!(base.as_ref(), V2Expr::Field { base: root, field, .. }
             if field == "has_function" && matches!(root.as_ref(), V2Expr::Ident(..))))
+}
+
+/// Refuses a `-> Option<T>` helper's call where a plain value is wanted (a backstop to
+/// `check_bare_option_helpers`, which refuses it before lowering).
+fn option_helper_value_misuse(decl: &FnDecl, span: Span) -> Result<()> {
+    let Some(V2Type::Option(inner)) = &decl.return_type else {
+        return Ok(());
+    };
+    Err(Error::at(
+        span,
+        format!(
+            "helper '{}' returns 'Option<{}>', not a value or a condition: bind it with 'if let Some(v) = ..' / 'let Some(v) = .. else {{ .. }};', unwrap it with '?' or '.unwrap_or(..)', or test it with '.is_some()' / '.is_none()'",
+            decl.name,
+            inner.display_name()
+        ),
+    ))
 }
