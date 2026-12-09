@@ -10,6 +10,9 @@
 //! ([`Model::rebuild_equivalent`]). A dirty slot (one
 //! a read may see before the tree writes it), a slot a primitive names that renaming cannot
 //! follow, and a frame read by a string all keep their numbers, so their pins stay.
+//!
+//! A pinned local nothing reads (a store the strict lift keeps for the frame's layout) goes
+//! with its writes when they run nothing ([`dead_local_fix`]), under the same proof.
 
 use super::*;
 use sims_antics_lint::{LintFix, TextEdit};
@@ -97,25 +100,12 @@ type GatedFindings = (BTreeMap<Option<u16>, usize>, BTreeSet<usize>);
 /// Gated lint findings of `text`, by tree (`None` outside one), and the lines `unused_decl`
 /// reports.
 fn gated_findings(text: &str) -> Option<GatedFindings> {
-    use sims_antics::v2::lexer::tokenize;
-    use sims_antics_lint::{UNUSED_DECL, gates_lift_rewrites};
-    let diags = lint_memo::lint_full(text).ok()?;
-    let tokens = tokenize(text).ok()?;
-    let trees = frames::token_trees(&tokens);
-    // The tree of the last token at or before each finding.
-    let at: Vec<((usize, usize), Option<u16>)> = tokens
-        .iter()
-        .zip(&trees)
-        .map(|(t, tree)| ((t.span.line, t.span.column), *tree))
-        .collect();
     let mut by_tree: BTreeMap<Option<u16>, usize> = BTreeMap::new();
     let mut unused_lines = BTreeSet::new();
-    for d in diags.iter().filter(|d| gates_lift_rewrites(d.rule)) {
-        if d.rule == UNUSED_DECL {
-            unused_lines.insert(d.line);
+    for (tree, rule, line) in idioms::gated_findings_in(text)? {
+        if rule == sims_antics_lint::UNUSED_DECL {
+            unused_lines.insert(line);
         }
-        let i = at.partition_point(|(pos, _)| *pos <= (d.line, d.column));
-        let tree = i.checked_sub(1).and_then(|i| at[i].1);
         *by_tree.entry(tree).or_insert(0) += 1;
     }
     Some((by_tree, unused_lines))
@@ -126,15 +116,16 @@ const LINT_ROUNDS: usize = 4;
 
 impl Model {
     /// In behavioral mode, the final `text` without the `#[slot(N)] let` pins its trees are
-    /// proven not to need (the module doc), in two passes. First the pinned bare declarations
+    /// proven not to need (the module doc), in three passes. First the pinned bare declarations
     /// nothing else names (`#[slot(N)] let name: T;`, a word the strict lift keeps only for
     /// the frame's layout) go whole, where their trees are proven as before without them.
     /// Then the pins: one stays where dropping it would add a gated lint finding (a local
     /// only its pin used, `unused_decl`, keeps its pin, and a tree with any other new finding
     /// keeps all of its pins). The declarations go first: a pin above a layout word is often
     /// redundant only while the word holds its slot (the allocator places unpinned locals
-    /// after the last pin), and dropping that pin first would leave the word needed. Strict
-    /// mode keeps every pin.
+    /// after the last pin), and dropping that pin first would leave the word needed. Last,
+    /// each pinned local nothing reads goes with its writes ([`Self::dead_locals_pass`]).
+    /// Strict mode keeps every pin.
     pub(super) fn unpin_slots(
         &self,
         text: String,
@@ -148,7 +139,26 @@ impl Model {
         if sims_antics::v2::trial_exhausted() {
             return (text, recompiled, checks);
         }
-        self.unpin_pass(text, (recompiled, checks), cache, false)
+        let (text, recompiled, checks) = self.unpin_pass(text, (recompiled, checks), cache, false);
+        if sims_antics::v2::trial_exhausted() {
+            return (text, recompiled, checks);
+        }
+        self.dead_locals_pass(text, (recompiled, checks), cache)
+    }
+
+    /// The last pass of [`Self::unpin_slots`]: each pinned local nothing reads (the lint
+    /// reports it `unused_decl` once its pin goes; the pin pass kept the pin for that) goes
+    /// with its writes ([`dead_local_fix`]), where its tree is proven as before without them.
+    /// A slot something else observes by number (a `raw { }` block naming `local[N]`, a
+    /// `$Local` string token) is a read the lint sees, so that local stays.
+    fn dead_locals_pass(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        let fixes = dead_local_fixes(&text);
+        self.behavioral_fixes_in(text, (recompiled, checks), cache, fixes, true, true)
     }
 
     /// One pass of [`Self::unpin_slots`]: the pins (`whole == false`), or the pinned bare
@@ -264,5 +274,331 @@ fn pin_fix(p: &Pin, whole: bool) -> LintFix {
         edits: vec![edit],
         imports: Vec::new(),
         applicability: sims_antics_lint::Applicability::MachineApplicable,
+    }
+}
+
+/// The [`dead_local_fix`] of each pinned local in `text` nothing reads: the lint reports it
+/// `unused_decl` once every pin goes. A local a `raw { }` block may name by its slot
+/// (`local[N]`), or a `$Local:N` string token may format, is read as far as the lint knows,
+/// so it is never one. (Without its pins a local may move off the slot a token names; a
+/// deletion that changes what a token formats is the prover's to refuse, as the compiler
+/// keeps every word a file's tokens may read live and the checker compares them.)
+fn dead_local_fixes(text: &str) -> Vec<LintFix> {
+    let pins = let_pins(text);
+    if pins.is_empty() {
+        return Vec::new();
+    }
+    let unpinned: Vec<LintFix> = pins.iter().map(|p| pin_fix(p, false)).collect();
+    let refs: Vec<&LintFix> = unpinned.iter().collect();
+    let Some((_, unused_lines)) = sims_antics_lint::apply_fix_plan_raw(text, &refs)
+        .ok()
+        .and_then(|plan| gated_findings(&plan.source))
+    else {
+        return Vec::new();
+    };
+    let Ok(tokens) = sims_antics::v2::lexer::tokenize(text) else {
+        return Vec::new();
+    };
+    let trees = frames::token_trees(&tokens);
+    let offsets = TokenOffsets::new(text);
+    pins.iter()
+        .filter(|p| unused_lines.contains(&p.line))
+        .filter_map(|p| dead_local_fix(text, &tokens, &trees, &offsets, p))
+        .collect()
+}
+
+/// The fix deleting the local `p` pins, which nothing reads (`unused_decl` reports it once its
+/// pin goes): its declaration, and each write to it. Every line it is named on must be the
+/// whole statement, `#[slot(N)] let [mut] name[: T][ = v];` or `name = v;` with a pure `v`
+/// ([`pure_value`]), so dropping them runs no call and draws no number; a write that leaves
+/// its `unsafe { }` empty takes the block with it. `None` where any line is anything else.
+/// The behavioral checker decides whether the tree still behaves as before.
+fn dead_local_fix(
+    text: &str,
+    tokens: &[sims_antics::v2::lexer::Token],
+    trees: &[Option<u16>],
+    offsets: &TokenOffsets,
+    p: &Pin,
+) -> Option<LintFix> {
+    use sims_antics::v2::lexer::TokenKind as K;
+    let line_of = |at: usize| {
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+        (start, end)
+    };
+    let (decl_start, decl_end) = line_of(p.edit.start);
+    let decl = text[decl_start..decl_end].trim();
+    let rest = decl.strip_prefix("#[slot(")?;
+    let rest = rest
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix(")]")?
+        .trim_start()
+        .strip_prefix("let ")?
+        .trim_start();
+    let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+    let name_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    let (name, rest) = rest.split_at(name_len);
+    let rest = rest.strip_suffix(';')?;
+    let (ty, init) = match rest.split_once('=') {
+        Some((ty, init)) => (ty, Some(init.trim())),
+        None => (rest, None),
+    };
+    let ty = ty.trim();
+    if name.is_empty()
+        || !(ty.is_empty()
+            || ty.strip_prefix(':').is_some_and(|t| {
+                let t = t.trim();
+                !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }))
+        || init.is_some_and(|v| !pure_value(v))
+    {
+        return None;
+    }
+    let tree = {
+        let k = tokens
+            .iter()
+            .position(|t| offsets.of(t).is_some_and(|o| o >= p.edit.start))?;
+        trees.get(k).copied().flatten()?
+    };
+    let mut lines: BTreeSet<(usize, usize)> = BTreeSet::from([(decl_start, decl_end)]);
+    for (t, at) in tokens.iter().zip(trees) {
+        if *at != Some(tree) || !matches!(&t.kind, K::Ident(w) if w == name) {
+            continue;
+        }
+        let o = offsets.of(t)?;
+        let (start, end) = line_of(o);
+        if start == decl_start {
+            continue;
+        }
+        let stmt = text[start..end].trim();
+        let value = stmt
+            .strip_prefix(name)?
+            .trim_start()
+            .strip_prefix('=')?
+            .strip_suffix(';')?;
+        if value.starts_with('=') || !pure_value(value.trim()) || !text[start..o].trim().is_empty()
+        {
+            return None;
+        }
+        lines.insert((start, end));
+    }
+    Some(LintFix {
+        edits: with_emptied_unsafe_blocks(text, lines)
+            .into_iter()
+            .map(|(start, end)| TextEdit {
+                start,
+                end,
+                replacement: String::new(),
+            })
+            .collect(),
+        imports: Vec::new(),
+        applicability: sims_antics_lint::Applicability::MachineApplicable,
+    })
+}
+
+/// The whole lines `lines` (`(start, end)` byte ranges, each ending past its `\n`), merged
+/// into runs of adjacent lines, each run widened by the `unsafe {` line before it and the
+/// `}` line after it when the run is all that block holds, so deleting them leaves no
+/// empty `unsafe { }`. The lines are whole one-line statements, so the `}` after such a run
+/// closes the `unsafe {` before it.
+fn with_emptied_unsafe_blocks(
+    text: &str,
+    lines: BTreeSet<(usize, usize)>,
+) -> BTreeSet<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in lines {
+        match runs.last_mut() {
+            Some(last) if last.1 == start => last.1 = end,
+            _ => runs.push((start, end)),
+        }
+    }
+    runs.into_iter()
+        .map(|(start, end)| {
+            let prev_start = text[..start]
+                .strip_suffix('\n')
+                .and_then(|before| before.rfind('\n'))
+                .map_or(0, |i| i + 1);
+            let next_end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+            if start > 0
+                && text[prev_start..start].trim() == "unsafe {"
+                && text[end..next_end].trim() == "}"
+            {
+                (prev_start, next_end)
+            } else {
+                (start, end)
+            }
+        })
+        .collect()
+}
+
+/// Whether the value `v` reads without running anything: a literal, a name or path, a field
+/// or indexed read of one (`obj.attr[3]`, `Tuning::E2`, `temp[0]`), negated or not, or the
+/// scratch pointer read `unsafe { stack_obj }`. No call (which may draw a random number or
+/// run a tree) and no operator.
+fn pure_value(v: &str) -> bool {
+    if v == "unsafe { stack_obj }" {
+        return true;
+    }
+    let v = v.strip_prefix('-').unwrap_or(v);
+    !v.is_empty()
+        && v.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'[' | b']'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A synthetic object: `items`, then a tree with `body`.
+    fn object(items: &str, body: &str) -> String {
+        format!(
+            "#[derive(Default)]\nstruct Probe {{\n    n: i16,\n}}\n\nimpl Object for Probe {{\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E00_0001;\n}}\n\nimpl Probe {{\n{items}    #[bhav(id = 4300, locals = 2)]\n    fn work(&mut self) {{\n{body}        self.n = 1;\n    }}\n}}\n"
+        )
+    }
+
+    /// `object(items, body)` with its [`dead_local_fixes`] applied, or `None` with none.
+    fn without_dead_locals(items: &str, body: &str) -> Option<String> {
+        let text = object(items, body);
+        let fixes = dead_local_fixes(&text);
+        let refs: Vec<&LintFix> = fixes.iter().collect();
+        (!refs.is_empty()).then(|| {
+            sims_antics_lint::apply_fix_plan_raw(&text, &refs)
+                .expect("fix plan")
+                .source
+        })
+    }
+
+    #[test]
+    fn a_pinned_local_nothing_reads_goes_with_its_pure_writes() {
+        let body = "        #[slot(0)] let mut a: i16 = 2;
+        #[slot(1)] let b: i16 = self.n;
+        a = -4;
+        unsafe {
+            a = stack_obj;
+        }
+        a = Tuning::E2;
+        self.n = b;
+";
+        let after = without_dead_locals("", body).expect("a fix");
+        assert!(
+            !after.contains("a = ") && !after.contains("let mut a"),
+            "{after}"
+        );
+        // The `unsafe { }` it leaves empty goes too; the local something reads stays.
+        assert!(!after.contains("unsafe"), "{after}");
+        assert!(after.contains("#[slot(1)] let b: i16 = self.n;"), "{after}");
+    }
+
+    #[test]
+    fn a_local_a_raw_block_may_name_by_slot_stays() {
+        let body = "        #[slot(0)] let a: i16 = 4;
+        raw {
+            my.attr[0] := local[0];
+        }
+";
+        assert_eq!(without_dead_locals("", body), None);
+        // A raw block that names no slot reads no local.
+        let other = body.replace("local[0]", "1");
+        assert!(without_dead_locals("", &other).is_some());
+    }
+
+    #[test]
+    fn a_local_a_string_token_may_format_stays() {
+        let items = "    #[strings(id = 301)]
+    const DIALOG: &[&str] = &[\"Count is $Local:0\"];
+
+";
+        let body = "        #[slot(0)] let a: i16 = 4;
+        Dialog::new().message(DIALOG[0]).show();
+";
+        assert_eq!(without_dead_locals(items, body), None);
+        // A string with no token formats no local.
+        let plain = items.replace("$Local:0", "five");
+        assert!(without_dead_locals(&plain, body).is_some());
+    }
+
+    #[test]
+    fn a_local_on_the_slot_a_string_token_names_stays_past_a_gap() {
+        // Unpinned for the scan, `a` could move down to slot 0, off the slot the token
+        // names: the frame the lint reads still finds it read.
+        let items = "    #[strings(id = 301)]
+    const DIALOG: &[&str] = &[\"Count is $Local:1\"];
+
+";
+        let body = "        #[slot(1)] let a: i16 = 4;
+        Dialog::new().message(DIALOG[0]).show();
+";
+        assert_eq!(without_dead_locals(items, body), None);
+        // The loader reads `¡` as `o`: a `$L¡cal:1` names the slot too.
+        let latin = items.replace("$Local:1", "$L\u{a1}cal:1");
+        assert_eq!(without_dead_locals(&latin, body), None);
+        // With no token, it is free to go.
+        let plain = items.replace("$Local:1", "five");
+        assert!(without_dead_locals(&plain, body).is_some());
+    }
+
+    #[test]
+    fn writes_that_fill_an_unsafe_block_take_it_with_them() {
+        let body = "        #[slot(0)] let mut a: i16 = 0;
+        unsafe {
+            a = temp[0];
+            a = temp[1];
+        }
+        unsafe {
+            a = temp[2];
+            self.n = temp[3];
+        }
+";
+        let after = without_dead_locals("", body).expect("a fix");
+        assert!(!after.contains("a = "), "{after}");
+        // The block the writes filled goes; the one with another statement stays.
+        assert_eq!(after.matches("unsafe {").count(), 1, "{after}");
+        assert!(after.contains("self.n = temp[3];"), "{after}");
+    }
+
+    #[test]
+    fn a_write_that_runs_something_or_shares_its_line_keeps_the_local() {
+        for body in [
+            "        #[slot(0)] let mut a: i16 = 0;\n        a = random(3);\n",
+            "        #[slot(0)] let a: i16 = self.helper();\n",
+            "        #[slot(0)] let mut a: i16 = 0;\n        if self.n == 1 { a = 2; }\n",
+            "        #[slot(0)] let mut a: i16 = 0;\n        a += 2;\n",
+        ] {
+            assert_eq!(without_dead_locals("", body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn pure_values_read_without_running_anything() {
+        for v in [
+            "3",
+            "-4",
+            "obj",
+            "self.id",
+            "obj.attr[7]",
+            "temp[0]",
+            "Tuning::E2",
+            "me.personality.nice",
+            "unsafe { stack_obj }",
+        ] {
+            assert!(pure_value(v), "{v}");
+        }
+        for v in [
+            "random(3)",
+            "f()?",
+            "a + 1",
+            "",
+            "-",
+            "unsafe { temp[0] }",
+            "!x",
+        ] {
+            assert!(!pure_value(v), "{v}");
+        }
     }
 }

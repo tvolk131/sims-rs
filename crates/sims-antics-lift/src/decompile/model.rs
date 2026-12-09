@@ -341,7 +341,21 @@ pub(super) struct Model {
 }
 
 impl Model {
+    #[cfg(test)]
     pub(super) fn build(iff: &Iff, options: &DecompileV2Options) -> Result<Self> {
+        Self::build_with(iff, options, &BTreeSet::new())
+    }
+
+    /// The model of `iff`, with the trees in `object_trees` written in the object's context
+    /// from the start (behavioral mode only): the trees an earlier lift of the file wrote
+    /// there after their Sim context failed (the ladder's `object_fallbacks`), so that the
+    /// trees they call follow them ([`contexts_from_callers`]) and a callee of both
+    /// contexts starts `context = inherit` ([`Plan::initial_blocking`]).
+    pub(super) fn build_with(
+        iff: &Iff,
+        options: &DecompileV2Options,
+        object_trees: &BTreeSet<u16>,
+    ) -> Result<Self> {
         let behavioral = options.validate && options.behavioral;
         let objds: Vec<&Chunk> = iff.chunks.iter().filter(|c| &c.tag == b"OBJD").collect();
         let objd_chunk = objds
@@ -644,6 +658,9 @@ impl Model {
             }
             trees.push(tree);
         }
+        if behavioral {
+            runs_object_hooks_as_object(&mut trees, &variants);
+        }
 
         // Names the bodies use.
         let mut states = BTreeSet::new();
@@ -922,7 +939,10 @@ impl Model {
                 true,
             )
         {
-            contexts_from_callers(&mut trees, &entries);
+            for t in trees.iter_mut().filter(|t| object_trees.contains(&t.id)) {
+                t.sim_ctx = false;
+            }
+            contexts_from_callers(&mut trees, &entries, object_trees);
         }
         // Behavioral mode only: the TTAB actions nothing else runs (no guard, callback,
         // name table, library tree or lifecycle slot names them), which an uncalled void
@@ -1017,6 +1037,32 @@ impl Model {
     }
 }
 
+/// Behavioral mode: writes each tree that calls the object's init or main tree (or a
+/// variant's) in the object's context, whatever its operands prefer. Those trees run as the
+/// object (a variant's init tree that first runs the primary's, say): a Sim tree's call into
+/// an object hook builds only raw, and a Sim tree that moves the cursor saves its entry
+/// object, which the object's context never does. The context is only how the tree is
+/// written, so the check proves the same tree either way.
+fn runs_object_hooks_as_object(trees: &mut [TreeModel], variants: &[VariantModel]) {
+    let hooks: BTreeSet<u16> = trees
+        .iter()
+        .filter(|t| matches!(t.lifecycle, Some(Lifecycle::Init | Lifecycle::Main)))
+        .map(|t| t.id)
+        .chain(variants.iter().flat_map(|v| [v.init, v.main]))
+        .collect();
+    for t in trees.iter_mut().filter(|t| t.sim_ctx) {
+        let mut calls_hook = false;
+        if let Some(body) = &t.body {
+            walk_stmts(body, &mut |s| {
+                calls_hook |= stmt_call(s).is_some_and(|(id, _)| id != t.id && hooks.contains(&id));
+            });
+        }
+        if calls_hook {
+            t.sim_ctx = false;
+        }
+    }
+}
+
 /// Sets [`TreeModel::caller_sim`] on each private tree that only other private trees call,
 /// when its callers agree on a context: a tree runs with its caller's `me`, so a tree only
 /// object trees call runs as the object, and one only Sim trees call runs as the Sim,
@@ -1039,9 +1085,16 @@ impl Model {
 /// variant's init/main (in `entries`). So is a tree whose callers differ (it is written
 /// `context = inherit`, or in the context its operands prefer) or that no tree calls.
 ///
+/// A tree in `object_trees` is written in the object's context whoever calls it: an earlier
+/// lift of the file wrote it there after its Sim context failed, so its callees follow it.
+///
 /// The context is only how the tree is written (`(sim: Sim)` and what `self` names): the
 /// nodes it builds are the same, so the check proves the same tree either way.
-fn contexts_from_callers(trees: &mut [TreeModel], entries: &BTreeSet<u16>) {
+fn contexts_from_callers(
+    trees: &mut [TreeModel],
+    entries: &BTreeSet<u16>,
+    object_trees: &BTreeSet<u16>,
+) {
     let index: BTreeMap<u16, usize> = trees.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let mut callers: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); trees.len()];
     for (i, t) in trees.iter().enumerate() {
@@ -1065,11 +1118,18 @@ fn contexts_from_callers(trees: &mut [TreeModel], entries: &BTreeSet<u16>) {
         .iter()
         .map(|t| t.body.is_some().then_some(t.sim_ctx))
         .collect();
+    for (i, t) in trees.iter_mut().enumerate() {
+        if object_trees.contains(&t.id) && t.body.is_some() {
+            t.caller_sim = Some(false);
+            context[i] = Some(false);
+        }
+    }
     let mut decided: Vec<bool> = trees
         .iter()
         .zip(&callers)
         .map(|(t, from)| {
-            t.body.is_none()
+            object_trees.contains(&t.id)
+                || t.body.is_none()
                 || t.lifecycle.is_some()
                 || t.omitted.is_some()
                 || entries.contains(&t.id)

@@ -18,17 +18,60 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     );
     // Every lint below runs in these modes, outside any trial budget but where paused.
     let _lint_memo = lint_memo::LintMemoScope::open();
-    let (report, retry) = lift(iff, options, &BTreeSet::new())?;
+    let none = BTreeSet::new();
+    let (mut report, mut retry, fallbacks) = lift(iff, options, &none, &none)?;
+    // A tree whose Sim context failed is written in the object's (`Level::IdiomaticObject`),
+    // but the trees it calls and the trees calling it were given their contexts before that:
+    // each call between it and a Sim tree builds only raw. Lift the file again with those
+    // trees in the object's context from the start, so that their callees follow them and a
+    // callee of both contexts starts `context = inherit`, and keep that lift when it is
+    // better (behavioral mode only, where callers decide their callees' contexts).
+    let mut object_trees = BTreeSet::new();
+    if options.behavioral && !fallbacks.is_empty() {
+        let mut tried = fallbacks;
+        for _ in 0..OBJECT_FALLBACK_LIFTS {
+            match lift(iff, options, &none, &tried) {
+                Ok((cand, cand_retry, more))
+                    if fewer_raw_statements(&cand, &report, options.behavioral) =>
+                {
+                    report = cand;
+                    retry = cand_retry;
+                    object_trees.clone_from(&tried);
+                    // The new lift may fall back on more trees: try again with them too.
+                    if more.is_subset(&tried) {
+                        break;
+                    }
+                    tried.extend(more);
+                }
+                _ => break,
+            }
+        }
+    }
     // An inherit tree's calls into a tree of a fixed context build only raw. When such a
     // tree wrote a raw statement, lift the file again with it (and the inherit trees
     // calling it) in the context it is written in, and keep that lift when it is better.
     if retry.is_empty() {
         return Ok(report);
     }
-    match lift(iff, options, &retry) {
-        Ok((cand, _)) if fewer_raw_statements(&cand, &report, options.behavioral) => Ok(cand),
+    match lift(iff, options, &retry, &object_trees) {
+        Ok((cand, _, _)) if fewer_raw_statements(&cand, &report, options.behavioral) => Ok(cand),
         _ => Ok(report),
     }
+}
+
+/// The most extra lifts [`decompile_iff_to_v2_report_inner`] makes with the trees whose Sim
+/// context failed written in the object's from the start.
+const OBJECT_FALLBACK_LIFTS: usize = 2;
+
+/// The trees `plan` writes in the object's context after their Sim context failed
+/// ([`Plan::lower_tree`]).
+fn object_fallbacks(model: &Model, plan: &Plan) -> BTreeSet<u16> {
+    model
+        .trees
+        .iter()
+        .filter(|t| plan.level(t) == Level::IdiomaticObject)
+        .map(|t| t.id)
+        .collect()
 }
 
 /// Whether `cand` writes fewer raw statements than `best`, in no more `raw { }` blocks, and
@@ -65,15 +108,17 @@ fn raw_blocks(source: &str) -> usize {
     })
 }
 
-/// One lift of the file, where no tree in `blocked` is written `context = inherit`. When
+/// One lift of the file, where no tree in `blocked` is written `context = inherit` and the
+/// trees in `object_trees` start in the object's context ([`Model::build_with`]). When
 /// `blocked` is empty, also returns the trees [`inherit_raw_callers`] finds in the final
-/// plan.
+/// plan. Last, the trees whose Sim context failed ([`object_fallbacks`]).
 fn lift(
     iff: &Iff,
     options: &DecompileV2Options,
     blocked: &BTreeSet<u16>,
-) -> Result<(DecompileV2Report, BTreeSet<u16>)> {
-    let mut model = Model::build(iff, options)?;
+    object_trees: &BTreeSet<u16>,
+) -> Result<(DecompileV2Report, BTreeSet<u16>, BTreeSet<u16>)> {
+    let mut model = Model::build_with(iff, options, object_trees)?;
     let mut plan = Plan::initial_blocking(&model, blocked);
     if !options.validate {
         // No `polish` runs here, so a GUID constant kept for its raw-block step goes.
@@ -102,6 +147,7 @@ fn lift(
                 compiled: false,
                 resources_not_reproduced: Vec::new(),
             },
+            BTreeSet::new(),
             BTreeSet::new(),
         ));
     }
@@ -134,7 +180,8 @@ fn lift(
     } else {
         BTreeSet::new()
     };
-    Ok((report, retry))
+    let fallbacks = object_fallbacks(&model, &plan);
+    Ok((report, retry, fallbacks))
 }
 
 /// The inherit trees in `plan` that call a tree written in a fixed context, the one they
