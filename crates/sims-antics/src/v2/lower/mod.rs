@@ -87,7 +87,7 @@ pub use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
 use self::scope::air_loop_label;
-use self::stmt::{is_unwrap_adapter, iter_combinator_misuse};
+use self::stmt::{OPTION_NONE, is_unwrap_adapter, iter_combinator_misuse};
 pub use self::tree::{
     DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
     STRICT_WORD_ENUM_KEYS, keeps_i16_uses,
@@ -1284,6 +1284,9 @@ struct TreeLowerer<'a> {
     /// The next [`Self::lower_stmt`] lowers a desugaring of a statement already checked for
     /// a bare `-> Option<T>` helper call (v3.3 Wave 7A-1).
     desugared_stmt: bool,
+    /// The next `emit_callable_stmt_wrapped` lowers `assert!(call)`, which keeps the error
+    /// exit where `?` would return `None` (v3.3 Wave 7A-1).
+    try_is_assert: bool,
     /// Whether this tree can see any `-> Option<T>` helper (else that check is skipped).
     any_option_helper: bool,
     inline_expansions: usize,

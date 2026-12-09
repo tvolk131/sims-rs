@@ -2234,7 +2234,7 @@ fn list_at<'l>(
 }
 
 /// Whether `e` names `name` as an identifier.
-pub(crate) fn mentions_expr(e: &V2Expr, name: &str) -> bool {
+fn mentions_expr(e: &V2Expr, name: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
         found |= matches!(x, V2Expr::Ident(_, n) if n == name);

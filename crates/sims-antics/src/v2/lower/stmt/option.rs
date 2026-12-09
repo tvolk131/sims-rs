@@ -66,7 +66,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// Whether `e` calls a tree returning `Option<T>` with `#[ret(temp = N)]`.
-    pub(super) fn returns_option_value(&mut self, e: &V2Expr) -> Result<bool> {
+    pub(in crate::v2::lower) fn returns_option_value(&mut self, e: &V2Expr) -> Result<bool> {
         Ok(self
             .binding_callable(e)?
             .is_some_and(|(sig, ..)| matches!(sig.ret, ResolvedReturnAbi::OptionValue { .. })))

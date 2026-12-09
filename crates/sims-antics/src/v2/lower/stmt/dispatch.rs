@@ -338,7 +338,7 @@ impl<'a> TreeLowerer<'a> {
                             pad4: None,
                         }]
                     };
-                    return self.lower_stmt(&V2Stmt::If {
+                    return self.lower_desugared_stmt(&V2Stmt::If {
                         span: *ispan,
                         cond: (**cond).clone(),
                         then_body: branch(then_value),
@@ -370,7 +370,7 @@ impl<'a> TreeLowerer<'a> {
                             .map(|_| ())
                     })?;
                     self.staged_in_place = true;
-                    return self.lower_stmt(&V2Stmt::Match {
+                    return self.lower_desugared_stmt(&V2Stmt::Match {
                         span: *mspan,
                         scrutinee: (**scrutinee).clone(),
                         arms: arms
@@ -1548,7 +1548,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 if let Some(fields) = self.tuple_return.clone() {
                     if let Some(v) = value
-                        && self.try_lower_arm_returns(*span, v, true)?
+                        && self.try_lower_arm_returns(*span, v, true, false)?
                     {
                         return Ok(());
                     }

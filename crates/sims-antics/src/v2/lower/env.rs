@@ -177,15 +177,45 @@ impl<'a> ObjectEnv<'a> {
             .map(|(m, decl, local)| (m.to_owned(), decl.clone(), local))
     }
 
-    /// Whether a helper `owner_module` can call (or an object-local one) returns `Option`.
-    pub(super) fn any_option_helper(&self, owner_module: &str) -> bool {
+    /// Whether any helper (an object-local one, or one in any module) returns `Option`.
+    pub(super) fn any_option_helper(&self) -> bool {
         let option = |decl: &FnDecl| matches!(decl.return_type, Some(V2Type::Option(_)));
+        // Every module's: a helper inlined from another module checks its body against its
+        // own module's helpers.
         self.local_fns.values().any(|(_, decl)| option(decl))
             || self
                 .resolved
                 .module_scopes
-                .get(owner_module)
-                .is_some_and(|s| s.functions.values().any(|(_, decl)| option(decl)))
+                .values()
+                .any(|s| s.functions.values().any(|(_, decl)| option(decl)))
+    }
+
+    /// Whether `e` may test or call an `Option`: an adapter (`.is_some()`, `.unwrap_or(..)`),
+    /// or a call by a name some helper returning `Option` has (in any module).
+    pub(super) fn mentions_option_call(&self, e: &V2Expr) -> bool {
+        let option_fn = |name: &str| {
+            let option = |decl: &FnDecl| {
+                decl.name == name && matches!(decl.return_type, Some(V2Type::Option(_)))
+            };
+            self.local_fns.values().any(|(_, decl)| option(decl))
+                || self
+                    .resolved
+                    .module_scopes
+                    .values()
+                    .any(|s| s.functions.values().any(|(_, decl)| option(decl)))
+        };
+        let mut found = false;
+        crate::v2::specialize::visit_expr(e, &mut |x| match x {
+            V2Expr::MethodCall { method, .. } => {
+                found |=
+                    super::stmt::OPTION_ADAPTERS.contains(&method.as_str()) || option_fn(method);
+            }
+            V2Expr::Call { callee, .. } => {
+                found |= matches!(callee.as_ref(), V2Expr::Ident(_, n) if option_fn(n));
+            }
+            _ => {}
+        });
+        found
     }
 
     /// [`Self::lookup_fn`] without cloning the declaration.

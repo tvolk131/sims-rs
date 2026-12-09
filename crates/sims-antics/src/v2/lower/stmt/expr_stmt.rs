@@ -53,6 +53,7 @@ impl<'a> TreeLowerer<'a> {
                         return Err(Error::at(*span, RANDOM_NEVER_FAILS));
                     }
                     if let Some(sig) = self.resolve_callable(callee, *cspan)? {
+                        self.try_is_assert = *assert;
                         return self.emit_callable_stmt(&sig, args, *cspan, true);
                     }
                 }
@@ -68,6 +69,7 @@ impl<'a> TreeLowerer<'a> {
                     && let Some((sig, wrap)) =
                         self.resolve_method_callable(receiver, method, *cspan)?
                 {
+                    self.try_is_assert = *assert;
                     return self.emit_callable_stmt_wrapped(&sig, args, *cspan, true, wrap);
                 }
                 // Generic `cond?;` on a bool expression: `if !cond { return error; }`.
@@ -88,7 +90,7 @@ impl<'a> TreeLowerer<'a> {
                     }],
                     else_body: Vec::new(),
                 };
-                self.lower_stmt(&desugared)
+                self.lower_desugared_stmt(&desugared)
             }
             V2Expr::Call {
                 span,

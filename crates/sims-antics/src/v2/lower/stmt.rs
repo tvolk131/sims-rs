@@ -15,6 +15,7 @@ mod lets;
 mod loops;
 mod option;
 mod option_helper;
+pub(in crate::v2::lower) use option_helper::OPTION_NONE;
 mod random_value;
 pub(in crate::v2::lower) use random_value::RANDOM_NEVER_FAILS;
 
@@ -55,9 +56,27 @@ impl<'a> TreeLowerer<'a> {
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {
-        if !std::mem::take(&mut self.desugared_stmt) && self.any_option_helper {
+        let desugared = std::mem::take(&mut self.desugared_stmt);
+        if !desugared && self.any_option_helper {
             self.check_bare_option_helpers(stmt)?;
         }
+        // A `Some` local waits for the call its desugared statement tests. A statement of the
+        // source lowered meanwhile (an arm a branch lowering captures before the condition's
+        // helper) runs its own calls, which must not take it.
+        let waiting = if desugared {
+            None
+        } else {
+            self.pending_option_slot.take()
+        };
+        let r = self.lower_checked_stmt(stmt);
+        if waiting.is_some() {
+            debug_assert!(self.pending_option_slot.is_none());
+            self.pending_option_slot = waiting;
+        }
+        r
+    }
+
+    fn lower_checked_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {
         self.reject_ambient_params(stmt)?;
         self.check_with_temps_callees(stmt)?;
         // `f(..).is_some()` / `.is_none()` lower as the conditions `f(..)` / `!f(..)`.
@@ -65,7 +84,7 @@ impl<'a> TreeLowerer<'a> {
             return self.lower_desugared_stmt(&rewritten);
         }
         if let Some(split) = self.split_inline_specialization(stmt)? {
-            return self.lower_stmt(&split);
+            return self.lower_desugared_stmt(&split);
         }
         // `Anim::new(match s { .. }).play();`: the call in each arm of its constant argument.
         if self.distribute_const_branch(stmt)? {

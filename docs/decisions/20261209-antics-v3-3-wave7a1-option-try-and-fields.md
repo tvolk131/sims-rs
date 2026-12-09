@@ -157,14 +157,33 @@ and 46 `strict` files under `--fix` (measured). Raw and typed spellings build th
 - **`check-corpus --jobs 4 --allow-warnings`:** `beh` 0 failures, 6,991 warnings; `strict` 0
   failures, 8,399 warnings, as on `main`; 0 lint errors and 0 `--fix` changes on both;
   `open-pack/objects` 0 failures, 0 warnings.
-- **Tests:** `sims-antics` `v3_3_wave7a1_option_try_and_fields` (15) covers every caller
+- **Tests:** `sims-antics` `v3_3_wave7a1_option_try_and_fields` (23) covers every caller
   form, `?` on a helper's and a tree's `Option`, nested helpers, loops, returned options,
   drop glue on `None`, the tree-body error exit, every refusal, `p = q`, and
-  `object_version` against `data[58]`. `sims-antics-lint` `v3_3_wave7a1_lint` (4) covers
+  `object_version` against `data[58]`, plus the review regressions (§6).
+  `sims-antics-lint` `v3_3_wave7a1_lint` (4) covers
   formatting and linting clean, the new `prefer_question_mark` rewrite (byte-checked), where
   it stays quiet, and the held `object_version` proposal.
 
-## 6. Follow-ups
+## 6. Review
+
+One GPT-6.2 Sol round reported eight findings. All eight were valid and are fixed, each
+with a regression test in `v3_3_wave7a1_option_try_and_fields` ("review regressions"):
+
+| Finding | Fix |
+| --- | --- |
+| A helper in an arm that the branch lowering captures before the condition's helper (or a `let .. else` block, or an `unwrap_or_else` fallback) took the scrutinee's `Some` local | Only an `Option` helper takes the waiting local. A source statement lowered meanwhile sets it aside (`lower_stmt`), and only the desugared statement it waits for keeps it. |
+| `?` in a loop broke out of the loop only, then fell through to the helper's tail (an `on_drop` ran twice) | In an `Option` helper, `?` counts as a return for the return-flag analysis (`stmts_have_question_mark`, `stmts_question_mark_through_loop`), the way `return None;` there already did. |
+| The copy-free `if let` binding missed an outer name read in a closure in the call's arguments | The shadow check walks closures and diverging blocks. |
+| `assert!(tree_call)` in an `Option` helper returned `None` | `assert!` keeps the error exit (`try_is_assert`). |
+| A bare call slipped past the refusal in a `for` range, and in a helper inlined from a module whose own `Option` helper the tree's module lacks | `ForEach` iterators and guard inits are checked. Whether to check is now decided over every module. |
+| Adapters were refused after a rewrite (`assert!(f().is_some())`, `return if f().is_some() ..`) or failed as a helper's tail condition, and a bare tail call compiled there | Statements built from a checked one lower as desugared. A tail that may test an `Option` takes the statement lowering, which rewrites and checks it. |
+| Generated `return None;` resolved against a local named `None`, and a `None` tail ignored a const named `None` | Desugarings return a hidden `None` (`OPTION_NONE`). A source `None` is `None` only when no local or const has that name. |
+| `return if c { f() } else { g() };` (two forwarded `Option`s) was refused | A returned `if` / `match` may forward `Option` calls in its arms, one `return` per arm. |
+
+The corpus has no `Option` helpers, so none of these fixes changes its bytes (re-verified, §5).
+
+## 7. Follow-ups
 
 - **Wave 7B (lift):** write the 140 `let x = f()?;` sites on `Option` trees as
   `let Some(x) = f() else { panic!() };`. Then give tree bodies Rust's `?` (§2.3) and allow

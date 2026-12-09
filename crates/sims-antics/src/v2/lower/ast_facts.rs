@@ -703,6 +703,74 @@ pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
     })
 }
 
+/// Whether `stmts` hold a `?` (not `assert!`), nested bodies, blocks and closures included.
+/// Inside an `-> Option<T>` helper each one is a return (`None`), which
+/// [`stmts_have_return`] does not count: elsewhere `?` takes the tree's error exit.
+pub(super) fn stmts_have_question_mark(stmts: &[V2Stmt]) -> bool {
+    stmts.iter().any(|s| {
+        super::specialize::stmt_exprs(s)
+            .into_iter()
+            .any(|e| expr_question_marks(e).0)
+            || super::specialize::stmt_bodies(s)
+                .into_iter()
+                .any(stmts_have_question_mark)
+    })
+}
+
+/// `(any '?', any '?' in a closure)` of `e`: a closure (an iterator combinator's test) is
+/// lowered inside its iterator's loop.
+fn expr_question_marks(e: &V2Expr) -> (bool, bool) {
+    let mut any = false;
+    let mut in_closure = false;
+    super::specialize::visit_expr(e, &mut |x| match x {
+        V2Expr::Try { assert: false, .. } => any = true,
+        V2Expr::Block { body, .. } => any |= stmts_have_question_mark(body),
+        V2Expr::Closure { body, .. } => {
+            let q = stmts_have_question_mark(body);
+            any |= q;
+            in_closure |= q;
+        }
+        _ => {}
+    });
+    (any, in_closure)
+}
+
+/// Whether a `?` (not `assert!`) in `stmts` sits inside a loop (a `while`, a `for`, its
+/// exhaustion block, a combinator's closure): in an `-> Option<T>` helper its `None` return
+/// then leaves the loop, as [`stmts_return_through_loop`] says of a `return`.
+pub(super) fn stmts_question_mark_through_loop(stmts: &[V2Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        // A loop's own condition and iterator run inside its loop, too.
+        V2Stmt::While { .. } | V2Stmt::ForEach { .. } => {
+            super::specialize::stmt_exprs(s)
+                .into_iter()
+                .any(|e| expr_question_marks(e).0)
+                || super::specialize::stmt_bodies(s)
+                    .into_iter()
+                    .any(stmts_have_question_mark)
+        }
+        _ => {
+            super::specialize::stmt_exprs(s)
+                .into_iter()
+                .any(|e| expr_question_marks(e).1 || expr_blocks_through_loop(e))
+                || super::specialize::stmt_bodies(s)
+                    .into_iter()
+                    .any(stmts_question_mark_through_loop)
+        }
+    })
+}
+
+/// Whether a diverging block arm inside `e` holds a `?` inside a loop.
+fn expr_blocks_through_loop(e: &V2Expr) -> bool {
+    let mut found = false;
+    super::specialize::visit_expr(e, &mut |x| {
+        if let V2Expr::Block { body, .. } = x {
+            found |= stmts_question_mark_through_loop(body);
+        }
+    });
+    found
+}
+
 /// Expressions whose evaluation cannot modify a forwarded temp, parameter, or own attribute.
 /// The names of the functions `stmts` call (with a plain name), nested statements included.
 pub(super) fn collect_callee_names(stmts: &[V2Stmt], out: &mut Vec<String>) {

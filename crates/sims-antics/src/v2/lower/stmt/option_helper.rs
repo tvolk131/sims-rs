@@ -22,6 +22,9 @@ use super::*;
 
 /// The name the caller's desugaring binds the `Some` local to; no source can spell it.
 const OPTION_SLOT: &str = "<option some>";
+/// The `None` a desugaring returns (`?`, a forwarded `Option`): no source binding or const
+/// named `None` can capture it.
+pub(in crate::v2::lower) const OPTION_NONE: &str = "<option none>";
 
 impl TreeLowerer<'_> {
     /// The `Some` type of `e` if it calls an inline helper declared `-> Option<T>`
@@ -90,6 +93,9 @@ impl TreeLowerer<'_> {
             V2Stmt::Assign { target, value, .. } => (vec![target, value], false),
             V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => (vec![cond], false),
             V2Stmt::Match { scrutinee, .. } => (vec![scrutinee], false),
+            // A loop's range or iterator, a guard's lock: values.
+            V2Stmt::ForEach { iter, .. } => (iter.exprs(), false),
+            V2Stmt::Guard { init, .. } => (init.exprs(), false),
             _ => return Ok(()),
         };
         exprs
@@ -214,10 +220,7 @@ impl TreeLowerer<'_> {
         let ty = self.some_binding_type("if let", span, name, ty_ann, ty)?;
         // `name` names the `Some` local itself unless the call's arguments or the `else` arm
         // can read an outer `name`, which the binding would shadow there: then it is a copy.
-        let shadows = crate::v2::cursor::mentions_expr(init, name)
-            || else_body
-                .iter()
-                .any(|s| crate::v2::cursor::mentions(s, name));
+        let shadows = expr_names(init, name) || stmts_name(else_body, name);
         if !shadows {
             self.push_scope(ScopeFrame::block());
             let r = self.with_option_slot(&ty, |c| {
@@ -286,7 +289,7 @@ impl TreeLowerer<'_> {
                 cond: not_some,
                 then_body: vec![V2Stmt::Return {
                     span,
-                    value: Some(V2Expr::Ident(span, "None".to_owned())),
+                    value: Some(V2Expr::Ident(span, OPTION_NONE.to_owned())),
                     bare_error: false,
                 }],
                 else_body: Vec::new(),
@@ -364,7 +367,12 @@ impl TreeLowerer<'_> {
             return Err(Error::at(span, what()));
         };
         match value {
-            V2Expr::Ident(at, n) if n == "None" && self.lookup_var(n).is_none() => {
+            V2Expr::Ident(at, n)
+                if n == OPTION_NONE
+                    || (n == "None"
+                        && self.lookup_var(n).is_none()
+                        && self.const_item(n).is_none()) =>
+            {
                 Ok(Some(V2Expr::Bool(*at, false)))
             }
             V2Expr::Call {
@@ -394,7 +402,7 @@ impl TreeLowerer<'_> {
                 Ok(Some(V2Expr::Bool(*at, true)))
             }
             V2Expr::If { .. } | V2Expr::Match { .. }
-                if self.try_lower_arm_returns(span, value, true)? =>
+                if self.try_lower_arm_returns(span, value, true, true)? =>
             {
                 Ok(None)
             }
@@ -424,7 +432,7 @@ impl TreeLowerer<'_> {
                     }],
                     else_body: vec![V2Stmt::Return {
                         span,
-                        value: Some(V2Expr::Ident(span, "None".to_owned())),
+                        value: Some(V2Expr::Ident(span, OPTION_NONE.to_owned())),
                         bare_error: false,
                     }],
                 })?;
@@ -436,4 +444,31 @@ impl TreeLowerer<'_> {
             )),
         }
     }
+}
+
+/// Whether `e` names `name`, closures and diverging blocks included (an argument's
+/// `.unwrap_or_else(|| name)` reads it while the call runs).
+fn expr_names(e: &V2Expr, name: &str) -> bool {
+    let mut found = false;
+    crate::v2::specialize::visit_expr(e, &mut |x| match x {
+        V2Expr::Ident(_, n) => found |= n == name,
+        V2Expr::Block { body, .. } | V2Expr::Closure { body, .. } => {
+            found |= stmts_name(body, name)
+        }
+        _ => {}
+    });
+    found
+}
+
+/// Whether `stmts` name `name`, nested bodies, blocks and closures included.
+fn stmts_name(stmts: &[V2Stmt], name: &str) -> bool {
+    stmts.iter().any(|s| {
+        crate::v2::cursor::mentions(s, name)
+            || crate::v2::specialize::stmt_exprs(s)
+                .into_iter()
+                .any(|e| expr_names(e, name))
+            || crate::v2::specialize::stmt_bodies(s)
+                .into_iter()
+                .any(|b| stmts_name(b, name))
+    })
 }
