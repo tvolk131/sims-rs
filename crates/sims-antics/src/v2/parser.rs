@@ -212,7 +212,7 @@ pub fn parse_v2_std_file(source: &str) -> Result<V2File> {
 pub(super) fn parse_v2_for_lowering(source: &str, std_module: bool) -> Result<V2File> {
     let mut file = parse_v2_for_loading(source, std_module)?;
     // Cursor handles read as the cursor (`let o: Object`, `#[stack_obj]` parameters).
-    crate::v2::cursor::desugar_file(&mut file, &std::collections::BTreeSet::new())?;
+    crate::v2::cursor::desugar_file(&mut file, &crate::v2::cursor::Imports::default())?;
     Ok(file)
 }
 

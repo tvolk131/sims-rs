@@ -36,3 +36,4 @@ mod v3_2_wave6g3_retired_temps;
 mod v3_3_wave7a1_option_try_and_fields;
 mod v3_3_wave7b1_compiler_ergonomics;
 mod v3_3_wave7c1_unsafe_killers;
+mod v3_3_wave7c3_stack_obj_followups;

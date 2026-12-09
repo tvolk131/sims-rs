@@ -32,6 +32,11 @@
 //!   cursor had already moved). A statement `stack_obj = v;` whose `v` reads the handle and does
 //!   not move the cursor may now sit anywhere, not only at the last use: it opens a stretch whose
 //!   save goes right before it.
+//! - a region whose head reads the cursor itself after a move (`if f(stack_obj) { o.. }`, v3.3
+//!   Wave 7C-3) is looked into the same way when its nested lists use the handle: a restore
+//!   before it would put the handle's object where the head reads the object the source moved
+//!   the cursor to. Any other statement that reads the moved cursor and would need a restore
+//!   before it is refused.
 //!
 //! A save of an immutable handle holds the same object for the handle's whole scope, so a later
 //! restore may read any save that dominates it: placement reuses a save rather than taking
@@ -77,6 +82,9 @@ pub(crate) struct Effects {
     /// It assigns or steps a mutable handle somewhere (on some path): a save taken before it
     /// may hold the handle's old object.
     pub(crate) redefines: bool,
+    /// It reads the cursor itself (`stack_obj`, other than as the target of `stack_obj = E;`):
+    /// what the source last put there, which a restore before it would take away.
+    pub(crate) reads_cursor: bool,
 }
 
 impl Effects {
@@ -153,6 +161,31 @@ impl Kind {
     }
 }
 
+impl Kind {
+    /// Whether the part of a statement with effects `fx` that a restore right before it would
+    /// run ahead of (the whole of a step; a region's head) uses the handle.
+    fn head_or_step_uses(&self, fx: Effects) -> bool {
+        match self {
+            Kind::Step { .. } => fx.uses,
+            kind => kind.head().uses,
+        }
+    }
+}
+
+impl Node {
+    /// Whether the part of the statement a restore right before it would run ahead of (the
+    /// whole of a step; a region's head) reads the cursor itself. A step that also assigns or
+    /// steps a mutable handle may read the cursor only after it does (`o = 0; ..
+    /// SetToNext::..step(&mut o) .. stack_obj ..`), where it holds the handle's new object,
+    /// which allocation cannot tell apart: it keeps the Stage 2B placement there.
+    fn reads_cursor_first(&self) -> bool {
+        match &self.kind {
+            Kind::Step { .. } => self.fx.reads_cursor && !self.fx.redefines,
+            kind => kind.head().reads_cursor,
+        }
+    }
+}
+
 /// Where a restore goes: before statement `path[0]` of the handle's list, or (longer) before
 /// statement `path[2]` of list `path[1]` of that statement (a branch's arms in order; a guard's
 /// `else`, a loop's or a block's body as list 0), and so on down.
@@ -197,6 +230,18 @@ fn moves_while_using(span: Span, name: &str) -> Error {
         span,
         format!(
             "this statement moves the cursor while it uses '{name}', which names the object the cursor holds"
+        ),
+    )
+}
+
+/// The error for a statement that reads the cursor itself (`stack_obj`, holding another
+/// object since a move) and uses handle `name`: the restore the use needs would go before the
+/// read.
+fn reads_moved_cursor(span: Span, name: &str) -> Error {
+    Error::at(
+        span,
+        format!(
+            "this statement reads 'stack_obj' after the cursor moved and uses '{name}', which puts the cursor back to the object '{name}' names: read one of them in a statement of its own"
         ),
     )
 }
@@ -317,6 +362,10 @@ impl Analysis<'_> {
         path: &mut Path,
         targets: &mut Vec<Target<State>>,
     ) -> Result<State> {
+        // A restore the use needs would go right before a read of the moved cursor.
+        if !at.holds && n.reads_cursor_first() && n.kind.head_or_step_uses(n.fx) {
+            return Err(reads_moved_cursor(n.span, self.name));
+        }
         if let Mode::Check(restores) = self.mode
             && restores.contains(path.as_slice())
         {
@@ -496,7 +545,11 @@ pub(crate) fn allocate(nodes: &[Node], name: &str) -> Result<Plan> {
     for (k, n) in nodes.iter().enumerate() {
         // A statement allocation looks into: a region that uses the handle and moves the
         // cursor, or that moves it and writes the handle.
-        let region = n.fx.looked_into() && !matches!(n.kind, Kind::Step { .. });
+        // Or one whose head reads the moved cursor and whose nested lists use the handle
+        // (`if f(stack_obj) { o.. }`): their restores go before the uses, not before the read.
+        let region = (n.fx.looked_into()
+            || (n.fx.uses && n.kind.head().reads_cursor && !n.kind.head().uses && !holds))
+            && !matches!(n.kind, Kind::Step { .. });
         if !n.fx.uses && !region {
             if n.fx.defines {
                 // `o = E;` (`E` not reading `o`): the cursor holds the new object whatever it
@@ -517,6 +570,9 @@ pub(crate) fn allocate(nodes: &[Node], name: &str) -> Result<Plan> {
         // A restore right before the statement (for its use, or its head's), and its save.
         let mut restored = None;
         if (!region || n.kind.head().uses) && !holds {
+            if n.reads_cursor_first() {
+                return Err(reads_moved_cursor(n.span, name));
+            }
             let id = save_for(&mut plan, &mut stretch, n.span)?;
             plan.restores.push((vec![k], id));
             restored = Some(id);
@@ -635,6 +691,12 @@ pub(crate) fn verify(nodes: &[Node], plan: &Plan, name: &str) -> Result<()> {
             ));
         }
         if restores.contains(&vec![k]) {
+            if !holds && n.reads_cursor_first() {
+                return Err(internal(
+                    n.span,
+                    "restores the cursor before a read of the object the source moved it to",
+                ));
+            }
             holds = true;
         }
         if let Some(ids) = saves_at.get(&k) {

@@ -64,12 +64,82 @@ const FIND_BEST_OBJECT: &str = "find_best_object";
 /// `.on(o)` then refuse: [`FIND_BEST_OBJECT`] and the bare `.on(o)` targets.
 const SHADOWABLE: [&str; 3] = [FIND_BEST_OBJECT, "look_towards", "notify_out_of_idle"];
 
-/// Where a callable's `#[stack_obj]` parameter sits: its position among the value parameters
-/// and their count (the argument is found from the end of the call's arguments, after any Sim
-/// and context arguments). `None` for a callable without one, or for a name two scopes declare
-/// differently (a top-level helper's `self.f(..)` may reach either), whose calls keep every
-/// argument.
-type CursorSlot = Option<(usize, usize)>;
+/// Where a callable's `#[stack_obj]` parameter sits ([`StackObjSlot`]). `None` for a callable
+/// without one, or for a name two scopes declare differently (a top-level helper's `self.f(..)`
+/// may reach either), whose calls keep every argument.
+type CursorSlot = Option<StackObjSlot>;
+
+/// The `#[stack_obj]` slots of the `extern mod` fns a file imports: what [`desugar_file`]
+/// cannot read off the file, since imported blocks have lost the parameter ([`ExternSlots`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ImportedExterns {
+    /// The fns of the blocks it imports, by the module name the file calls them through and
+    /// the fn's name (`m::f`).
+    pub(crate) blocks: BTreeMap<(String, String), CursorSlot>,
+    /// The member blocks of the templates it imports, by the template's local name: an
+    /// object made from one calls them as its own ([`ExportedExterns::templates`]).
+    pub(crate) templates: BTreeMap<String, ExternSlots>,
+}
+
+/// The `#[stack_obj]` slots of a module's `pub extern mod` fns, by block and fn name: part of
+/// its signature ([`ModuleSignature`]), since its desugared blocks no longer declare the
+/// parameter.
+pub(crate) type ExternSlots = BTreeMap<String, BTreeMap<String, CursorSlot>>;
+
+/// A callable's `#[stack_obj]` parameter: its position among the value parameters and their
+/// count (the argument is found from the end of the call's arguments), with the number of Sim
+/// and context arguments a call passes before them and the parameter's name, for messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StackObjSlot {
+    index: usize,
+    count: usize,
+    lead: usize,
+    param: String,
+}
+
+impl StackObjSlot {
+    /// The slot `params` declare, after `lead` Sim and context arguments.
+    fn of(params: &[crate::v2::ast::AbiParam], lead: usize) -> Option<Self> {
+        let index = params
+            .iter()
+            .position(|p| p.slot == AbiParamSlot::StackObj)?;
+        Some(Self {
+            index,
+            count: params.len(),
+            lead,
+            param: params[index].name.clone(),
+        })
+    }
+
+    /// A tree's: after its Sim (when it is entered with one) and its contexts.
+    fn of_tree(t: &crate::v2::ast::TreeMemberDecl) -> Option<Self> {
+        Self::of(
+            &t.params,
+            usize::from(t.sim_binding.is_some()) + t.ctx.contexts.len(),
+        )
+    }
+
+    /// An `extern mod` fn's: a call passes no contexts (the engine supplies a library call's).
+    fn of_extern(f: &crate::v2::ast::ExternFnDecl) -> Option<Self> {
+        Self::of(&f.params, 0)
+    }
+
+    /// Whether two declarations of one name put the argument at the same place: calls then
+    /// resolve it alike, whatever the parameter's name and the arguments before it.
+    fn same_place(&self, other: &Self) -> bool {
+        (self.index, self.count) == (other.index, other.count)
+    }
+
+    /// The slot two such declarations share, independent of their order: the fewer leading
+    /// arguments (a call passing fewer is short for both) and the first name.
+    fn meet(&self, other: &Self) -> Self {
+        Self {
+            lead: self.lead.min(other.lead),
+            param: self.param.clone().min(other.param.clone()),
+            ..self.clone()
+        }
+    }
+}
 
 /// The inline helpers that may move the cursor, each with the fewest arguments a call must pass
 /// for it not to: a call that passes fewer evaluates a parameter default that may move it
@@ -87,10 +157,10 @@ pub struct MovingFns {
     least: BTreeMap<String, usize>,
     raw: BTreeSet<String>,
     handles: BTreeSet<String>,
-    /// The `#[stack_obj]` slots (`(index, count)`, as [`CursorSlot`]) of the scope's trees and
-    /// `extern mod` fns by call name (`f`, `m::f`, [`CursorParams::note_targets`]): a call
-    /// passing another object there moves the cursor to it first ([`expand_stack_obj_args`]).
-    targets: std::sync::Arc<BTreeMap<String, (usize, usize)>>,
+    /// The `#[stack_obj]` slots of the scope's trees and `extern mod` fns by call name (`f`,
+    /// `m::f`, [`CursorParams::note_targets`]): a call passing another object there moves the
+    /// cursor to it first ([`expand_stack_obj_args`]).
+    targets: std::sync::Arc<BTreeMap<String, StackObjSlot>>,
     /// Every name the body binds as a cursor handle, once known ([`Self::with_handles_of`]):
     /// a `#[stack_obj]` argument naming one passes the cursor. Unknown, every name but
     /// `self` reads as one.
@@ -201,7 +271,7 @@ impl MovingFns {
             }
             _ => return false,
         };
-        self.targets.get(&name).is_some_and(|&slot| {
+        self.targets.get(&name).is_some_and(|slot| {
             stack_obj_arg(args, slot).is_some_and(|k| match &args[k].value {
                 V2Expr::Ident(_, n) => n != CURSOR && !self.may_be_handle(n),
                 _ => true,
@@ -263,13 +333,14 @@ pub struct CursorParams {
     user_flag_test: bool,
 }
 
-/// Notes `value` for `key`: a key noted twice with different slots has none.
+/// Notes `value` for `key`: a key noted twice with slots at different places has none.
 fn note_slot<K: Ord>(map: &mut BTreeMap<K, CursorSlot>, key: K, value: CursorSlot) {
     map.entry(key)
         .and_modify(|v| {
-            if *v != value {
-                *v = None;
-            }
+            *v = match (v.as_ref(), value.as_ref()) {
+                (Some(a), Some(b)) if a.same_place(b) => Some(a.meet(b)),
+                _ => None,
+            };
         })
         .or_insert(value);
 }
@@ -321,11 +392,11 @@ impl CursorParams {
     /// The `#[stack_obj]` slot of the callable call `e` calls, and its name: a tree's
     /// (`f(..)`, `Self::f(..)`, `self.f(..)`, and `stack_obj.f(sim, ..)` of a Sim tree in a
     /// tree entered with a Sim, `sim_caller`) or an `extern mod` fn's (`m::f(..)`).
-    fn slot_of(&self, e: &V2Expr, sim_caller: bool) -> Option<((usize, usize), String)> {
+    fn slot_of(&self, e: &V2Expr, sim_caller: bool) -> Option<(StackObjSlot, String)> {
         let trees = |n: &str| {
             self.trees
                 .get(n)
-                .copied()
+                .cloned()
                 .flatten()
                 .map(|p| (p, n.to_owned()))
         };
@@ -336,7 +407,7 @@ impl CursorParams {
                 V2Expr::Path(_, segs) if segs.len() == 2 => self
                     .externs
                     .get(&(segs[0].clone(), segs[1].clone()))
-                    .copied()
+                    .cloned()
                     .flatten()
                     .map(|p| (p, segs.join("::"))),
                 _ => None,
@@ -372,8 +443,7 @@ impl CursorParams {
             match m {
                 ObjectMember::Tree(t) => {
                     self.note_shadows([t.ident.as_str()]);
-                    let slot = stack_obj_param(&t.params).map(|i| (i, t.params.len()));
-                    self.trees.insert(t.ident.clone(), slot);
+                    self.trees.insert(t.ident.clone(), StackObjSlot::of_tree(t));
                     if t.sim_binding.is_some() {
                         self.sim_trees.insert(t.ident.clone());
                     }
@@ -387,8 +457,8 @@ impl CursorParams {
     /// Notes tree `t` again as [`CursorParams::note_members`] notes it, over what the file
     /// declared before: an incremental build's tree whose signature changed.
     pub(crate) fn note_tree(&mut self, t: &crate::v2::ast::TreeMemberDecl) {
-        let slot = stack_obj_param(&t.params).map(|i| (i, t.params.len()));
-        self.trees.insert(t.ident.clone(), slot);
+        let slot = StackObjSlot::of_tree(t);
+        self.trees.insert(t.ident.clone(), slot.clone());
         let targets = std::sync::Arc::make_mut(&mut self.moving_fns.targets);
         match slot {
             Some(slot) => {
@@ -418,8 +488,27 @@ impl CursorParams {
 
     fn note_extern(&mut self, e: &crate::v2::ast::ExternModDecl) {
         for f in &e.fns {
-            let slot = stack_obj_param(&f.params).map(|i| (i, f.params.len()));
-            self.externs.insert((e.name.clone(), f.name.clone()), slot);
+            self.externs
+                .insert((e.name.clone(), f.name.clone()), StackObjSlot::of_extern(f));
+        }
+    }
+
+    /// Notes the `#[stack_obj]` slots of the `extern mod` fns the file imports, by the name
+    /// it calls them through (`m::f`): a block of the file's own of that name merges with them,
+    /// as the loader merges the blocks.
+    fn note_imported_externs(&mut self, imported: &BTreeMap<(String, String), CursorSlot>) {
+        for (key, slot) in imported {
+            note_slot(&mut self.externs, key.clone(), slot.clone());
+        }
+    }
+
+    /// Notes the member `extern mod` blocks of an imported template, as [`Self::note_members`]
+    /// notes a local template's.
+    fn note_extern_blocks(&mut self, blocks: &ExternSlots) {
+        for (block, fns) in blocks {
+            for (f, slot) in fns {
+                note_slot(&mut self.externs, (block.clone(), f.clone()), slot.clone());
+            }
         }
     }
 
@@ -431,21 +520,21 @@ impl CursorParams {
         let trees = self
             .trees
             .iter()
-            .filter_map(|(n, slot)| slot.map(|slot| (n.clone(), slot)));
+            .filter_map(|(n, slot)| slot.clone().map(|slot| (n.clone(), slot)));
         let externs = self
             .externs
             .iter()
-            .filter_map(|((m, f), slot)| slot.map(|slot| (format!("{m}::{f}"), slot)));
+            .filter_map(|((m, f), slot)| slot.clone().map(|slot| (format!("{m}::{f}"), slot)));
         self.moving_fns.targets = std::sync::Arc::new(trees.chain(externs).collect());
     }
 
     /// `self` and `other` merged (a top-level helper's calls may resolve in either scope).
     fn merge(&mut self, other: &Self) {
         for (k, v) in &other.trees {
-            note_slot(&mut self.trees, k.clone(), *v);
+            note_slot(&mut self.trees, k.clone(), v.clone());
         }
         for (k, v) in &other.externs {
-            note_slot(&mut self.externs, k.clone(), *v);
+            note_slot(&mut self.externs, k.clone(), v.clone());
         }
         self.sim_trees.extend(other.sim_trees.iter().cloned());
         self.note_shadows(other.moving_fns.names());
@@ -462,12 +551,18 @@ fn stack_obj_param(params: &[crate::v2::ast::AbiParam]) -> Option<usize> {
 /// before a trailing `temps(..)` (or `call_with_temps!(..)` marker), which stages the words
 /// its other parameters read, else counted back from the end; `None` when the call passes
 /// too few arguments to have one.
-fn stack_obj_arg(args: &[CallArg], (index, count): (usize, usize)) -> Option<usize> {
+///
+/// A call passing fewer arguments than its Sim, contexts and value parameters leaves the object
+/// out (`zap(me, lot, 1)` for `zap(me: &Actor, lot: &Lot, #[stack_obj] o: Object, n: i16)`),
+/// and has none: counted from the end, the slot would fall on a context.
+fn stack_obj_arg(args: &[CallArg], slot: &StackObjSlot) -> Option<usize> {
     let given = args.len() - usize::from(staged_tail(args));
     if staged_tail(args) {
-        given.checked_sub(1)
+        given.checked_sub(1).filter(|&k| k >= slot.lead)
     } else {
-        (given >= count).then(|| given - count + index)
+        (given >= slot.count)
+            .then(|| given - slot.count + slot.index)
+            .filter(|&k| k >= slot.lead)
     }
 }
 
@@ -488,7 +583,11 @@ struct FileParams {
     shared: CursorParams,
 }
 
-fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
+fn file_params(
+    file: &V2File,
+    imported: &BTreeSet<String>,
+    externs: &ImportedExterns,
+) -> FileParams {
     let mut top = CursorParams {
         moving_fns: imported.iter().collect(),
         ..CursorParams::default()
@@ -506,6 +605,7 @@ fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
             top.note_extern(e);
         }
     }
+    top.note_imported_externs(&externs.blocks);
     let template = |name: &str| {
         file.items.iter().find_map(|item| match item {
             V2Item::Template(t) if t.name == name => Some(&t.members),
@@ -518,8 +618,17 @@ fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
         let mut scope = top.clone();
         match item {
             V2Item::Object(o) => {
-                if let Some(members) = o.from_template.as_ref().and_then(|(n, _)| template(n)) {
-                    scope.note_members(members);
+                if let Some((n, _)) = &o.from_template {
+                    match template(n) {
+                        Some(members) => scope.note_members(members),
+                        // An imported template's trees were desugared in its own module; its
+                        // member blocks are the object's own blocks of their names.
+                        None => {
+                            if let Some(blocks) = externs.templates.get(n) {
+                                scope.note_extern_blocks(blocks);
+                            }
+                        }
+                    }
                 }
                 scope.note_members(&o.members);
             }
@@ -547,23 +656,18 @@ fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
     FileParams { scopes, shared }
 }
 
-/// Rewrites every cursor handle of `file` to the cursor (see the module docs). `imported` names
-/// the inline helpers the file imports (by local name) that may move the cursor: the module
-/// signatures of the modules it uses ([`moving_imports`]). Returns the file's own inline
-/// helpers that may (with `imported`), which make up its module's signature. Runs on a deep
-/// stack ([`crate::deep_stack::run`]): the rewrite recurses once per nested block.
-pub(crate) fn desugar_file(
-    file: &mut V2File,
-    imported: &BTreeSet<String>,
-) -> Result<BTreeSet<String>> {
+/// Rewrites every cursor handle of `file` to the cursor (see the module docs). `imported` is
+/// what the module signatures of the modules it uses tell it ([`moving_imports`]): the inline
+/// helpers it imports (by local name) that may move the cursor, and the `#[stack_obj]` slots of
+/// the `extern mod` fns it imports. Returns the file's own inline helpers that may (with the
+/// imported ones), which make up its module's signature. Runs on a deep stack
+/// ([`crate::deep_stack::run`]): the rewrite recurses once per nested block.
+pub(crate) fn desugar_file(file: &mut V2File, imported: &Imports) -> Result<BTreeSet<String>> {
     crate::deep_stack::run(|| desugar_file_on_stack(file, imported))
 }
 
-fn desugar_file_on_stack(
-    file: &mut V2File,
-    imported: &BTreeSet<String>,
-) -> Result<BTreeSet<String>> {
-    let FileParams { scopes, shared } = file_params(file, imported);
+fn desugar_file_on_stack(file: &mut V2File, imported: &Imports) -> Result<BTreeSet<String>> {
+    let FileParams { scopes, shared } = file_params(file, &imported.moving, &imported.externs);
     // A module signature names a helper any call of which may move the cursor: an importer
     // takes every call of one that moves it only through a default as moving.
     let moving = shared.moving_fns.names().map(str::to_owned).collect();
@@ -596,17 +700,113 @@ pub(crate) struct ModuleSignature<'a> {
     pub templates: &'a BTreeMap<String, BTreeSet<String>>,
     /// Every name a glob of it binds.
     pub names: BTreeSet<String>,
+    /// Its `pub extern mod` fns' `#[stack_obj]` slots, and its `pub` templates' member
+    /// blocks' ([`exported_externs`]).
+    pub externs: &'a ExportedExterns,
+}
+
+/// The `#[stack_obj]` slots of the `extern mod` fns a module exports, read before
+/// [`desugar_file`] takes the parameters out of its blocks: an importer's calls still pass the
+/// object there.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ExportedExterns {
+    /// Its `pub extern mod` blocks'.
+    pub(crate) blocks: ExternSlots,
+    /// Each `pub` template's member blocks', by template: an object made from it calls them
+    /// as its own.
+    pub(crate) templates: BTreeMap<String, ExternSlots>,
+}
+
+/// What a file's `use`s bring the cursor desugar ([`moving_imports`], [`desugar_file`]).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Imports {
+    /// The inline helpers bound (by local name) that may move the cursor.
+    pub moving: BTreeSet<String>,
+    /// The `#[stack_obj]` slots of the `extern mod` fns bound, by local block name.
+    pub externs: ImportedExterns,
+}
+
+/// The `#[stack_obj]` slots of the `extern mod` fns `file` exports, read before
+/// [`desugar_file`] takes the parameters out: its module signature's
+/// [`ModuleSignature::externs`].
+pub(crate) fn exported_externs(file: &V2File) -> ExportedExterns {
+    let blocks = block_slots(file.items.iter().filter_map(|item| match item {
+        V2Item::ExternMod(e) if e.is_pub => Some(e),
+        _ => None,
+    }));
+    let templates = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            V2Item::Template(t) if t.is_pub => {
+                let blocks = block_slots(t.members.iter().filter_map(|m| match m {
+                    ObjectMember::ExternMod(e) => Some(e),
+                    _ => None,
+                }));
+                (!blocks.is_empty()).then(|| (t.name.clone(), blocks))
+            }
+            _ => None,
+        })
+        .collect();
+    ExportedExterns { blocks, templates }
+}
+
+/// Each block's fns' `#[stack_obj]` slots.
+fn block_slots<'a>(blocks: impl Iterator<Item = &'a crate::v2::ast::ExternModDecl>) -> ExternSlots {
+    let mut out = ExternSlots::new();
+    for e in blocks {
+        let fns = out.entry(e.name.clone()).or_default();
+        for f in &e.fns {
+            note_slot(fns, f.name.clone(), StackObjSlot::of_extern(f));
+        }
+    }
+    out
 }
 
 /// The names a module's `use`s bind (by local name) to inline helpers that may move the cursor,
-/// given `signature` (`None` for a module that does not load, whose `use` binds nothing). As
-/// the loader binds them: a glob binds no name the file declares, another `use` names
-/// explicitly or an earlier glob bound. An imported template's helpers are its objects' own
-/// methods.
+/// and to `extern mod` blocks with their fns' `#[stack_obj]` slots, given `signature` (`None`
+/// for a module that does not load, whose `use` binds nothing). As the loader binds them: a
+/// glob binds no name the file declares, another `use` names explicitly or an earlier glob
+/// bound, except that a block merges with a block of its name. An imported template's helpers
+/// are its objects' own methods.
 pub(crate) fn moving_imports<'a>(
     file: &V2File,
     mut signature: impl FnMut(&[String]) -> Option<ModuleSignature<'a>>,
-) -> BTreeSet<String> {
+) -> Imports {
+    let signatures: Vec<_> = file
+        .uses
+        .iter()
+        .map(|u| signature(&u.module_path))
+        .collect();
+    // The names bound to `extern mod` blocks, here, by an explicit import or by an earlier
+    // glob: a glob's block of one of them merges with it.
+    let mut blocks: BTreeSet<String> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            V2Item::ExternMod(e) => Some(e.name.clone()),
+            _ => None,
+        })
+        .collect();
+    for (u, sig) in file.uses.iter().zip(&signatures) {
+        let Some(sig) = sig else { continue };
+        for item in u.items.iter().filter(|i| i.name != "*") {
+            if sig.externs.blocks.contains_key(&item.name) {
+                blocks.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+            }
+        }
+    }
+    let mut externs = ImportedExterns::default();
+    let mut note_block = |local: &str, fns: &BTreeMap<String, CursorSlot>| {
+        for (f, slot) in fns {
+            note_slot(
+                &mut externs.blocks,
+                (local.to_owned(), f.clone()),
+                slot.clone(),
+            );
+        }
+    };
+    let mut templates = BTreeMap::new();
     let mut bound: BTreeSet<String> = file
         .items
         .iter()
@@ -620,12 +820,22 @@ pub(crate) fn moving_imports<'a>(
             .map(|i| i.alias.clone().unwrap_or_else(|| i.name.clone()))
     }));
     let mut out = BTreeSet::new();
-    for u in &file.uses {
-        let Some(sig) = signature(&u.module_path) else {
+    for (u, sig) in file.uses.iter().zip(&signatures) {
+        let Some(sig) = sig else {
             continue;
         };
         for item in &u.items {
             if item.name == "*" {
+                for (name, fns) in &sig.externs.blocks {
+                    // The loader's glob skips the prelude type names, as `bound` does not.
+                    if crate::v2::ast::is_reserved_type_name(name) {
+                        continue;
+                    }
+                    if !bound.contains(name) || blocks.contains(name) {
+                        note_block(name, fns);
+                        blocks.insert(name.clone());
+                    }
+                }
                 out.extend(
                     sig.moving
                         .iter()
@@ -641,19 +851,34 @@ pub(crate) fn moving_imports<'a>(
                 for fns in sig.templates.values() {
                     out.extend(fns.iter().cloned());
                 }
+                for (name, blocks) in &sig.externs.templates {
+                    if !bound.contains(name) {
+                        templates.insert(name.clone(), blocks.clone());
+                    }
+                }
                 bound.extend(sig.names.iter().cloned());
             } else {
                 let local = item.alias.as_ref().unwrap_or(&item.name);
                 if sig.moving.contains(&item.name) || SHADOWABLE.contains(&local.as_str()) {
                     out.insert(local.clone());
                 }
+                if let Some(fns) = sig.externs.blocks.get(&item.name) {
+                    note_block(local, fns);
+                }
                 if let Some(fns) = sig.templates.get(&item.name) {
                     out.extend(fns.iter().cloned());
+                }
+                if let Some(blocks) = sig.externs.templates.get(&item.name) {
+                    templates.insert(local.clone(), blocks.clone());
                 }
             }
         }
     }
-    out
+    externs.templates = templates;
+    Imports {
+        moving: out,
+        externs,
+    }
 }
 
 /// The name a top-level item binds.
@@ -715,12 +940,16 @@ fn member_fns(members: &[ObjectMember]) -> impl Iterator<Item = &crate::v2::ast:
 /// What [`desugar_file`] reads off the whole of `source` for its object (its `#[stack_obj]`
 /// signatures and the inline helpers that may move the cursor; every object's merged when
 /// the file has more than one, empty when it does not parse), for [`desugar_members`].
-/// `imported` is as for [`desugar_file`].
-pub(crate) fn params_in_source(source: &str, imported: &BTreeSet<String>) -> CursorParams {
+/// `imported` and `externs` are [`Imports`]' fields, as for [`desugar_file`].
+pub(crate) fn params_in_source(
+    source: &str,
+    imported: &BTreeSet<String>,
+    externs: &ImportedExterns,
+) -> CursorParams {
     let Ok(file) = crate::v2::parser::parse_v2_file(source) else {
         return CursorParams::default();
     };
-    let FileParams { scopes, shared } = file_params(&file, imported);
+    let FileParams { scopes, shared } = file_params(&file, imported, externs);
     let objects: Vec<usize> = file
         .items
         .iter()
@@ -753,7 +982,11 @@ pub fn params_in_unresolved_source(source: &str) -> Option<CursorParams> {
             imported.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
         }
     }
-    Some(params_in_source(source, &imported))
+    Some(params_in_source(
+        source,
+        &imported,
+        &ImportedExterns::default(),
+    ))
 }
 
 /// [`desugar_file`] for some of an object's members alone (an incremental build's reparsed
@@ -1067,10 +1300,24 @@ pub(crate) fn mentions(s: &V2Stmt, name: &str) -> bool {
     let mut found = false;
     walk_stmts(list, &mut |st| {
         for e in stmt_exprs(st) {
-            walk_expr(e, &mut |x| {
-                found |= matches!(x, V2Expr::Ident(_, n) if n == name)
-            });
+            found |= names_in_expr(e, name, mentions);
         }
+    });
+    found
+}
+
+/// Whether `e` names `name`, in the bodies of its closures (`|p| p.id == o.id`, which read the
+/// cursor where the expression runs; unless `p` is `name`) and diverging blocks too: `in_body`
+/// says whether one of their statements does.
+fn names_in_expr(e: &V2Expr, name: &str, in_body: fn(&V2Stmt, &str) -> bool) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| match x {
+        V2Expr::Ident(_, n) => found |= n == name,
+        V2Expr::Closure { param, body, .. } if param != name => {
+            found |= body.iter().any(|b| in_body(b, name));
+        }
+        V2Expr::Block { body, .. } => found |= body.iter().any(|b| in_body(b, name)),
+        _ => {}
     });
     found
 }
@@ -1200,7 +1447,7 @@ fn reads_handle(s: &V2Stmt, name: &str) -> bool {
             _ => stmt_exprs(st),
         };
         for e in exprs {
-            walk_expr(e, &mut |x| found |= is_ident(x, name));
+            found |= names_in_expr(e, name, reads_handle);
         }
     });
     found
@@ -2008,10 +2255,19 @@ fn expand_stack_obj_args(
         names.extend(handle_let(s).map(|(_, h, _)| h.to_owned()));
         names.extend(option_handle(s).map(|(_, h, _)| h.to_owned()));
     }
+    // And the handles each statement reads itself: its call's operands (refused below) and
+    // its own blocks (an `if`'s branches, a `let .. else`), which run after the move.
     let mut read_later = vec![BTreeSet::new(); list.len()];
+    let mut read_here = vec![BTreeSet::new(); list.len()];
     let mut acc: BTreeSet<String> = live_after.clone();
     for (j, s) in list.iter().enumerate().rev() {
         read_later[j] = acc.clone();
+        // A write (`h = E;` in a branch) defines the handle again rather than reading it.
+        read_here[j] = names
+            .iter()
+            .filter(|h| reads_handle(s, h))
+            .cloned()
+            .collect();
         acc.extend(names.iter().filter(|h| mentions(s, h)).cloned());
     }
     let mut handles = outer.clone();
@@ -2026,14 +2282,18 @@ fn expand_stack_obj_args(
             && let Some((slot, name)) = callees.params.slot_of(e, callees.sim_caller)
             && let V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. } = &*e
             && !staged_tail(args)
-            && let Some(k) = stack_obj_arg(args, slot)
+            && let Some(k) = stack_obj_arg(args, &slot)
             && !(is_cursor(&args[k].value)
                 || matches!(&args[k].value, V2Expr::Ident(_, n) if handles.contains(n)))
         {
             check_stack_obj_arg(e, k, &name, place.as_ref(), moving_fns, &handles)?;
-            // A handle read after the move would be saved before it and put back after it:
-            // a hidden local. The move is then the caller's to write.
-            if let Some(h) = handles.iter().find(|h| read_later[j].contains(*h)) {
+            // A handle read after the move (in the statement's own blocks too) would be saved
+            // before it and put back after it: a hidden local. The move is then the caller's
+            // to write.
+            if let Some(h) = handles
+                .iter()
+                .find(|h| read_later[j].contains(*h) || read_here[j].contains(*h))
+            {
                 return Err(Error::at(
                     args[k].span,
                     format!(
@@ -2376,7 +2636,9 @@ impl Scope<'_> {
 
     fn node(&self, s: &V2Stmt) -> Node {
         let fx = self.effects(s);
-        let region = fx.looked_into().then(|| self.region(s)).flatten();
+        // Or where a restore before it would run ahead of its head's read of the cursor.
+        let looked = fx.looked_into() || (fx.uses && fx.reads_cursor && self.head(s).reads_cursor);
+        let region = looked.then(|| self.region(s)).flatten();
         Node {
             span: stmt_span(s),
             fx,
@@ -2421,6 +2683,7 @@ impl Scope<'_> {
             reads_then_moves,
             defines,
             redefines,
+            reads_cursor: reads_handle(s, CURSOR),
         }
     }
 
@@ -2643,11 +2906,7 @@ fn list_at<'l>(
 
 /// Whether `e` names `name` as an identifier.
 fn mentions_expr(e: &V2Expr, name: &str) -> bool {
-    let mut found = false;
-    walk_expr(e, &mut |x| {
-        found |= matches!(x, V2Expr::Ident(_, n) if n == name);
-    });
-    found
+    names_in_expr(e, name, mentions)
 }
 
 /// An `on_drop` closure in `list` (nested statements included) naming `name`: it runs as
@@ -2789,7 +3048,7 @@ impl Strip<'_> {
     }
 
     /// The `#[stack_obj]` slot of the callable `e` calls, and its name.
-    fn slot(&self, e: &V2Expr) -> Option<((usize, usize), String)> {
+    fn slot(&self, e: &V2Expr) -> Option<(StackObjSlot, String)> {
         self.params.slot_of(e, self.sim_caller)
     }
 
@@ -2811,14 +3070,22 @@ impl Strip<'_> {
         for a in args.iter_mut() {
             self.expr(&mut a.value)?;
         }
-        if let Some(((index, count), name)) = at {
+        if let Some((slot, name)) = at {
+            let StackObjSlot {
+                index,
+                count,
+                lead,
+                ref param,
+            } = slot;
             let staged = staged_tail(args);
             let given = args.len() - usize::from(staged);
-            let Some(k) = stack_obj_arg(args, (index, count)) else {
+            let Some(k) = stack_obj_arg(args, &slot) else {
+                let passes = given.saturating_sub(lead);
                 return Err(Error::at(
                     span,
                     format!(
-                        "'{name}' takes {count} argument(s) after its Sim and contexts, one of them ('#[stack_obj]') the object the cursor holds, and this call passes {given}"
+                        "'{name}' takes {count} argument(s) after its Sim and contexts, and this call passes {passes}: it leaves out '#[stack_obj] {param}', the object the cursor holds ('{name}' takes it as argument {} of the {count} after its Sim and contexts): pass 'stack_obj', a handle, or an object value there",
+                        index + 1
                     ),
                 ));
             };
@@ -2842,7 +3109,7 @@ impl Strip<'_> {
                 return Err(Error::at(
                     arg.span,
                     format!(
-                        "a '#[stack_obj]' argument is the object the cursor holds: pass a handle ('let o: Object = ..;'), a '#[stack_obj]' parameter, 'stack_obj', or, in a tree not entered with a Sim, an object value (moved into the cursor first) in a call at the root of an expression statement, 'let', assignment, 'if' condition or 'return' value (under '!', '?' or 'unsafe'), whose other operands are values that neither read nor move the cursor ('{name}' takes it {place})"
+                        "a '#[stack_obj]' argument is the object the cursor holds: pass a handle ('let o: Object = ..;'), a '#[stack_obj]' parameter, 'stack_obj', or, in a tree not entered with a Sim, an object value (moved into the cursor first) in a call at the root of an expression statement, 'let', assignment, 'if' condition or 'return' value (under '!', '?' or 'unsafe'), whose other operands are values that neither read nor move the cursor ('{name}' takes it {place}, as '#[stack_obj] {param}')"
                     ),
                 ));
             }
@@ -2897,7 +3164,7 @@ mod tests {
 
     fn desugared(src: &str) -> String {
         let mut file = crate::v2::parser::parse_v2_file(src).expect("parses");
-        desugar_file(&mut file, &BTreeSet::new()).expect("desugars");
+        desugar_file(&mut file, &Imports::default()).expect("desugars");
         format!("{file:?}")
     }
 
@@ -2924,7 +3191,7 @@ mod tests {
         let src = "#[derive(Default)] struct A {} impl Object for A { const NAME: &str = \"A\"; } impl A { #[bhav(id = 4301)] fn poke(&mut self, n: i16) { self.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(7); } }\n\
                    #[derive(Default)] struct B {} impl Object for B { const NAME: &str = \"B\"; } impl B { #[bhav(id = 4301)] fn poke(&mut self, #[stack_obj] o: Object, n: i16) { o.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(stack_obj, 7); } }";
         let mut file = crate::v2::parser::parse_v2_file(src).expect("parses");
-        desugar_file(&mut file, &BTreeSet::new()).expect("desugars");
+        desugar_file(&mut file, &Imports::default()).expect("desugars");
         let args = |item: usize| -> usize {
             let V2Item::Object(o) = &file.items[item] else {
                 panic!("an object");
@@ -2943,5 +3210,111 @@ mod tests {
         };
         assert_eq!(args(0), 1, "A's call keeps its argument");
         assert_eq!(args(1), 1, "B's call loses its cursor argument");
+    }
+
+    /// The slots a file importing `uses` (with `items` of its own) binds, with one used module
+    /// `m` exporting blocks `lib` (whose `poke` takes the cursor's object) and `aux`.
+    /// What `uses` (with `items` declared beside them) bind of a module `m` that exports the
+    /// blocks `lib` and `aux`, the trait `Base` (whose member block `lib` declares `poke`
+    /// without the parameter) and, as a prelude type name, `Height`.
+    fn imported(uses: &str, items: &str) -> ImportedExterns {
+        let lib = "pub extern mod lib { #[id(256)] fn poke(#[stack_obj] o: Object, n: i16) -> bool; #[id(258)] fn plain(n: i16) -> bool; } pub extern mod aux { #[id(257)] fn tap(#[stack_obj] o: Object) -> bool; } pub trait Base: Object { extern mod lib { #[id(259)] fn poke(n: i16) -> bool; } }";
+        let lib = crate::v2::parser::parse_v2_file(lib).expect("parses");
+        let mut externs = exported_externs(&lib);
+        let tap = externs.blocks["aux"].clone();
+        externs.blocks.insert("Height".to_owned(), tap);
+        let file = crate::v2::parser::parse_v2_file(&format!("{uses}\n{items}")).expect("parses");
+        let (moving, templates) = (BTreeSet::new(), BTreeMap::new());
+        moving_imports(&file, |_| {
+            Some(ModuleSignature {
+                moving: &moving,
+                templates: &templates,
+                names: ["lib", "aux", "Base", "Height"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+                externs: &externs,
+            })
+        })
+        .externs
+    }
+
+    fn key(m: &str, f: &str) -> (String, String) {
+        (m.to_owned(), f.to_owned())
+    }
+
+    #[test]
+    fn imports_bind_extern_slots_as_the_loader_binds_blocks() {
+        let slot = |index, count, param: &str| {
+            Some(StackObjSlot {
+                index,
+                count,
+                lead: 0,
+                param: param.to_owned(),
+            })
+        };
+        // Explicit, aliased and glob imports, by the name the calls go through.
+        let one = imported("use crate::m::lib;", "").blocks;
+        assert_eq!(one.get(&key("lib", "poke")), Some(&slot(0, 2, "o")));
+        assert_eq!(one.get(&key("lib", "plain")), Some(&None));
+        assert!(!one.contains_key(&key("aux", "tap")));
+        let aliased = imported("use crate::m::{lib as gl};", "").blocks;
+        assert!(
+            aliased.contains_key(&key("gl", "poke")) && !aliased.contains_key(&key("lib", "poke"))
+        );
+        let glob = imported("use crate::m::*;", "").blocks;
+        assert_eq!(glob.get(&key("aux", "tap")), Some(&slot(0, 1, "o")));
+        // A glob binds no prelude type name (the loader skips them).
+        assert!(!glob.contains_key(&key("Height", "tap")));
+        // A glob binds no block over another item of its name, but merges with a block.
+        let shadowed = imported("use crate::m::*;", "fn aux() -> i16 { 1 }").blocks;
+        assert!(!shadowed.contains_key(&key("aux", "tap")));
+        assert!(shadowed.contains_key(&key("lib", "poke")));
+        let merged = imported(
+            "use crate::m::*;",
+            "extern mod aux { #[id(259)] fn other(n: i16) -> bool; }",
+        )
+        .blocks;
+        assert!(merged.contains_key(&key("aux", "tap")));
+        // A trait's member blocks, by the name the trait is bound to.
+        for uses in ["use crate::m::Base;", "use crate::m::*;"] {
+            let t = imported(uses, "").templates;
+            assert_eq!(t["Base"]["lib"]["poke"], None, "{uses}");
+        }
+        let t = imported("use crate::m::{Base as B};", "").templates;
+        assert!(t.contains_key("B") && !t.contains_key("Base"));
+    }
+
+    #[test]
+    fn params_in_source_takes_the_imported_slots() {
+        let src = "use crate::m::lib;\n#[derive(Default)] struct T {} impl Object for T { const NAME: &str = \"T\"; } impl T { #[bhav(id = 4096)] fn f(&mut self) { lib::poke(self.id, 3); } }";
+        let externs = imported("use crate::m::lib;", "");
+        let params = params_in_source(src, &BTreeSet::new(), &externs);
+        let file = crate::v2::parser::parse_v2_file(src).expect("parses");
+        let V2Item::Object(o) = &file.items[0] else {
+            panic!("an object");
+        };
+        let ObjectMember::Tree(t) = &o.members[0] else {
+            panic!("a tree");
+        };
+        let Some(V2Stmt::Expr { expr, .. }) = t.body.first() else {
+            panic!("a call");
+        };
+        assert_eq!(
+            params.slot_of(expr, false).map(|(s, n)| (s.param, n)),
+            Some(("o".to_owned(), "lib::poke".to_owned()))
+        );
+        // Without the import's slots the call has none.
+        let params = params_in_source(src, &BTreeSet::new(), &ImportedExterns::default());
+        assert!(params.slot_of(expr, false).is_none());
+        // Nor in an object made from an imported trait whose member block of the name
+        // declares the fn without the parameter: the call keeps its arguments, as with a
+        // local trait's block.
+        let src = src
+            .replace("use crate::m::lib;", "use crate::m::{lib, Base};")
+            .replace("impl T {", "impl Base for T {} impl T {");
+        let externs = imported("use crate::m::{lib, Base};", "");
+        let params = params_in_source(&src, &BTreeSet::new(), &externs);
+        assert!(params.slot_of(expr, false).is_none());
     }
 }
