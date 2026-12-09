@@ -349,8 +349,8 @@ fn failing_call<'e>(calls: &[&'e V2Expr], at: Option<Span>) -> &'e V2Expr {
 /// inherit calls, the condition negations and attribute indices it notes), which a build that
 /// fails must not leave behind.
 struct EnvFacts {
-    dialog_strings: DialogStringTable,
-    inherit_calls: InheritCallFacts,
+    dialog_strings: Rc<DialogStringTable>,
+    inherit_calls: Rc<InheritCallFacts>,
     self_attr_indices: BTreeSet<i64>,
     negations: BTreeMap<(usize, usize, String), bool>,
     judged_extern_read: bool,

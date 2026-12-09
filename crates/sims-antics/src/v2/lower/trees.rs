@@ -546,6 +546,7 @@ pub(super) fn lower_standalone_tree(
         && let Some(display) = &ctx.tree_display
     {
         let mut facts = env.inherit_calls.borrow_mut();
+        let facts = Rc::make_mut(&mut facts);
         if ctx.inherit_mutates_me {
             facts.mutates_me.insert(display.clone());
         }

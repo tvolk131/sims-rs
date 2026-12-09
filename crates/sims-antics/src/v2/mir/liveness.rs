@@ -14,12 +14,14 @@ pub(crate) struct Liveness<'a> {
     /// may read global 34 ([`may_read_global_34`]): a store they make dead is an Expression
     /// whose scratch-pointer write that read may depend on, so such a tree keeps main's rule.
     pub(crate) out_defs: bool,
-    pub(crate) edges: BTreeSet<(String, String)>,
+    /// The interference edges, when asked for (`Some`).
+    pub(crate) edges: Option<BTreeSet<(String, String)>>,
     /// For each plain store to a v2 local (`__...`): whether the local is dead after it. Loops
     /// revisit their bodies with growing live sets; the last visit, with the final sets, wins.
     pub(crate) dead_defs: BTreeMap<*const Stmt, bool>,
-    /// The locals live after each simple statement (last visit wins, as above).
-    pub(crate) live_out: BTreeMap<*const Stmt, Set>,
+    /// The locals live after each simple statement (last visit wins, as above), when asked
+    /// for (`Some`).
+    pub(crate) live_out: Option<BTreeMap<*const Stmt, Set>>,
 }
 
 impl Liveness<'_> {
@@ -35,13 +37,17 @@ impl Liveness<'_> {
         out
     }
 
-    /// Records that every mentioned local interferes with every local live around the point.
-    pub(crate) fn record(&mut self, mentioned: &Set, around: &Set) {
+    /// Records that every mentioned local interferes with every local live around the point
+    /// (the union of `around`), when the edges are asked for.
+    pub(crate) fn record(&mut self, mentioned: &Set, around: &[&Set]) {
+        let Some(edges) = &mut self.edges else {
+            return;
+        };
         for a in mentioned {
-            for b in around.iter().chain(mentioned.iter()) {
+            for b in around.iter().flat_map(|s| s.iter()).chain(mentioned) {
                 if a != b {
                     let (x, y) = if a < b { (a, b) } else { (b, a) };
-                    self.edges.insert((x.clone(), y.clone()));
+                    edges.insert((x.clone(), y.clone()));
                 }
             }
         }
@@ -110,7 +116,9 @@ impl Liveness<'_> {
                     Some((name, rest, _)) => (Some(name.as_str()), rest.as_str()),
                     None => (def, uses_text),
                 };
-                self.live_out.insert(std::ptr::from_ref(n), out.clone());
+                if let Some(live_out) = &mut self.live_out {
+                    live_out.insert(std::ptr::from_ref(n), out.clone());
+                }
                 if let Some(d) = def
                     && d.starts_with("__")
                     && out_def.is_none()
@@ -119,17 +127,17 @@ impl Liveness<'_> {
                         .insert(std::ptr::from_ref(n), !out.contains(d));
                 }
                 let uses = self.mentions(uses_text);
-                let mut live_in = out.clone();
+                if self.edges.is_some() {
+                    // Live around it: what is live after it, and what it mentions.
+                    let mut mentioned = uses.clone();
+                    mentioned.extend(def.map(str::to_owned));
+                    self.record(&mentioned, &[&out]);
+                }
+                let mut live_in = out;
                 if let Some(d) = def {
                     live_in.remove(d);
                 }
-                live_in.extend(uses.iter().cloned());
-                let mut mentioned = uses;
-                if let Some(d) = def {
-                    mentioned.insert(d.to_owned());
-                }
-                let around: Set = out.union(&live_in).cloned().collect();
-                self.record(&mentioned, &around);
+                live_in.extend(uses);
                 live_in
             }
             Stmt::If { arms, else_body } => {
@@ -139,8 +147,11 @@ impl Liveness<'_> {
                 };
                 for (cond, body) in arms.iter().rev() {
                     let mut then_in = self.block(body, out.clone(), targets);
-                    let after_test: Set = then_in.union(&acc).cloned().collect();
                     let (m, kill) = self.cond_effect(cond);
+                    if self.edges.is_some() {
+                        // Live around the test: what is live after it, and what it reads.
+                        self.record(&stored_and(&m, &kill), &[&then_in, &acc]);
+                    }
                     if let Some((name, on_true, on_false)) = &kill {
                         if *on_true {
                             then_in.remove(name);
@@ -149,11 +160,8 @@ impl Liveness<'_> {
                             acc.remove(name);
                         }
                     }
-                    let mut live_in: Set = then_in.union(&acc).cloned().collect();
-                    live_in.extend(m.iter().cloned());
-                    let around: Set = after_test.union(&live_in).cloned().collect();
-                    self.record(&stored_and(&m, &kill), &around);
-                    acc = live_in;
+                    acc.extend(then_in);
+                    acc.extend(m);
                 }
                 acc
             }
@@ -172,14 +180,13 @@ impl Liveness<'_> {
             // mentions, whichever way it leaves.
             Stmt::Raw(region) => {
                 let uses = self.mentions(region.text());
-                let mut live_in = out.clone();
+                let mut live_in = out;
                 for t in targets.iter() {
                     live_in.extend(t.brk.iter().cloned());
                     live_in.extend(t.cont.iter().cloned());
                 }
                 live_in.extend(uses.iter().cloned());
-                let around: Set = out.union(&live_in).cloned().collect();
-                self.record(&uses, &around);
+                self.record(&uses, &[&live_in]);
                 live_in
             }
             Stmt::While { label, cond, body } => {
@@ -221,9 +228,9 @@ impl Liveness<'_> {
                     }
                     head = new_head;
                 }
-                around.extend(head.iter().cloned());
-                around.extend(out.iter().cloned());
-                self.record(&stored_and(&m, &kill), &around);
+                if self.edges.is_some() {
+                    self.record(&stored_and(&m, &kill), &[&around, &head, &out]);
+                }
                 head
             }
         }

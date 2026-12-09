@@ -1739,7 +1739,7 @@ impl<'a> TreeLowerer<'a> {
                 // The block's lines: MIR events where each is a MIR line, else one raw region.
                 let reads_alone = code.tokens().is_ok_and(mir::tokens_read_alone);
                 if layout_free {
-                    let lines = layout_free_raw_lines(code);
+                    let lines = mir::statement_lines(code, false);
                     self.em
                         .raw_lines(lines.iter().map(String::as_str), reads_alone);
                 } else {

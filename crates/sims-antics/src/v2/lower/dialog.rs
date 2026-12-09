@@ -281,7 +281,8 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<Opnd> {
         match expr {
             V2Expr::Str(sspan, text) => {
-                let interned = self.env.dialog_strings.borrow_mut().intern(text, *sspan)?;
+                let interned =
+                    Rc::make_mut(&mut self.env.dialog_strings.borrow_mut()).intern(text, *sspan)?;
                 Ok(Opnd::Raw(format!("str.{interned}").into()))
             }
             V2Expr::Index { base, index, .. } => {

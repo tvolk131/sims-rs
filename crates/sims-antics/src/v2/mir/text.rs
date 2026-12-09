@@ -31,71 +31,74 @@ pub(crate) fn has_positional_targets(body: &str) -> bool {
     })
 }
 
-/// The body with one statement per line, for analysis only: `a; b;` and `if c { a; }` written
-/// on one line (as raw blocks often are) are split, `}` and a following `else` rejoin, and `//`
-/// comments go.
-pub(crate) fn one_statement_per_line(body: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for line in body.lines() {
-        let mut cur = String::new();
+/// The code's statements one per line, as the lowering writes its own code: a statement split
+/// over lines is joined and its whitespace collapsed, `a; b;` and `if c { a; }` written on one
+/// line (as raw blocks often are) are split, `{` ends its line, `}` stands alone (or rejoins a
+/// following `else`), and `//` comments go. `{`, `}`, `;` and `//` inside strings are text.
+/// `per_line` (for the entry-save analysis) keeps line ends and spacing and writes `head {`,
+/// so no joined line hides a `local` or label and `if c{` gets the space MIR headers need.
+pub(crate) fn statement_lines(code: &str, per_line: bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, lines: &mut Vec<String>| {
+        let line = if per_line {
+            cur.trim().to_owned()
+        } else {
+            cur.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        cur.clear();
+        match lines.last_mut() {
+            _ if line.is_empty() => {}
+            Some(prev) if prev == "}" && line.starts_with("else") => {
+                prev.push(' ');
+                prev.push_str(&line);
+            }
+            _ => lines.push(line),
+        }
+    };
+    for line in code.lines() {
         let (mut in_str, mut escaped) = (false, false);
         let mut chars = line.chars().peekable();
         while let Some(c) = chars.next() {
-            if in_str {
-                cur.push(c);
-                match c {
-                    _ if escaped => escaped = false,
-                    '\\' => escaped = true,
-                    '"' => in_str = false,
-                    _ => {}
-                }
-                continue;
-            }
             match c {
+                _ if in_str => {
+                    cur.push(c);
+                    match c {
+                        _ if escaped => escaped = false,
+                        '\\' => escaped = true,
+                        '"' => in_str = false,
+                        _ => {}
+                    }
+                }
                 '"' => {
                     in_str = true;
                     cur.push(c);
                 }
                 '/' if chars.peek() == Some(&'/') => break,
-                ';' => {
-                    cur.push(';');
-                    parts.push(std::mem::take(&mut cur));
+                '{' if per_line && !cur.trim().is_empty() => {
+                    cur = format!("{} {{", cur.trim());
+                    flush(&mut cur, &mut lines);
                 }
-                '{' => {
-                    let head = cur.trim().to_owned();
-                    parts.push(if head.is_empty() {
-                        "{".to_owned()
-                    } else {
-                        format!("{head} {{")
-                    });
-                    cur.clear();
+                '{' | ';' => {
+                    cur.push(c);
+                    flush(&mut cur, &mut lines);
                 }
                 '}' => {
-                    parts.push(std::mem::take(&mut cur));
-                    parts.push("}".to_owned());
+                    flush(&mut cur, &mut lines);
+                    cur.push('}');
+                    flush(&mut cur, &mut lines);
                 }
                 _ => cur.push(c),
             }
         }
-        parts.push(cur);
-    }
-    let mut out: Vec<String> = Vec::new();
-    for p in parts {
-        let p = p.trim();
-        if p.is_empty() {
-            continue;
-        }
-        if p.starts_with("else") && out.last().is_some_and(|l| l == "}") {
-            let last = out.last_mut().expect("checked");
-            last.push(' ');
-            last.push_str(p);
+        if per_line {
+            flush(&mut cur, &mut lines);
         } else {
-            out.push(p.to_owned());
+            cur.push(' ');
         }
     }
-    let mut text = out.join("\n");
-    text.push('\n');
-    text
+    flush(&mut cur, &mut lines);
+    lines
 }
 
 /// `a, b(c, d), e` → `["a", " b(c, d)", " e"]`: commas outside brackets and strings.
