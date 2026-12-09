@@ -320,11 +320,39 @@ impl Model {
             for (_, chunk) in &active {
                 trial.extend(chunk.iter());
             }
-            let Some(rebuilt) = apply(
+            let candidate = apply(
                 &trial,
                 &mut kept.keys().chain(active.iter().map(|(id, _)| id)).copied(),
-            )
-            .and_then(|t| self.compile(&t).ok()) else {
+            );
+            let built = match candidate.as_deref().map(|t| (t, self.compile(t))) {
+                Some((_, Ok(rebuilt))) => Some(rebuilt),
+                Some((t, Err(failure))) => {
+                    // A build error naming a tree of a joint trial blames that tree alone:
+                    // its chunk is split (one fix is tried alone later), and the other trees
+                    // go again unchanged.
+                    let blamed = match failure {
+                        labels::Failure::Air { tree, .. } => tree,
+                        labels::Failure::V2 { line, .. } => line.and_then(|l| tree_at_line(t, l)),
+                        labels::Failure::Budget => None,
+                    }
+                    .filter(|b| joint && active.iter().any(|(id, _)| id == b));
+                    if let Some(b) = blamed {
+                        for (id, chunk) in active {
+                            if id != b {
+                                todo.entry(id).or_default().push(chunk);
+                            } else if chunk.len() == 1 {
+                                alone.push((id, chunk));
+                            } else {
+                                split(&mut todo, id, chunk);
+                            }
+                        }
+                        continue;
+                    }
+                    None
+                }
+                None => None,
+            };
+            let Some(rebuilt) = built else {
                 for (id, chunk) in active {
                     if joint && chunk.len() == 1 {
                         alone.push((id, chunk));
@@ -782,6 +810,14 @@ impl Model {
 /// The most rounds [`Model::behavioral_fixes_in`] gives up the rewrites of the trees a
 /// gated rule reports more in (one tree's rewrites may be what hides another's finding).
 const LINT_DROP_ROUNDS: usize = 3;
+
+/// The tree holding 1-based `line` of `text` (the first token on it), as a build error names
+/// a line.
+fn tree_at_line(text: &str, line: usize) -> Option<u16> {
+    let tokens = sims_antics::v2::lexer::tokenize(text).ok()?;
+    let k = tokens.iter().position(|t| t.span.line == line)?;
+    token_trees(&tokens).get(k).copied().flatten()
+}
 
 /// Each gated lint finding of `text` ([`sims_antics_lint::gates_lift_rewrites`]): its rule,
 /// its line, and the tree it is in (that of the last token at or before it; `None` outside

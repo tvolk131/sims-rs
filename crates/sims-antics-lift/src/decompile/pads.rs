@@ -1,0 +1,146 @@
+//! Behavioral lifts: operand pad bytes the behavioral checker proves nothing reads (v3.3 Wave
+//! 7B-2).
+//!
+//! The behavioral translation already writes no pad where a primitive's form is high level
+//! ([`Translator::pads`]); a pad stays where its statement is `raw` for another reason, or
+//! where the identity restore put it back. Each pad clause left in a tree reported
+//! `Equivalent`, `call(..) pad 0xNN`, `call(..) pad(k: 0xNN, ..)` or a builder's
+//! `.pad(k, 0xNN)`, is a candidate deletion: the compiler then writes its default byte.
+//! [`Model::behavioral_fixes`] keeps it per tree only where the tree is proven as before (a
+//! byte the primitive reads changes what it does, and the checker refuses that deletion). A
+//! tree reported `Identical` keeps its pads (they are what makes it so), and strict mode keeps
+//! every pad.
+
+use super::*;
+use sims_antics_lint::{Applicability, LintFix, TextEdit};
+
+/// The byte just past the `)` matching the `(` at `open`, or `None`.
+fn past_close(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (k, b) in text.bytes().enumerate().skip(open) {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(k + 1);
+                }
+            }
+            b'\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The deletion of each pad clause of `text` (the module doc). A clause in a comment or a
+/// string, or spread over lines, stays.
+pub(super) fn pad_fixes(text: &str) -> Vec<LintFix> {
+    let mut fixes = Vec::new();
+    for (at, _) in text.match_indices("pad") {
+        let before = &text[..at];
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        if line.contains("//") || line.matches('"').count() % 2 == 1 {
+            continue;
+        }
+        let after = &text[at + 3..];
+        let span = if before.ends_with('.') && after.starts_with('(') {
+            // A builder's `.pad(k, 0xNN)`.
+            past_close(text, at + 3).map(|end| (at - 1, end))
+        } else if before.ends_with(") ") {
+            if let Some(hex) = after.strip_prefix(" 0x") {
+                // `call(..) pad 0xNN`.
+                let digits = hex.bytes().take_while(u8::is_ascii_hexdigit).count();
+                let end = at + 3 + 3 + digits;
+                (digits > 0
+                    && !text[end..]
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                .then_some((at - 1, end))
+            } else if after.starts_with('(') {
+                // `call(..) pad(k: 0xNN, ..)`.
+                past_close(text, at + 3).map(|end| (at - 1, end))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((start, end)) = span {
+            fixes.push(LintFix {
+                edits: vec![TextEdit {
+                    start,
+                    end,
+                    replacement: String::new(),
+                }],
+                imports: Vec::new(),
+                applicability: Applicability::MachineApplicable,
+            });
+        }
+    }
+    fixes
+}
+
+impl Model {
+    /// In behavioral mode, `text` without the pad clauses its `Equivalent` trees are proven not
+    /// to need ([`pad_fixes`]). An `Identical` tree and strict mode keep them.
+    pub(super) fn drop_pads(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral || !text.contains("pad") {
+            return (text, recompiled, checks);
+        }
+        let Ok(tokens) = sims_antics::v2::lexer::tokenize(&text) else {
+            return (text, recompiled, checks);
+        };
+        let offsets = TokenOffsets::new(&text);
+        let tree_at: BTreeMap<usize, u16> = tokens
+            .iter()
+            .zip(frames::token_trees(&tokens))
+            .filter_map(|(t, tree)| Some((offsets.of(t)?, tree?)))
+            .collect();
+        let fixes: Vec<LintFix> = pad_fixes(&text)
+            .into_iter()
+            .filter(|f| {
+                f.edits.first().is_some_and(|e| {
+                    tree_at.range(..=e.start).next_back().is_some_and(|(_, id)| {
+                        matches!(checks.get(id), Some(TreeCheck::Equivalent))
+                    })
+                })
+            })
+            .collect();
+        self.behavioral_fixes(text, (recompiled, checks), cache, fixes, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn without_pads(text: &str) -> String {
+        let fixes = pad_fixes(text);
+        let refs: Vec<&LintFix> = fixes.iter().collect();
+        sims_antics_lint::apply_fix_plan_raw(text, &refs)
+            .expect("apply")
+            .source
+    }
+
+    #[test]
+    fn each_pad_clause_is_a_candidate() {
+        let text = "        raw {\n            expr(stack.data[8] flag_set 6) pad 0xff;\n            refresh(target: 1, mode: 0) pad(1: 0x07, 2: 0x64);\n        }\n        PlaySound::new(1).flags(1).pad(3, 0x01).play();\n        if test() pad(0: 0xff) {\n";
+        assert_eq!(
+            without_pads(text),
+            "        raw {\n            expr(stack.data[8] flag_set 6);\n            refresh(target: 1, mode: 0);\n        }\n        PlaySound::new(1).flags(1).play();\n        if test() {\n"
+        );
+    }
+
+    #[test]
+    fn other_pads_stay() {
+        let text = "    fn init_low_pad(&mut self) {\n        self.pad = 1;\n        let s = \"x) pad 0xff\";\n        // f() pad 0xff\n        padding(3);\n        f() pad 0xffz;\n    }\n";
+        assert_eq!(without_pads(text), text);
+    }
+}

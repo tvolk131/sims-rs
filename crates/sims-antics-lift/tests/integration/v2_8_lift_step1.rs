@@ -173,7 +173,9 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
 
 /// A split tree (never identical) that left a `play_sound` pad out when the lift
 /// converged: the `push_interaction` spelled after that (once its local is read in place)
-/// still keeps its `pad4:` byte, since that build must be the converged bytes.
+/// still keeps its `pad4:` byte, since that build must be the converged bytes. The tree is
+/// `Equivalent`, so the behavioral pad pass (v3.3 Wave 7B-2) then drops that byte too where
+/// the checker proves nothing reads it.
 #[test]
 fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_left_out() {
     let iff = compile_iff(wrap_tree(
@@ -202,17 +204,16 @@ fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_lef
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     let settled = function(&report.source, "settled");
-    assert_contains_all(
-        settled,
-        &["PushInteraction::new(59, local[7])", ".pad(4, 8)"],
-    );
-    assert!(!settled.contains(".pad(3"), "{settled}");
+    assert_contains_all(settled, &["PushInteraction::new(59, local[7])"]);
+    assert!(!settled.contains(".pad("), "{settled}");
 }
 
 /// The `push_interaction` (raw until its local is read in place) continues the outer
 /// loop, so the converged lift writes the whole loop raw. The padded `play_sound` inside
 /// was written first, then discarded with the loop. Its omission must not survive, or the
-/// spelling given later would leave the pad out and not rebuild the same bytes.
+/// spelling given later would leave the pad out and not rebuild the same bytes. (The tree is
+/// `Equivalent`: the behavioral pad pass, v3.3 Wave 7B-2, drops the pad once the lift has
+/// converged, where the checker proves nothing reads it.)
 #[test]
 fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
     let iff = compile_iff(wrap_tree(
@@ -243,6 +244,6 @@ fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
     let discarded = function(&report.source, "discarded");
     assert_contains_all(
         discarded,
-        &["PushInteraction::new(59, local[7])", ".pad(3, 0x01)"],
+        &["PushInteraction::new(59, local[7])", "PlaySound::new(8).play();"],
     );
 }

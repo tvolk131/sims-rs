@@ -227,7 +227,7 @@ fn bang_count(cond: &str) -> Option<usize> {
 
 /// The byte ranges of `cond`'s top-level operands around operator `op` (`"||"` or `"&&"`),
 /// outside parentheses and brackets. `None` when a bracket does not close.
-fn split_top<'a>(cond: &'a str, op: &str) -> Option<Vec<&'a str>> {
+pub(super) fn split_top<'a>(cond: &'a str, op: &str) -> Option<Vec<&'a str>> {
     let bytes = cond.as_bytes();
     let mut depth = 0i32;
     let mut parts = Vec::new();
@@ -327,7 +327,7 @@ fn flipped_comparison(cond: &str) -> Option<String> {
 /// The negation of condition `cond`, written without the `!` its operands would take where
 /// they need none: `!a` as `a`, a comparison flipped, `||` / `&&` by De Morgan. `None` when
 /// `cond` is something else (a `let`, a block, a string).
-fn negated(cond: &str) -> Option<String> {
+pub(super) fn negated(cond: &str) -> Option<String> {
     let cond = cond.trim();
     // ASCII only (every byte index a char boundary) and no comment.
     if cond.is_empty()

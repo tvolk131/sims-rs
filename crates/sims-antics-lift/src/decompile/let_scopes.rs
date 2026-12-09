@@ -1,5 +1,5 @@
-//! Behavioral lifts: each uninitialized `let [mut] x: i16;` declared where every use of `x`
-//! is (Wave 6C-2).
+//! Behavioral lifts: each uninitialized `let [mut] x: T;` declared where every use of `x` is
+//! (Wave 6C-2; pinned declarations and any one-word type, Wave 7B-2).
 //!
 //! [`Model::sink_lets`] moves a declaration onto its first assignment only where the bytes
 //! stay the same, so a declaration that would pass another keeps its place (the order numbers
@@ -13,8 +13,12 @@
 //! A move into a loop's body would give the local a fresh value each time round: it is taken
 //! only when the statement it lands before assigns the local first (it is not live across
 //! the loop's back edge). A closure body, an `if` used as a value and any block that is not a
-//! statement list are never landed in; a `match`'s arm block is. A declaration with an
-//! attribute, a name declared twice in its function, or a name a `raw { }` block spells stays.
+//! statement list are never landed in; a `match`'s arm block is. A `#[slot(N)]` pin on the
+//! declaration's line, or a `#[temp(k)]` binding on the line before, moves with it (the local
+//! keeps its storage). A fused `i16` declaration takes its value's type unless a call takes
+//! the local bare, and any other keeps its own (`let o: ObjectId = v;`). A declaration with
+//! any other attribute, a name declared twice in its function, or a name a `raw { }` block
+//! spells stays.
 
 use super::*;
 use sims_antics::v2::lexer::{Token, TokenKind as K, tokenize};
@@ -237,7 +241,7 @@ struct Sink {
     insert: Option<(usize, String)>,
 }
 
-/// The fixes moving each uninitialized `let [mut] x: i16;` of `text` into the innermost block
+/// The fixes moving each uninitialized `[#[slot(N)]] let [mut] x: T;` of `text` into the innermost block
 /// holding every use of `x` (the module doc). Declarations landing before the same statement
 /// are one fix, in their order.
 pub(super) fn let_scope_sinks(text: &str) -> Vec<LintFix> {
@@ -267,21 +271,37 @@ pub(super) fn let_scope_sinks(text: &str) -> Vec<LintFix> {
             continue;
         }
         let Some(b) = blocks.of[d] else { continue };
-        if !blocks.blocks[b].starts.contains(&d) {
+        // A `#[slot(N)]` pin or `#[temp(k)]` binding right before it moves with it: the
+        // local keeps its storage.
+        let pinned = d >= 6
+            && tokens[d - 6].kind == K::HashBracket
+            && matches!(ident(d - 5), Some("slot" | "temp"))
+            && tokens[d - 4].kind == K::LParen
+            && matches!(tokens[d - 3].kind, K::Int(_))
+            && tokens[d - 2].kind == K::RParen
+            && tokens[d - 1].kind == K::RBracket;
+        let stmt = if pinned { d - 6 } else { d };
+        if !blocks.blocks[b].starts.contains(&stmt) {
             continue;
         }
         let mutable = ident(d + 1) == Some("mut");
         let n = d + 1 + usize::from(mutable);
         let Some(name) = ident(n) else { continue };
+        let Some(ty) = ident(n + 2) else { continue };
         if !(tokens.get(n + 1).map(|t| &t.kind) == Some(&K::Colon)
-            && ident(n + 2) == Some("i16")
             && tokens.get(n + 3).map(|t| &t.kind) == Some(&K::Semicolon))
         {
             continue;
         }
-        let Some(sink) = sink_of(
-            text, &tokens, &offsets, &blocks, &fn_end, d, n, name, mutable,
-        ) else {
+        let decl = Decl {
+            stmt,
+            d,
+            n,
+            name,
+            ty,
+            mutable,
+        };
+        let Some(sink) = sink_of(text, &tokens, &offsets, &blocks, &fn_end, &decl) else {
             continue;
         };
         sinks.push(sink);
@@ -324,20 +344,36 @@ pub(super) fn let_scope_sinks(text: &str) -> Vec<LintFix> {
     fixes
 }
 
-/// The [`Sink`] of the declaration whose `let` is token `d` and whose name `name` is token
-/// `n`, or `None` where it stays.
-#[allow(clippy::too_many_arguments)]
+/// An uninitialized declaration `[#[slot(N)]] let [mut] name: ty;`, by its tokens.
+struct Decl<'a> {
+    /// Its first token (the pin's `#[`, or `let`).
+    stmt: usize,
+    /// Its `let`.
+    d: usize,
+    /// Its name.
+    n: usize,
+    name: &'a str,
+    ty: &'a str,
+    mutable: bool,
+}
+
+/// The [`Sink`] of the declaration `decl`, or `None` where it stays.
 fn sink_of(
     text: &str,
     tokens: &[Token],
     offsets: &TokenOffsets,
     blocks: &Blocks,
     fn_end: &BTreeMap<usize, usize>,
-    d: usize,
-    n: usize,
-    name: &str,
-    mutable: bool,
+    decl: &Decl<'_>,
 ) -> Option<Sink> {
+    let &Decl {
+        stmt,
+        d,
+        n,
+        name,
+        ty,
+        mutable,
+    } = decl;
     let f = blocks.function(d)?;
     let (open, close) = (blocks.blocks[f].open, *fn_end.get(&f)?);
     let is_name = |k: usize| matches!(&tokens[k].kind, K::Ident(x) if x == name);
@@ -437,48 +473,93 @@ fn sink_of(
     if lca == depth && land_stmt == decl_stmt + 1 && !assigns_first {
         return None;
     }
-    // The declaration's line holds it alone.
-    let decl_at = offsets.of(&tokens[d])?;
-    let decl_line = line_of(text, decl_at);
+    // The declaration's line holds it alone, its attribute on it or on the line before.
+    let let_at = offsets.of(&tokens[d])?;
+    let let_line = line_of(text, let_at);
     let semi = offsets.of(&tokens[n + 3])?;
     // A declaration spread over lines (`let mut\n x: i16;`) stays.
-    if semi >= decl_line.end
-        || !text[decl_line.start..decl_at].trim().is_empty()
-        || !text[semi + 1..decl_line.end].trim().is_empty()
+    if semi >= let_line.end || !text[semi + 1..let_line.end].trim().is_empty() {
+        return None;
+    }
+    let (decl_start, attr) = if stmt == d {
+        (let_line.start, None)
+    } else {
+        let attr_at = offsets.of(&tokens[stmt])?;
+        let attr_end = offsets.of(&tokens[d - 1])? + 1;
+        let attr = &text[attr_at..attr_end];
+        if attr_at >= let_line.start {
+            (let_line.start, Some((attr, true)))
+        } else {
+            let attr_line = line_of(text, attr_at);
+            if attr_line.end != let_line.start || text[attr_line.clone()].trim() != attr {
+                return None;
+            }
+            (attr_line.start, Some((attr, false)))
+        }
+    };
+    if !text[decl_start..offsets.of(&tokens[stmt])?]
+        .trim()
+        .is_empty()
+        || (attr.is_some_and(|(_, same_line)| !same_line)
+            && !text[let_line.start..let_at].trim().is_empty())
     {
         return None;
     }
     let mut edits = vec![TextEdit {
-        start: decl_line.start,
-        end: decl_line.end,
+        start: decl_start,
+        end: let_line.end,
         replacement: String::new(),
     }];
     let kw = if mutable { "let mut" } else { "let" };
+    // A fused `i16` declaration takes its value's type, unless the local is passed bare as an
+    // argument (a primitive may need an `i16` local there, `FindLocation::local(x)`); any
+    // other keeps its own.
+    let passed = uses.iter().any(|&k| {
+        matches!(tokens[k - 1].kind, K::LParen | K::Comma)
+            && matches!(
+                tokens.get(k + 1).map(|t| &t.kind),
+                Some(K::RParen | K::Comma)
+            )
+    });
+    let fused_ty = if ty == "i16" && !passed {
+        String::new()
+    } else {
+        format!(": {ty}")
+    };
     let at = offsets.of(&tokens[stmt_tok])?;
+    let line = line_of(text, at);
+    let indent = &text[line.start..at];
+    // The attribute it carries, on its line (`#[slot(N)] `) or the line before.
+    let pin = match attr {
+        Some((attr, true)) => format!("{attr} "),
+        Some((attr, false)) => format!("{attr}\n{indent}"),
+        None => String::new(),
+    };
+    if attr.is_some_and(|(_, same_line)| !same_line) && !indent.trim().is_empty() {
+        return None;
+    }
     if assigns_first {
         edits.push(TextEdit {
             start: at,
             end: at + name.len(),
-            replacement: format!("{kw} {name}"),
+            replacement: format!("{pin}{kw} {name}{fused_ty}"),
         });
         return Some(Sink {
             edits,
             insert: None,
         });
     }
-    let line = line_of(text, at);
-    let indent = &text[line.start..at];
     if !indent.trim().is_empty() {
         return None;
     }
     Some(Sink {
         edits,
-        insert: Some((line.start, format!("{indent}{kw} {name}: i16;\n"))),
+        insert: Some((line.start, format!("{indent}{pin}{kw} {name}: {ty};\n"))),
     })
 }
 
 impl Model {
-    /// In behavioral mode, the final `text` with each uninitialized `let [mut] x: i16;`
+    /// In behavioral mode, the final `text` with each uninitialized `let [mut] x: T;`
     /// declared where its uses are ([`let_scope_sinks`]), each kept as
     /// [`Self::behavioral_fixes_in`] keeps a relative rewrite (a tree's proof holds, no
     /// verdict gets worse, no lint rule that gates the lift reports more).
@@ -488,7 +569,7 @@ impl Model {
         (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
         cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
-        if !self.behavioral || !text.contains(": i16;") {
+        if !self.behavioral || !text.contains("let ") {
             return (text, recompiled, checks);
         }
         let fixes = let_scope_sinks(&text);
@@ -554,6 +635,39 @@ mod tests {
         ] {
             assert_eq!(sunk(body), body, "{body}");
         }
+    }
+
+    #[test]
+    fn a_pinned_declaration_moves_with_its_pin() {
+        let body = "        #[slot(2)] let mut x: i16;\n        #[slot(3)] let y: i16;\n        self.a = 1;\n        if self.b == 2 {\n            x = 4;\n            self.c = x;\n        }\n        y = 5;\n        self.d = y;\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        if self.b == 2 {\n            #[slot(2)] let mut x = 4;\n            self.c = x;\n        }\n        #[slot(3)] let y = 5;\n        self.d = y;\n        true\n"
+        );
+    }
+
+    #[test]
+    fn a_declaration_of_another_type_keeps_it_when_fused() {
+        let body = "        let o: ObjectId;\n        self.a = 1;\n        o = self.b;\n        self.c = o;\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        let o: ObjectId = self.b;\n        self.c = o;\n        true\n"
+        );
+        // Passed bare to a call, an `i16` keeps its type too.
+        let passed = "        let x: i16;\n        self.a = 1;\n        x = self.b;\n        f(x);\n        true\n";
+        assert_eq!(
+            sunk(passed),
+            "        self.a = 1;\n        let x: i16 = self.b;\n        f(x);\n        true\n"
+        );
+        // A `#[temp(k)]` binding on the line before moves with it.
+        let temp = "        #[temp(0)]\n        let v: i16;\n        self.a = 1;\n        if self.b == 1 {\n            v = 2;\n            self.c = v;\n        }\n        true\n";
+        assert_eq!(
+            sunk(temp),
+            "        self.a = 1;\n        if self.b == 1 {\n            #[temp(0)]\n            let v = 2;\n            self.c = v;\n        }\n        true\n"
+        );
+        // Another attribute stays.
+        let other = "        #[cold(0)]\n        let v: i16;\n        self.a = 1;\n        v = 2;\n        self.c = v;\n        true\n";
+        assert_eq!(sunk(other), other);
     }
 
     #[test]

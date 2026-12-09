@@ -1,0 +1,177 @@
+# `sims-antics-lift`: `.antics` v3.3 Wave 7B-2: Pads, Pins, Declarations and Labelled Blocks
+
+*Decided 2026-12-09.*
+
+- **Status:** Accepted
+- **Scope:** the lifter only. Two new text passes, `decompile/pads.rs` and
+  `decompile/label_blocks.rs`, called from `finish_finalize_lift` in `decompile/ladder.rs`.
+  Changes to the per-tree bisection in `decompile/idioms.rs` (`Model::behavioral_fixes_in`),
+  the whole-declaration unpin pass in `decompile/unpin.rs`, and the declaration sink in
+  `decompile/let_scopes.rs`. Two helpers in `decompile/branch_polish.rs` become `pub(super)`.
+  Three integration-test expectations change (§6). `sims-antics`, `sims-antics-lint`,
+  `sims-antics-verify` and `open-pack/` are not changed.
+- **Policy:** every rewrite is behavioral only. It is kept per tree where the tree's proof
+  holds and no lint rule that gates the lift reports more (`behavioral_fixes`). Strict output
+  is unchanged.
+
+## 1. Problem
+
+After Wave 6I the behavioral corpus (v95-6i) still had these leftovers:
+
+- pad clauses (`pad 0xNN`, `pad(k: 0xNN)`, `.pad(k, 0xNN)`) on primitives that do not read
+  those bytes;
+- 3,541 `#[slot(N)]` pins;
+- 8,243 uninitialized `let x: T;` declarations, many at the top of a function, far from
+  their first write;
+- 1,279 labelled blocks (`'b: { .. break 'b; .. }`), 1,194 of them outside `raw { }`.
+
+Each item below was tried on all 1,191 objects. What follows was kept. §4 lists what was
+measured and dropped.
+
+## 2. Decision
+
+### 2.1 Pads (item 1)
+
+The behavioral translation already writes no pad where a primitive has a high-level form
+(`Translator::pads`). A pad clause survives in two cases. Either its statement is `raw` for
+another reason (garbage operands, dropped extras, a loop body written raw as a whole), or
+the identity restore (`pads_for_identity`) put it back because it makes the tree
+`Identical`. None of the pads left came from `forced_raw`.
+
+The new `drop_pads` pass offers one deletion per pad clause left, but only in trees reported
+`Equivalent`. A tree reported `Identical` keeps its pads, because they are what make it
+identical. This is the existing behavioral policy, and
+`behavioral_mode_keeps_pad_bytes_that_make_a_tree_identical` tests it. With a clause
+deleted, the compiler writes its default byte. The checker keeps a deletion only where the
+tree is proven to behave as before: a byte the primitive reads changes what it does, and
+that deletion is refused.
+
+### 2.2 Pins: per-tree blame in the bisection (item 2)
+
+A trace of every unpin candidate (each pin, each bare pinned declaration, each dead local)
+across the corpus showed why 3,541 pins survived Wave 6H. Most of them never got a fair
+proof:
+
+| Outcome (v95-6i code, full corpus) | whole decl | pin | dead local | sink (`scope_lets`) |
+|---|---:|---:|---:|---:|
+| kept | 1,975 | 5,599 | 2,042 | 6,519 |
+| left in the bisection when its 12 builds ran out | **2,578** | 54 | 50 | **1,125** |
+| refused by the checker | 82 | 1,050 | 2,025 | 503 |
+| dropped for a lint growth in its tree | 45 | 231 | 185 | 234 |
+| not offered: the lint would report the local unused | | 4,443 | | |
+| not offered: another new finding in its tree | | 1,126 | | |
+
+The budget losses had one cause. `behavioral_fixes_in` tries every tree's next chunk in one
+joint build. When that build failed, every tree's one-fix chunk was moved to a queue tried
+**one fix per build**, and only after the per-tree bisection had finished. A single fix that
+does not build in a 300-tree object therefore cost almost every other tree its fixes.
+
+The fix: when a joint build fails, read the build error. If it names a tree (an `.air`
+error's tree, or the tree holding a front-end error's line), only that tree's chunk is split
+(or, a single fix, tried alone later), and every other tree goes again unchanged. An error
+that names no tree falls back to the old split. The bisection's budget (12 builds) is
+unchanged.
+
+Two sources produced most of the failing fixes, and both are now gone:
+
+- **The whole-declaration unpin offered declarations that still had writes.** The lint
+  also calls a local unused when its tree only writes it, but dropping its declaration
+  leaves the writes undeclared. That pass now keeps only declarations its tree names
+  nowhere else, the check the dead-locals pass already makes (`dead_local_fix`). The
+  written ones go to the dead-locals pass, which removes them with their writes.
+- **A sunk declaration fused onto a write whose value is not an `i16`** (`let x = sim.id;`)
+  is no longer an `i16` local, and a primitive taking an `i16` local
+  (`FindLocation::local(x)`) refuses it. A fused `i16` declaration now keeps its `: i16`
+  when a call takes the local bare (`f(x)`, `.local(x)`).
+
+On the three largest social-interaction objects, scope-sink budget losses fell from 358 to
+18 (kept: 183 → 517), and whole-declaration budget losses fell from 201 to 0 (kept: 90 →
+479).
+
+The pins still left are the ones the checker refuses. Most of those refusals (`$Local`
+string tokens that may format the frame, expression or trace divergence after a frame
+move) are verifier limits, outside the lifter's scope. Others are pins whose removal makes
+the lint report `uninitialized_local_read` or `separate_let_init` in the tree; those are
+genuine findings, so the pin stays.
+
+### 2.3 Declarations: pinned and temp-bound sinks (item 3)
+
+`scope_lets` (Wave 6C-2) moved only `let [mut] x: i16;` with no attribute. It now also
+moves:
+
+- a declaration whose `#[slot(N)]` pin is on the same line. The pin moves with it, so the
+  local keeps its slot. Fused onto its first write, it reads `#[slot(N)] let x = v;`.
+- a declaration whose `#[temp(k)]` binding is on the line before. The binding moves with
+  it, re-indented.
+- any one-word type. A fused declaration of another type keeps that type
+  (`let o: ObjectId = v;`).
+
+Any other attribute still stays in place. The pass already ran before Wave 6I's
+`let_branch_inits`, so each new sink in front of an `if` / `match` can now fold.
+
+### 2.4 Labelled blocks (item 4)
+
+The structure lift writes a forward jump to a region's end as `'b: { .. break 'b; .. }`.
+In a statement list whose end runs on to the block's end, `if C { X; break 'b; }` followed
+by the rest `R` is exactly `if C { X } else { R }`. With no `X` it is `if !C { R }`, and a
+run of such guards joins with `&&`. The new `label_blocks` pass rewrites these guards. It
+works on the block's own body and, recursively, on the arms of an `if` / `else` chain that
+ends such a list. A block that no `break` names afterwards loses its label and is dedented
+into the list around it. Inner blocks are rewritten first, then the whole block.
+
+A joined test lowers to different nodes than the separate guards, so the rewrite is
+behavioral only. These stay as they are:
+
+- a block inside `raw { }`;
+- a block whose body declares a local that the dedent would leave in scope after it;
+- a test spread over lines;
+- a block whose `break` is in a loop.
+
+The pass runs before the behavioral `else if` merges and negation flips, which tidy what it
+writes.
+
+## 3. Results
+
+Full 1,191-object lift (`-j4`, toolchain 1.99.0), v95-6i → v96-7b2.
+
+RESULTS_TABLE
+
+## 4. Tried and dropped
+
+- **A larger bisection budget.** With the per-tree blame in place, few candidates are left
+  when the 12 builds run out, so more builds would buy little.
+- **Fusing `separate_let_init` growth in the unpin and dead-local passes.** Dropping a pin
+  or a dead local can leave a `let x: T;` next to `x = v;`, and the lint then grows. Fusing
+  in the same fix would need the type rules of §2.3 in three more places for about 340
+  trees. The tree keeps its pins instead, and the later sink fuses what it can.
+- **Splitting a local's live ranges.** Some top-of-function declarations stay because the
+  local is used in two separate regions (each region assigns it first). Giving each region
+  its own binding is a rename, not a sink, and was left out.
+- **`#[temp(k)]` declarations that look far from their uses.** Of those left in a 42-object
+  sample, every one was already in the narrowest block holding its uses. A metric that
+  counts "not adjacent to the first use" over-reports them.
+
+## 5. Verification
+
+VERIFICATION
+
+## 6. Tests
+
+- `decompile/pads.rs`: each clause form becomes a candidate (`pad 0xNN`, `pad(k: ..)`,
+  `.pad(k, ..)`). A field named `pad`, a function `.._pad`, a string, a comment and a
+  malformed hex stay.
+- `decompile/label_blocks.rs`: a join of guards (`if a <= 1 && b > 1 { .. } else { .. }`), a
+  guard with statements (`else` / `else if` chain), a guard in an arm of the final chain
+  (`} else if !g() {`), a `break` in a loop (the label stays), and the refusals (a `let` in
+  the body, a multi-line test, `raw`).
+- `decompile/let_scopes.rs`: a pinned declaration moves with its pin and fuses; another type
+  keeps its type when fused; a local passed bare keeps `: i16`; a `#[temp(k)]` binding moves
+  with its declaration; any other attribute stays.
+- Three integration expectations change. All three describe the behavioral lift's final
+  text, which these passes now improve:
+  - `raw_code_keeps_its_own_syntax`: the behavioral lift writes `#[slot(0)] let slot_0 = p0;`;
+    the pin stays.
+  - `a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_left_out` and
+    `a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out`: these `Equivalent`
+    trees still converge with the pads (same proof and 0 raw statements as before), and the
+    pad pass then drops each pad the checker proves nothing reads.

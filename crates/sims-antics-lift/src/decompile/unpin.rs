@@ -207,6 +207,20 @@ impl Model {
             .filter_map(|(t, tree)| Some((offsets.of(t)?, (*tree)?)))
             .collect();
         let tree_of = |at: usize| tree_at.range(..=at).next_back().map(|(_, &t)| t);
+        if whole {
+            // The lint also calls a local unused that its tree only writes; without its
+            // declaration those writes do not build (the dead-locals pass takes them all).
+            // Only a declaration its tree names nowhere else goes here.
+            pins.retain(|p| {
+                dead_local_fix(&text, &tokens, &trees, &offsets, p).is_some_and(|f| {
+                    matches!((f.edits.as_slice(), &p.whole),
+                        ([e], Some(w)) if (e.start, e.end) == (w.start, w.end))
+                })
+            });
+            if pins.is_empty() {
+                return (text, recompiled, checks);
+            }
+        }
         // Edits left out: a local only its pin used (the pin pass), and every edit of a tree
         // with another new finding. One finding can hide the next, so the lint runs until it
         // reports no more.

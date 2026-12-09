@@ -1,0 +1,620 @@
+//! Behavioral lifts (v3.3 Wave 7B-2): a labelled block's exits written as `if` / `else`.
+//!
+//! The structure lift writes a forward jump to a region's end as `'b: { .. break 'b; .. }`.
+//! Where `if C { X; break 'b; }` stands in a statement list whose end runs on to the block's
+//! end (the block's own body, or an arm of the `if` / `else` chain that ends such a list),
+//! the list's rest `R` runs exactly when the exit is not taken. So the statement and its rest
+//! are `if C { X } else { R }`, and with no `X` they are `if !C { R }`; a run of such guards
+//! joins with `&&`, which tests each in turn as the guards did. A block no `break` names
+//! after the rewrite loses its label, its body dedented into the list around it.
+//!
+//! A joined test lowers to other nodes than the guards (`&&` jumps on each operand's false
+//! exit), so the rewrite is behavioral only, each block kept where its tree's proof holds
+//! ([`Model::behavioral_fixes`]). A block inside `raw { }`, one whose body declares a local
+//! the dedent would leave in scope after it, and a test spread over lines stay as they are.
+
+use super::*;
+use sims_antics_lint::{Applicability, LintFix, TextEdit};
+
+/// The indentation of `line`, in bytes.
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// `lines` shifted right by `by` spaces (`by > 0`) or left by `-by` (blank lines stay empty).
+/// `None` where a line has less indentation than it would lose.
+fn shifted(lines: &[String], by: isize) -> Option<Vec<String>> {
+    lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                return Some(String::new());
+            }
+            if by >= 0 {
+                Some(format!("{}{l}", " ".repeat(by.unsigned_abs())))
+            } else {
+                let cut = by.unsigned_abs();
+                (indent_of(l) >= cut).then(|| l[cut..].to_owned())
+            }
+        })
+        .collect()
+}
+
+/// The statements of a list whose statements start at indentation `n`: each one's line range.
+/// A line at `n` opening with a closing bracket (`} else {`, `);`) continues the statement
+/// before it, as do deeper and blank lines. `None` where the list does not start with a
+/// statement or a line sits left of `n`.
+fn statements(lines: &[String], n: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if t.is_empty() {
+            out.last_mut()?.end = i + 1;
+            continue;
+        }
+        let ind = indent_of(l);
+        if ind < n {
+            return None;
+        }
+        if ind == n && !t.starts_with(['}', ')', ']']) {
+            out.push(i..i + 1);
+        } else {
+            out.last_mut()?.end = i + 1;
+        }
+    }
+    Some(out)
+}
+
+/// The test of an `if` head line `if C {` at indentation `n`: one line, no `if let`, no
+/// comment, no block in the test.
+fn if_head(line: &str, n: usize) -> Option<&str> {
+    if indent_of(line) != n {
+        return None;
+    }
+    let cond = line.trim().strip_prefix("if ")?.strip_suffix(" {")?;
+    (!cond.starts_with("let ")
+        && !cond.contains(['{', '}', '"'])
+        && !guards::slice_has_comment(cond))
+    .then_some(cond)
+}
+
+/// An `if` statement (`stmt`, at indentation `n`) as its arms: each `(test, body lines)`, the
+/// last test `None` for an `else`. `None` where it is not one `if` / `else if` / `else` chain.
+fn if_chain(stmt: &[String], n: usize) -> Option<Vec<(Option<String>, Vec<String>)>> {
+    let pad = " ".repeat(n);
+    let first = if_head(stmt.first()?, n)?;
+    if stmt.last()? != &format!("{pad}}}") {
+        return None;
+    }
+    let mut arms: Vec<(Option<String>, Vec<String>)> = vec![(Some(first.to_owned()), Vec::new())];
+    for l in &stmt[1..stmt.len() - 1] {
+        if indent_of(l) == n && !l.trim().is_empty() {
+            let t = l.trim();
+            if arms.last().is_some_and(|(c, _)| c.is_none()) {
+                return None;
+            }
+            if t == "} else {" {
+                arms.push((None, Vec::new()));
+            } else {
+                let head = format!("{pad}{}", t.strip_prefix("} else ")?);
+                let cond = if_head(&head, n)?.to_owned();
+                arms.push((Some(cond), Vec::new()));
+            }
+            continue;
+        }
+        arms.last_mut()?.1.push(l.clone());
+    }
+    Some(arms)
+}
+
+/// `body` ends in `break 'label;` (at indentation `n`, blank lines after it aside): the lines
+/// before it, trailing blanks dropped.
+fn before_break(body: &[String], n: usize, label: &str) -> Option<Vec<String>> {
+    let last = body.iter().rposition(|l| !l.trim().is_empty())?;
+    if body[last] != format!("{}break '{label};", " ".repeat(n)) {
+        return None;
+    }
+    let mut x = body[..last].to_vec();
+    while x.last().is_some_and(|l| l.trim().is_empty()) {
+        x.pop();
+    }
+    Some(x)
+}
+
+/// A guard `if C { X; break 'label; }` (no `else`) at indentation `n`: its test and `X`.
+fn guard(stmt: &[String], n: usize, label: &str) -> Option<(String, Vec<String>)> {
+    let arms = if_chain(stmt, n)?;
+    let [(Some(cond), body)] = arms.as_slice() else {
+        return None;
+    };
+    Some((cond.clone(), before_break(body, n + 4, label)?))
+}
+
+/// `cond` as one `&&` operand: parenthesized where it has a top-level `||`.
+fn and_operand(cond: &str) -> String {
+    if branch_polish::split_top(cond, "||").is_some_and(|p| p.len() > 1) {
+        format!("({cond})")
+    } else {
+        cond.to_owned()
+    }
+}
+
+/// `lines` (a statement list at indentation `n` whose end runs on to the end of the block
+/// labelled `label`) with each guard exit to the label written as an `if` / `else`. `None`
+/// where a test does not negate.
+fn rewrite_list(lines: &[String], n: usize, label: &str) -> Option<Vec<String>> {
+    let pad = " ".repeat(n);
+    let stmts = statements(lines, n)?;
+    let Some(k) = stmts
+        .iter()
+        .position(|s| guard(&lines[s.clone()], n, label).is_some())
+    else {
+        // The last statement's arms run on to the end too.
+        let Some(last) = stmts.last() else {
+            return Some(lines.to_vec());
+        };
+        let Some(arms) = if_chain(&lines[last.clone()], n) else {
+            return Some(lines.to_vec());
+        };
+        if !arms.last().is_some_and(|(c, _)| c.is_none()) {
+            return Some(lines.to_vec());
+        }
+        let mut out = lines[..last.start].to_vec();
+        for (i, (cond, body)) in arms.iter().enumerate() {
+            let body = rewrite_list(body, n + 4, label)?;
+            if cond.is_none() && body != *arms[i].1 {
+                // An `else` whose rewritten body is one `if` chain continues the chain.
+                if let Some(inner) = statements(&body, n + 4)
+                    .filter(|s| s.len() == 1)
+                    .and_then(|_| if_chain(&body, n + 4))
+                {
+                    for (c, b) in inner {
+                        out.push(match c {
+                            Some(c) => format!("{pad}}} else if {c} {{"),
+                            None => format!("{pad}}} else {{"),
+                        });
+                        out.extend(shifted(&b, -4)?);
+                    }
+                    continue;
+                }
+            }
+            out.push(match (i, cond) {
+                (0, Some(c)) => format!("{pad}if {c} {{"),
+                (_, Some(c)) => format!("{pad}}} else if {c} {{"),
+                (_, None) => format!("{pad}}} else {{"),
+            });
+            out.extend(body);
+        }
+        out.push(format!("{pad}}}"));
+        return Some(out);
+    };
+    // A guard right after an attribute line would leave the attribute without its statement.
+    if k > 0
+        && lines[stmts[k - 1].clone()]
+            .iter()
+            .any(|l| l.trim().starts_with("#["))
+    {
+        return Some(lines.to_vec());
+    }
+    let mut out = lines[..stmts[k].start].to_vec();
+    let (cond, x) = guard(&lines[stmts[k].clone()], n, label)?;
+    if x.is_empty() {
+        // The run of guards with no statements, joined.
+        let mut conds = vec![cond];
+        let mut j = k + 1;
+        while let Some(s) = stmts.get(j)
+            && let Some((c, x)) = guard(&lines[s.clone()], n, label)
+            && x.is_empty()
+        {
+            conds.push(c);
+            j += 1;
+        }
+        let Some(rest) = stmts.get(j).map(|s| &lines[s.start..]) else {
+            // Nothing after the guards: they exit where the list would end.
+            return Some(lines.to_vec());
+        };
+        let rest = rewrite_list(&shifted(rest, 4)?, n + 4, label)?;
+        let mut test = conds
+            .iter()
+            .map(|c| branch_polish::negated(c).map(|c| and_operand(&c)))
+            .collect::<Option<Vec<_>>>()?
+            .join(" && ");
+        // A rest that is one `if D { .. }` (no `else`) joins the test: `if !C && D { .. }`.
+        let inner = statements(&rest, n + 4)
+            .filter(|s| s.len() == 1)
+            .and_then(|_| if_chain(&rest, n + 4))
+            .filter(|arms| arms.len() == 1);
+        match inner {
+            Some(arms) => {
+                let (Some(d), body) = &arms[0] else {
+                    return None;
+                };
+                test = format!("{test} && {}", and_operand(d));
+                out.push(format!("{pad}if {test} {{"));
+                out.extend(shifted(body, -4)?);
+            }
+            None => {
+                out.push(format!("{pad}if {test} {{"));
+                out.extend(rest);
+            }
+        }
+        out.push(format!("{pad}}}"));
+        return Some(out);
+    }
+    // `if C { X } else { R }`: `X` now runs on to the end as well.
+    out.push(format!("{pad}if {cond} {{"));
+    out.extend(rewrite_list(&x, n + 4, label)?);
+    let rest = &lines[stmts[k].end..];
+    if rest.iter().all(|l| l.trim().is_empty()) {
+        out.push(format!("{pad}}}"));
+        out.extend(rest.iter().cloned());
+        return Some(out);
+    }
+    let rest = rewrite_list(&shifted(rest, 4)?, n + 4, label)?;
+    // A rest that is one `if` chain continues this one: `} else if D { .. }`.
+    let chained = statements(&rest, n + 4)
+        .filter(|s| s.len() == 1)
+        .and_then(|_| if_chain(&rest, n + 4));
+    match chained {
+        Some(arms) => {
+            for (cond, body) in arms {
+                out.push(match cond {
+                    Some(c) => format!("{pad}}} else if {c} {{"),
+                    None => format!("{pad}}} else {{"),
+                });
+                out.extend(shifted(&body, -4)?);
+            }
+        }
+        None => {
+            out.push(format!("{pad}}} else {{"));
+            out.extend(rest);
+        }
+    }
+    out.push(format!("{pad}}}"));
+    Some(out)
+}
+
+/// Whether `line` names `label` in a `break` (or `continue`).
+fn names_label(line: &str, label: &str) -> bool {
+    let at = format!("'{label}");
+    line.match_indices(&at).any(|(i, _)| {
+        !line[i + at.len()..]
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && line[..i].trim_end().ends_with("break")
+    })
+}
+
+/// The labelled block opening at `lines[0]` (`'label: {`, its `}` the last line) rewritten
+/// ([`rewrite_list`]), inner labelled blocks first, without its label where no `break` names
+/// it after. `None` where nothing changes or a part does not rewrite.
+fn rewrite_block(lines: &[String]) -> Option<Vec<String>> {
+    let head = lines.first()?;
+    let n = indent_of(head);
+    let label = head.trim().strip_prefix('\'')?.strip_suffix(": {")?;
+    if lines.last()? != &format!("{}}}", " ".repeat(n)) {
+        return None;
+    }
+    let body = rewrite_inner_blocks(&lines[1..lines.len() - 1]);
+    let body = rewrite_list(&body, n + 4, label)?;
+    let mut out = Vec::with_capacity(body.len() + 2);
+    if body.iter().any(|l| names_label(l, label)) {
+        out.push(head.clone());
+        out.extend(body);
+        out.push(lines.last()?.clone());
+    } else {
+        // Its locals would outlive it: the statements after it may name another of the same.
+        if statements(&body, n + 4)?
+            .iter()
+            .any(|s| body[s.start].trim_start().starts_with("let "))
+        {
+            return None;
+        }
+        out.extend(shifted(&body, -4)?);
+    }
+    (out != lines).then_some(out)
+}
+
+/// The labelled block heads among `lines` (indices), with the index of each one's `}`.
+fn labelled_blocks(lines: &[String]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        let Some(label) = t.strip_prefix('\'').and_then(|r| r.strip_suffix(": {")) else {
+            continue;
+        };
+        if label.is_empty()
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            continue;
+        }
+        let n = indent_of(l);
+        let close = format!("{}}}", " ".repeat(n));
+        let Some(end) = (i + 1..lines.len()).find(|&j| {
+            let lj = &lines[j];
+            !lj.trim().is_empty() && indent_of(lj) <= n
+        }) else {
+            continue;
+        };
+        if lines[end] == close {
+            out.push((i, end));
+        }
+    }
+    out
+}
+
+/// `lines` with each labelled block in them rewritten ([`rewrite_block`]) where it rewrites,
+/// innermost first.
+fn rewrite_inner_blocks(lines: &[String]) -> Vec<String> {
+    let mut out = lines.to_vec();
+    // From the last head up: a block's rewrite moves only lines at and after its head.
+    let heads = labelled_blocks(&out);
+    for &(i, _) in heads.iter().rev() {
+        let Some(&(_, end)) = labelled_blocks(&out).iter().find(|(h, _)| *h == i) else {
+            continue;
+        };
+        if let Some(new) = rewrite_block(&out[i..=end]) {
+            out.splice(i..=end, new);
+        }
+    }
+    out
+}
+
+/// The lines of `lines` inside a `raw { }` block (its head and `}` included).
+fn raw_lines(lines: &[String]) -> Vec<bool> {
+    let mut out = vec![false; lines.len()];
+    let mut open: Option<usize> = None;
+    for (i, l) in lines.iter().enumerate() {
+        match open {
+            Some(n) => {
+                out[i] = true;
+                if l.trim() == "}" && indent_of(l) == n {
+                    open = None;
+                }
+            }
+            None if l.trim() == "raw {" => {
+                out[i] = true;
+                open = Some(indent_of(l));
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// One fix per labelled block of `text` that rewrites ([`rewrite_block`]): the outermost
+/// blocks with every block inside them (`innermost == false`), or the blocks with no labelled
+/// block inside them alone.
+pub(super) fn label_block_fixes(text: &str, innermost: bool) -> Vec<LintFix> {
+    let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let mut starts = Vec::with_capacity(lines.len() + 1);
+    let mut at = 0;
+    for l in &lines {
+        starts.push(at);
+        at += l.len() + 1;
+    }
+    let raw = raw_lines(&lines);
+    let blocks = labelled_blocks(&lines);
+    let mut out = Vec::new();
+    let mut covered = 0;
+    for &(i, end) in &blocks {
+        if raw[i] {
+            continue;
+        }
+        let nested = blocks.iter().any(|&(h, _)| h > i && h < end);
+        if innermost {
+            if nested {
+                continue;
+            }
+        } else if i < covered {
+            continue;
+        }
+        covered = end + 1;
+        let region = &lines[i..=end];
+        // A multi-line string literal would take the indentation into its value.
+        if region
+            .iter()
+            .any(|l| l.matches('"').count() % 2 == 1 || l.contains("r#\""))
+        {
+            continue;
+        }
+        let new = if innermost {
+            rewrite_block(region)
+        } else {
+            let all = rewrite_inner_blocks(region);
+            (all != region).then_some(all)
+        };
+        let Some(new) = new else {
+            continue;
+        };
+        let start = starts[i];
+        let stop = starts[end] + lines[end].len();
+        out.push(LintFix {
+            edits: vec![TextEdit {
+                start,
+                end: stop,
+                replacement: new.join("\n"),
+            }],
+            imports: Vec::new(),
+            applicability: Applicability::MachineApplicable,
+        });
+    }
+    out
+}
+
+impl Model {
+    /// Behavioral mode: `text` with its labelled blocks' guard exits written as `if` / `else`
+    /// ([`label_block_fixes`]): first each outermost block with the blocks inside it, then
+    /// each innermost block left, each kept as [`Self::behavioral_fixes`] keeps a rewrite
+    /// (its tree proven to behave as before, every reported verdict standing as it did, no
+    /// gated lint rule reporting more). Strict mode keeps the blocks.
+    pub(super) fn label_blocks(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral {
+            return (text, recompiled, checks);
+        }
+        let mut state = (text, recompiled, checks);
+        for innermost in [false, true] {
+            let fixes = label_block_fixes(&state.0, innermost);
+            if fixes.is_empty() {
+                continue;
+            }
+            state = self.behavioral_fixes(state.0, (state.1, state.2), cache, fixes, false);
+            if sims_antics::v2::trial_exhausted() {
+                break;
+            }
+        }
+        state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rewritten(body: &str) -> String {
+        let text = format!("    fn f(&mut self) {{\n{body}    }}\n");
+        let fixes = label_block_fixes(&text, false);
+        let refs: Vec<&LintFix> = fixes.iter().collect();
+        let out = sims_antics_lint::apply_fix_plan_raw(&text, &refs)
+            .expect("apply")
+            .source;
+        out.strip_prefix("    fn f(&mut self) {\n")
+            .and_then(|s| s.strip_suffix("    }\n"))
+            .expect("frame")
+            .to_owned()
+    }
+
+    #[test]
+    fn guards_with_no_statements_join_into_one_test() {
+        let body = "        'b1: {
+            'b2: {
+                if self.a > 1 {
+                    break 'b2;
+                }
+                if self.b <= 1 {
+                    break 'b2;
+                }
+                play_sound(1);
+                break 'b1;
+            }
+            play_sound(2);
+        }
+        self.c = 1;
+";
+        assert_eq!(
+            rewritten(body),
+            "        if self.a <= 1 && self.b > 1 {
+            play_sound(1);
+        } else {
+            play_sound(2);
+        }
+        self.c = 1;
+"
+        );
+    }
+
+    #[test]
+    fn a_guard_with_statements_takes_the_rest_as_its_else() {
+        let body = "        'b: {
+            self.a = 1;
+            if self.b == 2 {
+                self.c = 3;
+                break 'b;
+            }
+            if f() {
+                self.d = 4;
+            } else {
+                self.d = 5;
+            }
+        }
+";
+        assert_eq!(
+            rewritten(body),
+            "        self.a = 1;
+        if self.b == 2 {
+            self.c = 3;
+        } else if f() {
+            self.d = 4;
+        } else {
+            self.d = 5;
+        }
+"
+        );
+    }
+
+    #[test]
+    fn a_guard_in_the_last_arm_of_a_chain_exits_to_the_end_too() {
+        let body = "        'b: {
+            if self.a == 1 {
+                self.b = 1;
+            } else {
+                if g() {
+                    break 'b;
+                }
+                self.b = 2;
+            }
+        }
+";
+        assert_eq!(
+            rewritten(body),
+            "        if self.a == 1 {
+            self.b = 1;
+        } else if !g() {
+            self.b = 2;
+        }
+"
+        );
+    }
+
+    #[test]
+    fn a_break_left_in_a_loop_keeps_the_label() {
+        let body = "        'b: {
+            loop {
+                if f() {
+                    break 'b;
+                }
+            }
+            if self.a == 1 {
+                break 'b;
+            }
+            self.b = 1;
+        }
+";
+        assert_eq!(
+            rewritten(body),
+            "        'b: {
+            loop {
+                if f() {
+                    break 'b;
+                }
+            }
+            if self.a != 1 {
+                self.b = 1;
+            }
+        }
+"
+        );
+    }
+
+    #[test]
+    fn blocks_that_cannot_rewrite_stay() {
+        for body in [
+            // A local the dedent would leave in scope.
+            "        'b: {\n            let x = 1;\n            if self.a == x {\n                break 'b;\n            }\n            self.b = x;\n        }\n",
+            // A test over lines.
+            "        'b: {\n            if self.a == 1\n                && self.b == 2\n            {\n                break 'b;\n            }\n            self.c = 1;\n        }\n",
+            // Inside `raw { }`.
+            "        raw {\n            'b: {\n                if x == 1 {\n                    break 'b;\n                }\n                y := 2;\n            }\n        }\n",
+        ] {
+            assert_eq!(rewritten(body), body, "{body}");
+        }
+    }
+}
