@@ -266,6 +266,10 @@ pub(super) struct Model {
     /// The OBJD's object type (word 9) when it is not the compiler's default (4), kept with
     /// `object_type:`: Get Distance To and person writes read it.
     pub(super) object_type: Option<u16>,
+    /// Whether every OBJD of the input file is a person's (object type 2), the overlay's
+    /// definitions too: only then is `me` in an object's own tree always a person (v3.3 Wave
+    /// 7C-2, `engine_names.rs`).
+    pub(super) person_objds_only: bool,
     /// Highest attribute slot spelled `self.attr_N` (others stay `raw`).
     pub(super) state_limit: i16,
     /// GUIDs used more than once -> `const` name.
@@ -987,6 +991,10 @@ impl Model {
             attributes,
             // `objd_word` counts from after the version (VM words 0 and 1).
             object_type: objd_word(OBJECT_TYPE_WORD - 2).filter(|&t| t != DEFAULT_OBJECT_TYPE),
+            person_objds_only: objds.iter().all(|c| {
+                let at = 4 + (OBJECT_TYPE_WORD - 2) * 2;
+                iff.data(c).get(at..at + 2) == Some(&2u16.to_le_bytes()[..])
+            }),
             state_limit,
             guid_consts,
             extern_calls,

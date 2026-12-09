@@ -24,7 +24,7 @@ fn person_words_and_expansion_bits_are_named() {
         }
     }
 ";
-    let groups = engine_name_groups(text);
+    let groups = engine_name_groups(text, true);
     // `me` and `sim` apart, and each named bit on its own.
     assert_eq!(groups.len(), 4);
     let out = applied(text, &groups);
@@ -56,7 +56,7 @@ fn unnamed_and_nested_person_words_and_raw_blocks_keep_their_numbers() {
         }
     }
 ";
-    assert!(engine_name_groups(text).is_empty());
+    assert!(engine_name_groups(text, true).is_empty());
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn a_file_with_its_own_expansions_keeps_bit_numbers() {
         world.expansions.has_bit(2)
     }
 ";
-    assert!(engine_name_groups(text).is_empty());
+    assert!(engine_name_groups(text, true).is_empty());
 }
 
 const PICK: &str = "    #[ret(temp = 0)] fn pick(&self, sim: &mut Sim) -> Option<i16> {
@@ -207,7 +207,7 @@ fn an_object_label_naming_expansions_declares_nothing() {
         world.expansions.has_bit(2)
     }
 ";
-    let out = applied(text, &engine_name_groups(text));
+    let out = applied(text, &engine_name_groups(text, true));
     assert!(
         out.contains("world.expansions.contains(Expansions::Parties)"),
         "{out}"
@@ -223,7 +223,7 @@ fn a_parenthesized_padded_bit_is_has_bit_and_its_own_group() {
         expr((world.expansions.has_bit(5)), 0xff)
     }
 ";
-    let groups = engine_name_groups(text);
+    let groups = engine_name_groups(text, true);
     // One group per bit, so a refused one does not take the other with it.
     assert_eq!(groups.len(), 2);
     let out = applied(text, &groups);
@@ -291,4 +291,25 @@ fn a_return_before_a_dead_nodes_footer_becomes_a_tail() {
         }
     }";
     assert_eq!(tail_groups(text), [vec![(2, "        true".to_owned())]]);
+}
+
+// Review regressions (Wave 7C-2).
+
+/// A person object's own words go through `self` only where every OBJD of the input file is a
+/// person's: an overlay keeping another definition of a different type (which may run the same
+/// tree) keeps `me.<cell>[N]`.
+#[test]
+fn person_self_words_need_every_input_definition_to_be_a_person() {
+    let text = "    const OBJECT_TYPE: u16 = 2;
+    fn init(&mut self) {
+        me.motive[7] = 1;
+        me.motive[Motive::Fun] = me.person[58];
+    }
+";
+    let out = applied(text, &engine_name_groups(text, true));
+    assert!(
+        out.contains("self.motive.hunger = 1;") && out.contains("self.motive.fun = self.age;"),
+        "{out}"
+    );
+    assert!(engine_name_groups(text, false).is_empty());
 }

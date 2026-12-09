@@ -157,3 +157,36 @@ fn a_person_objects_own_words_lift_through_self() {
         lacks(&lifted, &["me.person[", "me.motive["]);
     }
 }
+
+/// A helper storing a value in a temp its caller reads (temp 2) and another in temp 0 that
+/// no caller reads returns the read one: a stored-value exit alone does not claim temp 0.
+#[test]
+fn a_read_temp_wins_over_a_stored_value_with_no_reader() {
+    let src = wrap_object(
+        "
+    #[bhav(id = 4301)]
+    fn pick(&mut self, sim: &mut Sim) -> bool {
+        if sim.motive.fun > 3 {
+            return false;
+        }
+        unsafe {
+            temp[2] = sim.motive.hunger;
+            temp[0] = 11;
+        }
+        true
+    }
+
+    #[bhav(id = 4300)]
+    fn check(&mut self, sim: &mut Sim) {
+        if unsafe { call_with_temps!(self.pick(sim)) } {
+            sim.motive.fun = unsafe { temp[2] };
+        }
+    }
+",
+    );
+    for behavioral in [false, true] {
+        let lifted = lift_source(src, behavioral);
+        assert_contains_all(&lifted, &["#[ret(temp = 2)]"]);
+        lacks(&lifted, &["#[ret(temp = 0)]"]);
+    }
+}

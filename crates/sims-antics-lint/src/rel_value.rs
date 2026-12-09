@@ -75,6 +75,13 @@ impl FileLinter<'_> {
         let dot = self.offset(*dot)?;
         let open = dot + src.get(dot..)?.find('(')?;
         let close = group_end(src, open)?;
+        // The chain's text from its first token: a grouped receiver (`(Rel::..())`) starts
+        // before `Rel`, and its text then holds a `)` it does not open. Such a chain keeps
+        // its out-parameter.
+        let chain = src.get(start..open)?;
+        if chain.matches('(').count() != chain.matches(')').count() {
+            return None;
+        }
         // `( &mut x )` and nothing else: a comment or another spelling keeps its text.
         let inside = src.get(open + 1..close - 1)?.trim();
         let place = inside.strip_prefix('&')?.trim_start().strip_prefix("mut")?;
@@ -84,10 +91,10 @@ impl FileLinter<'_> {
         Some((name.clone(), start, open, close))
     }
 
-    /// The `let x: i16;` at `list[i]` a value form may bind, as its name and source range
-    /// (from `let` through `;`): unpinned (a `let Some` binding has no slot), no parameter or
-    /// temp binding, typed `i16`.
-    fn rel_value_decl(&self, list: &[V2Stmt], i: usize) -> Option<(String, usize, usize)> {
+    /// The `let [mut] x: i16;` at `list[i]` a value form may bind, as its name, whether it is
+    /// `mut`, and its source range (from `let` through `;`): unpinned (a `let Some` binding has
+    /// no slot), no parameter or temp binding, typed `i16`.
+    fn rel_value_decl(&self, list: &[V2Stmt], i: usize) -> Option<(String, bool, usize, usize)> {
         let V2Stmt::LetUninit {
             span,
             name,
@@ -95,7 +102,7 @@ impl FileLinter<'_> {
             slot: None,
             param: None,
             temp: None,
-            ..
+            is_mut,
         } = list.get(i)?
         else {
             return None;
@@ -108,7 +115,7 @@ impl FileLinter<'_> {
         let semi = toks[at..].iter().position(|t| t.kind == K::Semicolon)? + at;
         let start = self.offset(toks[at].span)?;
         let end = self.offset(toks[semi].span)? + 1;
-        Some((name.clone(), start, end))
+        Some((name.clone(), *is_mut, start, end))
     }
 
     /// [`Self::propose`] as a secondary finding: its builds come after every other finding's
@@ -166,7 +173,7 @@ impl FileLinter<'_> {
             );
             return;
         }
-        let Some((name, decl_start, decl_end)) = self.rel_value_decl(list, i) else {
+        let Some((name, is_mut, decl_start, decl_end)) = self.rel_value_decl(list, i) else {
             return;
         };
         let src = self.source;
@@ -193,7 +200,8 @@ impl FileLinter<'_> {
                     return;
                 }
                 let end = skip_ws(src, q + 1) + 1;
-                let text = format!("let {name} = {}()?;", &src[start..open]);
+                let mutable = if is_mut { "mut " } else { "" };
+                let text = format!("let {mutable}{name} = {}()?;", &src[start..open]);
                 let fixes = vec![TextEdit {
                     start: decl_start,
                     end,
@@ -228,7 +236,10 @@ impl FileLinter<'_> {
                 let head_ok = head
                     .strip_prefix("if")
                     .is_some_and(|h| h.starts_with(char::is_whitespace) && h.trim() == want);
+                // A `Some(x)` binding is not `mut`: a `let mut x` the block writes keeps its
+                // out-parameter.
                 if n != name
+                    || is_mut
                     || !head_ok
                     || !src[brace..].starts_with('{')
                     || src

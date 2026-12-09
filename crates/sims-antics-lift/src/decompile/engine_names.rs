@@ -141,8 +141,9 @@ fn expansion_bit(n: i64) -> Option<&'static str> {
 /// `<..>.expansions.has_bit(N)` whose bit `std::flags::Expansions` names, as
 /// `.contains(Expansions::<Name>)` (`has_bit(Expansions::<Name>)` inside `expr(..)`), each its
 /// own group; and a person object's own words through `self` ([`person_self_word`]), one group
-/// per tree. A store needs a writable word.
-pub(super) fn engine_name_groups(text: &str) -> Vec<Vec<Rewrite>> {
+/// per tree, where `person_objds` (every OBJD of the input file is a person's, an overlay's
+/// definitions too) and the source declares only persons. A store needs a writable word.
+pub(super) fn engine_name_groups(text: &str, person_objds: bool) -> Vec<Vec<Rewrite>> {
     use sims_antics::v2::lexer::{TokenKind as K, tokenize};
     let Ok(tokens) = tokenize(text) else {
         return Vec::new();
@@ -161,7 +162,7 @@ pub(super) fn engine_name_groups(text: &str) -> Vec<Vec<Rewrite>> {
         matches!(&w[0].kind, K::Ident(k) if ["enum", "struct", "mod", "const", "type", "trait"].contains(&k.as_str()))
             && matches!(&w[1].kind, K::Ident(n) if n == "Expansions")
     });
-    let person_self = person_objects_only(&tokens);
+    let person_self = person_objds && person_objects_only(&tokens);
     // The receiver of the tree the scan is in, and the tree's own group of person words
     // written through `self` (v3.3 Wave 7C-2), by the index of its `fn`.
     let mut receiver: Option<bool> = None;
@@ -310,7 +311,7 @@ impl Model {
     /// ([`engine_name_groups`]), where the object still builds `recompiled`'s bytes: tried
     /// together, then in halves.
     pub(super) fn engine_names(&self, text: String, recompiled: &RecompiledFile) -> String {
-        let groups = engine_name_groups(&text);
+        let groups = engine_name_groups(&text, self.person_objds_only);
         if groups.is_empty() {
             return text;
         }

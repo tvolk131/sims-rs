@@ -3,7 +3,7 @@
 //! sources are synthetic.
 
 use crate::v2_helpers::{check_fmt_and_lint, compile_bytes, fixed, none, one, rewrites};
-use sims_antics_lint::PREFER_REL_VALUE;
+use sims_antics_lint::{PREFER_REL_VALUE, SEPARATE_LET_INIT, apply_fix_plan_raw};
 
 /// An object with a `u` field and a public tree `t` (4200) running `body`.
 fn obj(body: &str) -> String {
@@ -158,4 +158,54 @@ fn get_into_a_fresh_let_folds_to_one_let() {
         true");
     let once = fixed(&src);
     assert!(once.contains("x = Rel::between(a, obj).get();"), "{once}");
+    // The fold is offered (`MaybeIncorrect`: the lift trials it), and builds the same bytes.
+    let fold = one(&once, SEPARATE_LET_INIT);
+    let fix = fold.fix.expect("fold fix");
+    let folded = apply_fix_plan_raw(&once, &[&fix]).expect("fold").source;
+    assert!(
+        folded.contains("let x: i16 = Rel::between(a, obj).get();")
+            && !folded.contains("let x: i16;"),
+        "{folded}"
+    );
+    assert_eq!(compile_bytes(&src), compile_bytes(&folded));
+}
+
+// Review regressions (Wave 7C-2).
+
+#[test]
+fn a_mut_binding_keeps_mut_in_the_question_mark_form() {
+    let src = obj("        let mut x: i16;
+        Rel::between(a, obj).try_get(&mut x)?;
+        x += 1;
+        self.u = x;
+        true");
+    let fixed = rewrites(
+        &src,
+        PREFER_REL_VALUE,
+        "let mut x: i16;\n        Rel::between(a, obj).try_get(&mut x)?;",
+        "let mut x = Rel::between(a, obj).try_get()?;",
+    );
+    assert_eq!(compile_bytes(&src), compile_bytes(&fixed));
+    check_fmt_and_lint("mut try value", &fixed);
+}
+
+#[test]
+fn a_mut_binding_or_a_grouped_receiver_is_not_proposed() {
+    for body in [
+        // `Some(x)` binds no `mut`.
+        "        let mut x: i16;
+        if !Rel::between(a, obj).try_get(&mut x) {
+            return false;
+        }
+        x += 1;
+        self.u = x;
+        true",
+        // The chain's text would hold the group's `)`.
+        "        let x: i16;
+        (Rel::between(a, obj)).try_get(&mut x)?;
+        self.u = x;
+        true",
+    ] {
+        none(&obj(body), PREFER_REL_VALUE);
+    }
 }

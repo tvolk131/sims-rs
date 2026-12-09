@@ -174,6 +174,14 @@ impl Model {
                                 l.contains(" = Rel::") && l.ends_with(".get();")
                             })
                     })
+                    // The lint offers this fold as `MaybeIncorrect` (it may move a slot); the
+                    // trial build below keeps it only where the bytes are the same.
+                    .map(|mut d| {
+                        if let Some(f) = d.fix.as_mut() {
+                            f.applicability = sims_antics_lint::Applicability::MachineApplicable;
+                        }
+                        d
+                    })
                     .collect()
             },
             1,
