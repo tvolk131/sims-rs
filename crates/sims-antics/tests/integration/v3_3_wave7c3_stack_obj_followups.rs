@@ -7,6 +7,11 @@
 //!   statement's does, and a handle read in the statement's own branches keeps the move
 //!   explicit.
 //!
+//! - Review round: an object of an imported trait reads the trait's own blocks, a handle read in
+//!   a closure counts as a read, a handle only assigned in a branch does not, a bare `temps`
+//!   tail passes through again, and the cursor allocator puts a restore after a condition that
+//!   reads the moved cursor (`if f(stack_obj) { o.. }`), not before it.
+//!
 //! Each new spelling compiles to the same IFF bytes as its written-out form. All sources are
 //! synthetic.
 
@@ -419,5 +424,125 @@ fn chains_and_loop_conditions_keep_the_cursor_rule() {
     ] {
         let err = compile_err(&tail_obj(body));
         assert!(err.contains(rule), "{body}\n{err}");
+    }
+}
+
+// ---- review round ---------------------------------------------------------------------------------
+
+/// A module exporting a trait whose own block `lib` declares `poke` without the object
+/// parameter, under another id.
+const BASE: &str = "pub trait Base: Object {\n    extern mod lib {\n        #[id(259)]\n        fn poke(n: i16) -> bool;\n    }\n}\n";
+
+/// An object made from [`BASE`]'s trait, importing [`SHARED`]'s `lib` too, whose tree `t` holds
+/// `body`; and its `.air`, or the error's text.
+fn trait_air(body: &str) -> Result<String, String> {
+    let src = format!(
+        r#"use crate::shared::lib;
+use crate::base::Base;
+#[derive(Default)]
+struct Ledger {{
+    n: i16,
+}}
+
+impl Object for Ledger {{
+    const NAME: &str = "Ledger";
+    const GUID: u32 = 0x7F40_0711;
+}}
+
+impl Base for Ledger {{}}
+
+impl Ledger {{
+    #[bhav(id = 4300)]
+    fn t(&mut self) -> bool {{
+        {body}
+    }}
+}}
+"#
+    );
+    let mut cfg = config();
+    cfg.virtual_modules
+        .insert("crate::base".to_owned(), BASE.to_owned());
+    let objects = sims_antics::v2::expand_v2_source_to_objects("probe.antics", &src, &cfg)
+        .map_err(|e| e.to_string())?;
+    compile_v2_source("probe.antics", &src, &cfg).map_err(|e| e.to_string())?;
+    Ok(objects.iter().map(|o| o.air_source()).collect())
+}
+
+/// The trait's block is the object's own: its `poke` takes no object, so the imported
+/// block's slot does not apply to the object's calls (a two-argument call used to move the
+/// cursor and call the trait's fn).
+#[test]
+fn an_object_of_an_imported_trait_reads_the_trait_s_blocks() {
+    let air = trait_air("lib::poke(3)").unwrap_or_else(|e| panic!("must compile: {e}"));
+    assert!(air.contains("call 259(3)"), "{air}");
+    let err = trait_air("lib::poke(32, 3)").expect_err("must fail");
+    assert!(
+        err.contains("takes 1 argument(s), but 2 were given"),
+        "{err}"
+    );
+}
+
+/// A closure that reads the handle runs inside the statement, after the move.
+#[test]
+fn a_handle_read_in_a_closure_keeps_the_move_explicit() {
+    let body = "let h: Object = 11;\n        if self.poke(self.id, 3) {\n            self.n = self.pick(stack_obj).unwrap_or_else(|| h.attr[0]);\n        }\n        true";
+    let err = compile_err(&tail_obj(body));
+    assert!(
+        err.contains("and the cursor handle 'h' is read after it"),
+        "{err}"
+    );
+}
+
+/// A branch that only assigns a mutable handle defines it again: nothing reads the object the
+/// move would take away.
+#[test]
+fn a_handle_only_assigned_in_a_branch_is_no_obstacle() {
+    same(
+        "assigned in a branch",
+        "let mut h: Object = 11;\n        if self.poke(self.id, 3) {\n            h = 22;\n        }\n        true",
+        "let mut h: Object = 11;\n        stack_obj = self.id;\n        if self.poke(stack_obj, 3) {\n            h = 22;\n        }\n        true",
+    );
+}
+
+/// The lifter passes the temps on as a bare `temps` last argument, after the Sim and the
+/// cursor: the slot is still found before it.
+#[test]
+fn a_bare_temps_tail_passes_the_cursor_through() {
+    let _lift = sims_antics::v2::lift_syntax_scope();
+    crate::v2_helpers::compile_named(
+        "a.antics",
+        &callers(true, "self.hop(sim, stack_obj, temps);"),
+    );
+}
+
+/// The move the refusals suggest (`stack_obj = X;` before the statement) builds the right
+/// cursor: the condition reads `X`, and the handle's restore goes inside the branch that uses
+/// it. Before, the allocator restored the handle before the whole `if`.
+#[test]
+fn a_condition_reading_the_moved_cursor_keeps_it_until_the_branch() {
+    let body = "let h: Object = 11;\n        stack_obj = self.id;\n        if self.poke(stack_obj, 3) {\n            h.attr[0] = 1;\n        }\n        true";
+    let code = air(&tail_obj(body));
+    let tree = &code[code.find("tree 4300").expect("tree t")..];
+    let lines: Vec<&str> = tree.lines().map(str::trim).collect();
+    let call = lines
+        .iter()
+        .position(|l| *l == "if call 4301(3) {")
+        .unwrap_or_else(|| panic!("{tree}"));
+    assert_eq!(lines[call - 1], "stack_obj := my.id;", "{tree}");
+    assert!(
+        lines[call + 1].starts_with("stack_obj := __v___cursor_h"),
+        "{tree}"
+    );
+    // A statement that reads both the moved cursor and the handle has no place for the
+    // restore.
+    for body in [
+        "let h: Object = 11;\n        stack_obj = self.id;\n        self.n = stack_obj.attr[2] + h.attr[0];\n        true",
+        "let h: Object = 11;\n        stack_obj = self.id;\n        if self.poke(stack_obj, h.attr[0]) {\n            self.n = 1;\n        }\n        true",
+    ] {
+        let err = compile_err(&tail_obj(body));
+        assert!(
+            err.contains("this statement reads 'stack_obj' after the cursor moved and uses 'h'"),
+            "{body}\n{err}"
+        );
     }
 }

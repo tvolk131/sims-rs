@@ -596,9 +596,9 @@ struct LoadedModuleData {
     /// Each `pub` template's inline helpers that may move the cursor: an object made from the
     /// template calls them as its own (`self.hop()`).
     template_moving_fns: BTreeMap<String, BTreeSet<String>>,
-    /// Its `pub extern mod` fns' `#[stack_obj]` slots, read before the cursor desugar took the
-    /// parameters out of its blocks: an importer's calls still pass the object there.
-    extern_slots: crate::v2::cursor::ExternSlots,
+    /// Its exported `extern mod` fns' `#[stack_obj]` slots (its `pub` blocks' and its `pub`
+    /// templates' member blocks'), read before the cursor desugar took the parameters out.
+    extern_slots: crate::v2::cursor::ExportedExterns,
     /// Complete scope visible inside this module.
     scope: ModuleScope,
 }
@@ -909,7 +909,7 @@ impl<'a> ModuleLoader<'a> {
                     externs: &module.extern_slots,
                 })
         });
-        let extern_slots = crate::v2::cursor::extern_slots(&file);
+        let extern_slots = crate::v2::cursor::exported_externs(&file);
         let moving = crate::v2::cursor::desugar_file(&mut file, &imported)?;
         self.resolve_parsed_module(module_id, &file, is_root, imported, moving, extern_slots)
     }
@@ -921,7 +921,7 @@ impl<'a> ModuleLoader<'a> {
         is_root: bool,
         imported: crate::v2::cursor::Imports,
         moving: BTreeSet<String>,
-        extern_slots: crate::v2::cursor::ExternSlots,
+        extern_slots: crate::v2::cursor::ExportedExterns,
     ) -> Result<ResolvedModule> {
         self.loading_stack.push(module_id.clone());
 

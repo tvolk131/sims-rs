@@ -69,10 +69,17 @@ const SHADOWABLE: [&str; 3] = [FIND_BEST_OBJECT, "look_towards", "notify_out_of_
 /// may reach either), whose calls keep every argument.
 type CursorSlot = Option<StackObjSlot>;
 
-/// The `#[stack_obj]` slots of the `extern mod` fns a file imports, by the module name the file
-/// calls them through and the fn's name (`m::f`): what [`desugar_file`] cannot read off the
-/// file, whose imported blocks have lost the parameter ([`ExternSlots`]).
-pub(crate) type ImportedExterns = BTreeMap<(String, String), CursorSlot>;
+/// The `#[stack_obj]` slots of the `extern mod` fns a file imports: what [`desugar_file`]
+/// cannot read off the file, since imported blocks have lost the parameter ([`ExternSlots`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ImportedExterns {
+    /// The fns of the blocks it imports, by the module name the file calls them through and
+    /// the fn's name (`m::f`).
+    pub(crate) blocks: BTreeMap<(String, String), CursorSlot>,
+    /// The member blocks of the templates it imports, by the template's local name: an
+    /// object made from one calls them as its own ([`ExportedExterns::templates`]).
+    pub(crate) templates: BTreeMap<String, ExternSlots>,
+}
 
 /// The `#[stack_obj]` slots of a module's `pub extern mod` fns, by block and fn name: part of
 /// its signature ([`ModuleSignature`]), since its desugared blocks no longer declare the
@@ -489,9 +496,19 @@ impl CursorParams {
     /// Notes the `#[stack_obj]` slots of the `extern mod` fns the file imports, by the name
     /// it calls them through (`m::f`): a block of the file's own of that name merges with them,
     /// as the loader merges the blocks.
-    fn note_imported_externs(&mut self, imported: &ImportedExterns) {
+    fn note_imported_externs(&mut self, imported: &BTreeMap<(String, String), CursorSlot>) {
         for (key, slot) in imported {
             note_slot(&mut self.externs, key.clone(), slot.clone());
+        }
+    }
+
+    /// Notes the member `extern mod` blocks of an imported template, as [`Self::note_members`]
+    /// notes a local template's.
+    fn note_extern_blocks(&mut self, blocks: &ExternSlots) {
+        for (block, fns) in blocks {
+            for (f, slot) in fns {
+                note_slot(&mut self.externs, (block.clone(), f.clone()), slot.clone());
+            }
         }
     }
 
@@ -543,7 +560,9 @@ fn stack_obj_arg(args: &[CallArg], slot: &StackObjSlot) -> Option<usize> {
     if staged_tail(args) {
         given.checked_sub(1).filter(|&k| k >= slot.lead)
     } else {
-        (given >= slot.lead + slot.count).then(|| given - slot.count + slot.index)
+        (given >= slot.count)
+            .then(|| given - slot.count + slot.index)
+            .filter(|&k| k >= slot.lead)
     }
 }
 
@@ -586,7 +605,7 @@ fn file_params(
             top.note_extern(e);
         }
     }
-    top.note_imported_externs(externs);
+    top.note_imported_externs(&externs.blocks);
     let template = |name: &str| {
         file.items.iter().find_map(|item| match item {
             V2Item::Template(t) if t.name == name => Some(&t.members),
@@ -599,8 +618,17 @@ fn file_params(
         let mut scope = top.clone();
         match item {
             V2Item::Object(o) => {
-                if let Some(members) = o.from_template.as_ref().and_then(|(n, _)| template(n)) {
-                    scope.note_members(members);
+                if let Some((n, _)) = &o.from_template {
+                    match template(n) {
+                        Some(members) => scope.note_members(members),
+                        // An imported template's trees were desugared in its own module; its
+                        // member blocks are the object's own blocks of their names.
+                        None => {
+                            if let Some(blocks) = externs.templates.get(n) {
+                                scope.note_extern_blocks(blocks);
+                            }
+                        }
+                    }
                 }
                 scope.note_members(&o.members);
             }
@@ -672,8 +700,21 @@ pub(crate) struct ModuleSignature<'a> {
     pub templates: &'a BTreeMap<String, BTreeSet<String>>,
     /// Every name a glob of it binds.
     pub names: BTreeSet<String>,
-    /// Its `pub extern mod` fns' `#[stack_obj]` slots ([`extern_slots`]).
-    pub externs: &'a ExternSlots,
+    /// Its `pub extern mod` fns' `#[stack_obj]` slots, and its `pub` templates' member
+    /// blocks' ([`exported_externs`]).
+    pub externs: &'a ExportedExterns,
+}
+
+/// The `#[stack_obj]` slots of the `extern mod` fns a module exports, read before
+/// [`desugar_file`] takes the parameters out of its blocks: an importer's calls still pass the
+/// object there.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ExportedExterns {
+    /// Its `pub extern mod` blocks'.
+    pub(crate) blocks: ExternSlots,
+    /// Each `pub` template's member blocks', by template: an object made from it calls them
+    /// as its own.
+    pub(crate) templates: BTreeMap<String, ExternSlots>,
 }
 
 /// What a file's `use`s bring the cursor desugar ([`moving_imports`], [`desugar_file`]).
@@ -685,24 +726,41 @@ pub(crate) struct Imports {
     pub externs: ImportedExterns,
 }
 
-/// The `#[stack_obj]` slots of `file`'s `pub extern mod` fns, read before [`desugar_file`]
-/// takes the parameters out: its module signature's [`ModuleSignature::externs`].
-pub(crate) fn extern_slots(file: &V2File) -> ExternSlots {
-    file.items
+/// The `#[stack_obj]` slots of the `extern mod` fns `file` exports, read before
+/// [`desugar_file`] takes the parameters out: its module signature's
+/// [`ModuleSignature::externs`].
+pub(crate) fn exported_externs(file: &V2File) -> ExportedExterns {
+    let blocks = block_slots(file.items.iter().filter_map(|item| match item {
+        V2Item::ExternMod(e) if e.is_pub => Some(e),
+        _ => None,
+    }));
+    let templates = file
+        .items
         .iter()
         .filter_map(|item| match item {
-            V2Item::ExternMod(e) if e.is_pub => Some(e),
+            V2Item::Template(t) if t.is_pub => {
+                let blocks = block_slots(t.members.iter().filter_map(|m| match m {
+                    ObjectMember::ExternMod(e) => Some(e),
+                    _ => None,
+                }));
+                (!blocks.is_empty()).then(|| (t.name.clone(), blocks))
+            }
             _ => None,
         })
-        .map(|e| {
-            let fns = e
-                .fns
-                .iter()
-                .map(|f| (f.name.clone(), StackObjSlot::of_extern(f)))
-                .collect();
-            (e.name.clone(), fns)
-        })
-        .collect()
+        .collect();
+    ExportedExterns { blocks, templates }
+}
+
+/// Each block's fns' `#[stack_obj]` slots.
+fn block_slots<'a>(blocks: impl Iterator<Item = &'a crate::v2::ast::ExternModDecl>) -> ExternSlots {
+    let mut out = ExternSlots::new();
+    for e in blocks {
+        let fns = out.entry(e.name.clone()).or_default();
+        for f in &e.fns {
+            note_slot(fns, f.name.clone(), StackObjSlot::of_extern(f));
+        }
+    }
+    out
 }
 
 /// The names a module's `use`s bind (by local name) to inline helpers that may move the cursor,
@@ -733,17 +791,22 @@ pub(crate) fn moving_imports<'a>(
     for (u, sig) in file.uses.iter().zip(&signatures) {
         let Some(sig) = sig else { continue };
         for item in u.items.iter().filter(|i| i.name != "*") {
-            if sig.externs.contains_key(&item.name) {
+            if sig.externs.blocks.contains_key(&item.name) {
                 blocks.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
             }
         }
     }
-    let mut externs = ImportedExterns::new();
+    let mut externs = ImportedExterns::default();
     let mut note_block = |local: &str, fns: &BTreeMap<String, CursorSlot>| {
         for (f, slot) in fns {
-            note_slot(&mut externs, (local.to_owned(), f.clone()), slot.clone());
+            note_slot(
+                &mut externs.blocks,
+                (local.to_owned(), f.clone()),
+                slot.clone(),
+            );
         }
     };
+    let mut templates = BTreeMap::new();
     let mut bound: BTreeSet<String> = file
         .items
         .iter()
@@ -763,7 +826,11 @@ pub(crate) fn moving_imports<'a>(
         };
         for item in &u.items {
             if item.name == "*" {
-                for (name, fns) in sig.externs {
+                for (name, fns) in &sig.externs.blocks {
+                    // The loader's glob skips the prelude type names, as `bound` does not.
+                    if crate::v2::ast::is_reserved_type_name(name) {
+                        continue;
+                    }
                     if !bound.contains(name) || blocks.contains(name) {
                         note_block(name, fns);
                         blocks.insert(name.clone());
@@ -784,21 +851,30 @@ pub(crate) fn moving_imports<'a>(
                 for fns in sig.templates.values() {
                     out.extend(fns.iter().cloned());
                 }
+                for (name, blocks) in &sig.externs.templates {
+                    if !bound.contains(name) {
+                        templates.insert(name.clone(), blocks.clone());
+                    }
+                }
                 bound.extend(sig.names.iter().cloned());
             } else {
                 let local = item.alias.as_ref().unwrap_or(&item.name);
                 if sig.moving.contains(&item.name) || SHADOWABLE.contains(&local.as_str()) {
                     out.insert(local.clone());
                 }
-                if let Some(fns) = sig.externs.get(&item.name) {
+                if let Some(fns) = sig.externs.blocks.get(&item.name) {
                     note_block(local, fns);
                 }
                 if let Some(fns) = sig.templates.get(&item.name) {
                     out.extend(fns.iter().cloned());
                 }
+                if let Some(blocks) = sig.externs.templates.get(&item.name) {
+                    templates.insert(local.clone(), blocks.clone());
+                }
             }
         }
     }
+    externs.templates = templates;
     Imports {
         moving: out,
         externs,
@@ -906,7 +982,11 @@ pub fn params_in_unresolved_source(source: &str) -> Option<CursorParams> {
             imported.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
         }
     }
-    Some(params_in_source(source, &imported, &ImportedExterns::new()))
+    Some(params_in_source(
+        source,
+        &imported,
+        &ImportedExterns::default(),
+    ))
 }
 
 /// [`desugar_file`] for some of an object's members alone (an incremental build's reparsed
@@ -1220,10 +1300,24 @@ pub(crate) fn mentions(s: &V2Stmt, name: &str) -> bool {
     let mut found = false;
     walk_stmts(list, &mut |st| {
         for e in stmt_exprs(st) {
-            walk_expr(e, &mut |x| {
-                found |= matches!(x, V2Expr::Ident(_, n) if n == name)
-            });
+            found |= names_in_expr(e, name, mentions);
         }
+    });
+    found
+}
+
+/// Whether `e` names `name`, in the bodies of its closures (`|p| p.id == o.id`, which read the
+/// cursor where the expression runs; unless `p` is `name`) and diverging blocks too: `in_body`
+/// says whether one of their statements does.
+fn names_in_expr(e: &V2Expr, name: &str, in_body: fn(&V2Stmt, &str) -> bool) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| match x {
+        V2Expr::Ident(_, n) => found |= n == name,
+        V2Expr::Closure { param, body, .. } if param != name => {
+            found |= body.iter().any(|b| in_body(b, name));
+        }
+        V2Expr::Block { body, .. } => found |= body.iter().any(|b| in_body(b, name)),
+        _ => {}
     });
     found
 }
@@ -1353,7 +1447,7 @@ fn reads_handle(s: &V2Stmt, name: &str) -> bool {
             _ => stmt_exprs(st),
         };
         for e in exprs {
-            walk_expr(e, &mut |x| found |= is_ident(x, name));
+            found |= names_in_expr(e, name, reads_handle);
         }
     });
     found
@@ -2168,8 +2262,13 @@ fn expand_stack_obj_args(
     let mut acc: BTreeSet<String> = live_after.clone();
     for (j, s) in list.iter().enumerate().rev() {
         read_later[j] = acc.clone();
-        read_here[j] = names.iter().filter(|h| mentions(s, h)).cloned().collect();
-        acc.extend(read_here[j].iter().cloned());
+        // A write (`h = E;` in a branch) defines the handle again rather than reading it.
+        read_here[j] = names
+            .iter()
+            .filter(|h| reads_handle(s, h))
+            .cloned()
+            .collect();
+        acc.extend(names.iter().filter(|h| mentions(s, h)).cloned());
     }
     let mut handles = outer.clone();
     let mut out: Vec<V2Stmt> = Vec::with_capacity(list.len());
@@ -2537,7 +2636,9 @@ impl Scope<'_> {
 
     fn node(&self, s: &V2Stmt) -> Node {
         let fx = self.effects(s);
-        let region = fx.looked_into().then(|| self.region(s)).flatten();
+        // Or where a restore before it would run ahead of its head's read of the cursor.
+        let looked = fx.looked_into() || (fx.uses && fx.reads_cursor && self.head(s).reads_cursor);
+        let region = looked.then(|| self.region(s)).flatten();
         Node {
             span: stmt_span(s),
             fx,
@@ -2582,6 +2683,7 @@ impl Scope<'_> {
             reads_then_moves,
             defines,
             redefines,
+            reads_cursor: reads_handle(s, CURSOR),
         }
     }
 
@@ -2804,11 +2906,7 @@ fn list_at<'l>(
 
 /// Whether `e` names `name` as an identifier.
 fn mentions_expr(e: &V2Expr, name: &str) -> bool {
-    let mut found = false;
-    walk_expr(e, &mut |x| {
-        found |= matches!(x, V2Expr::Ident(_, n) if n == name);
-    });
-    found
+    names_in_expr(e, name, mentions)
 }
 
 /// An `on_drop` closure in `list` (nested statements included) naming `name`: it runs as
@@ -3116,17 +3214,25 @@ mod tests {
 
     /// The slots a file importing `uses` (with `items` of its own) binds, with one used module
     /// `m` exporting blocks `lib` (whose `poke` takes the cursor's object) and `aux`.
+    /// What `uses` (with `items` declared beside them) bind of a module `m` that exports the
+    /// blocks `lib` and `aux`, the trait `Base` (whose member block `lib` declares `poke`
+    /// without the parameter) and, as a prelude type name, `Height`.
     fn imported(uses: &str, items: &str) -> ImportedExterns {
-        let lib = "pub extern mod lib { #[id(256)] fn poke(#[stack_obj] o: Object, n: i16) -> bool; #[id(258)] fn plain(n: i16) -> bool; } pub extern mod aux { #[id(257)] fn tap(#[stack_obj] o: Object) -> bool; }";
+        let lib = "pub extern mod lib { #[id(256)] fn poke(#[stack_obj] o: Object, n: i16) -> bool; #[id(258)] fn plain(n: i16) -> bool; } pub extern mod aux { #[id(257)] fn tap(#[stack_obj] o: Object) -> bool; } pub trait Base: Object { extern mod lib { #[id(259)] fn poke(n: i16) -> bool; } }";
         let lib = crate::v2::parser::parse_v2_file(lib).expect("parses");
-        let externs = extern_slots(&lib);
+        let mut externs = exported_externs(&lib);
+        let tap = externs.blocks["aux"].clone();
+        externs.blocks.insert("Height".to_owned(), tap);
         let file = crate::v2::parser::parse_v2_file(&format!("{uses}\n{items}")).expect("parses");
         let (moving, templates) = (BTreeSet::new(), BTreeMap::new());
         moving_imports(&file, |_| {
             Some(ModuleSignature {
                 moving: &moving,
                 templates: &templates,
-                names: ["lib", "aux"].map(str::to_owned).into_iter().collect(),
+                names: ["lib", "aux", "Base", "Height"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
                 externs: &externs,
             })
         })
@@ -3148,29 +3254,39 @@ mod tests {
             })
         };
         // Explicit, aliased and glob imports, by the name the calls go through.
-        let one = imported("use crate::m::lib;", "");
+        let one = imported("use crate::m::lib;", "").blocks;
         assert_eq!(one.get(&key("lib", "poke")), Some(&slot(0, 2, "o")));
         assert_eq!(one.get(&key("lib", "plain")), Some(&None));
         assert!(!one.contains_key(&key("aux", "tap")));
-        let aliased = imported("use crate::m::{lib as gl};", "");
+        let aliased = imported("use crate::m::{lib as gl};", "").blocks;
         assert!(
             aliased.contains_key(&key("gl", "poke")) && !aliased.contains_key(&key("lib", "poke"))
         );
-        let glob = imported("use crate::m::*;", "");
+        let glob = imported("use crate::m::*;", "").blocks;
         assert_eq!(glob.get(&key("aux", "tap")), Some(&slot(0, 1, "o")));
+        // A glob binds no prelude type name (the loader skips them).
+        assert!(!glob.contains_key(&key("Height", "tap")));
         // A glob binds no block over another item of its name, but merges with a block.
-        let shadowed = imported("use crate::m::*;", "fn aux() -> i16 { 1 }");
+        let shadowed = imported("use crate::m::*;", "fn aux() -> i16 { 1 }").blocks;
         assert!(!shadowed.contains_key(&key("aux", "tap")));
         assert!(shadowed.contains_key(&key("lib", "poke")));
         let merged = imported(
             "use crate::m::*;",
             "extern mod aux { #[id(259)] fn other(n: i16) -> bool; }",
-        );
+        )
+        .blocks;
         assert!(merged.contains_key(&key("aux", "tap")));
+        // A trait's member blocks, by the name the trait is bound to.
+        for uses in ["use crate::m::Base;", "use crate::m::*;"] {
+            let t = imported(uses, "").templates;
+            assert_eq!(t["Base"]["lib"]["poke"], None, "{uses}");
+        }
+        let t = imported("use crate::m::{Base as B};", "").templates;
+        assert!(t.contains_key("B") && !t.contains_key("Base"));
     }
 
     #[test]
-    fn an_incremental_build_reads_the_imported_slots() {
+    fn params_in_source_takes_the_imported_slots() {
         let src = "use crate::m::lib;\n#[derive(Default)] struct T {} impl Object for T { const NAME: &str = \"T\"; } impl T { #[bhav(id = 4096)] fn f(&mut self) { lib::poke(self.id, 3); } }";
         let externs = imported("use crate::m::lib;", "");
         let params = params_in_source(src, &BTreeSet::new(), &externs);
@@ -3189,7 +3305,16 @@ mod tests {
             Some(("o".to_owned(), "lib::poke".to_owned()))
         );
         // Without the import's slots the call has none.
-        let params = params_in_source(src, &BTreeSet::new(), &ImportedExterns::new());
+        let params = params_in_source(src, &BTreeSet::new(), &ImportedExterns::default());
+        assert!(params.slot_of(expr, false).is_none());
+        // Nor in an object made from an imported trait whose member block of the name
+        // declares the fn without the parameter: the call keeps its arguments, as with a
+        // local trait's block.
+        let src = src
+            .replace("use crate::m::lib;", "use crate::m::{lib, Base};")
+            .replace("impl T {", "impl Base for T {} impl T {");
+        let externs = imported("use crate::m::{lib, Base};", "");
+        let params = params_in_source(&src, &BTreeSet::new(), &externs);
         assert!(params.slot_of(expr, false).is_none());
     }
 }
