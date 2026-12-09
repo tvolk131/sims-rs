@@ -276,6 +276,9 @@ fn shared_argless(ctx_a: &LiveContext, ctx_b: &LiveContext) -> Option<BTreeSet<u
 /// behind. A lockstep counterexample is a divergence in the stricter node-for-node
 /// trace and is never reported; only a live-output counterexample, which a `sims-vm`
 /// replay has confirmed, is. Otherwise the result is `Inconclusive`.
+///
+/// The live check's verdict is kept in a bounded process-wide memo keyed by all of its
+/// inputs (`memo.rs`), so asking the same question again does not check again.
 #[must_use]
 pub fn check_bhav_equivalent_combined(
     a: &BhavChunk,
@@ -312,7 +315,7 @@ pub fn check_bhav_equivalent_combined(
     {
         return (EquivMethod::Lockstep, first);
     }
-    match check_bhav_live_equivalent(a, ctx_a, b, ctx_b, live) {
+    match super::memo::check_live_memoized(a, ctx_a, b, ctx_b, live) {
         EquivResult::Inconclusive { reason } => {
             let lockstep_note = match first {
                 EquivResult::Counterexample { divergence, .. } => {

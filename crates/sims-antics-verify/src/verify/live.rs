@@ -94,7 +94,7 @@ use bisim::{Cuts, bisimulate};
 pub use check::check_bhav_live_equivalent;
 use check::{concrete, satisfies, witnesses};
 use conditions::{
-    Atom, Facts, Feasibility, decide, eq_atom, feasibility, flag_bit, fold, range_of,
+    Atom, Facts, Feasibility, PathCond, decide, eq_atom, feasibility, flag_bit, fold, range_of,
 };
 pub(crate) use context::overwrites_last_result_first;
 pub use context::{GUARANTEED_ATTRIBUTES, LiveContext};
@@ -565,7 +565,7 @@ struct PathState {
     /// Locals the tree may not have written yet. Reading one can fail in the VM when
     /// it starts as half of a pointer an earlier frame left (`interpreter.rs:1277`).
     unwritten: Vec<bool>,
-    cond: Vec<(Atom, bool)>,
+    cond: PathCond,
     steps: usize,
     nodes: Vec<u8>,
     /// The node running now and the state before it ran (`None` before the first).
@@ -582,8 +582,7 @@ impl PathState {
     /// A copy for one side of a split. Unlike `clone`, it leaves room for the next few
     /// conditions and nodes, so the push that follows does not copy them again.
     fn fork(&self) -> Self {
-        let mut cond = Vec::with_capacity(self.cond.len() + 8);
-        cond.extend_from_slice(&self.cond);
+        let cond = self.cond.fork();
         let mut nodes = Vec::with_capacity(self.nodes.len() + 16);
         nodes.extend_from_slice(&self.nodes);
         Self {
