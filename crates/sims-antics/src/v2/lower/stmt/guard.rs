@@ -167,7 +167,12 @@ impl<'a> TreeLowerer<'a> {
             OnLocked::Try => {
                 self.open_if(mir::Cond::cmp(&word, "!=", mir::Opnd::Int(0)));
                 // `try_lock()` returns an `Option`: in a function returning one, `?` returns
-                // `None` (v3.3 Wave 7A-1), elsewhere the error exit.
+                // `None` (v3.3 Wave 7A-1), in a tree body returning neither an `Option` nor a
+                // tuple the error exit, and elsewhere it is refused, as `try_get()?` is (a
+                // helper returning no `Option`, an `Option` tree's body: Wave 7C-1).
+                if !self.option_try_is_error_exit() {
+                    self.check_option_try_of(span, "MutexGuard")?;
+                }
                 if self.option_try_returns_none() {
                     self.lower_none_return(span)?;
                 } else {
