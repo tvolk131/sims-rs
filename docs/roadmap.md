@@ -12394,7 +12394,10 @@ through their public interfaces only; the simulation never depends on it.
       `Some`/`None` elsewhere are refused with a pointer to `if let`.
     - **Measured and kept:** `?` on an `Option` stays the error exit
       (140 corpus sites in 25 files rely on it); `self.attr = if ..`
-      keeps its scratch local.
+      keeps its scratch local. (Batch 71: #921 gave `-> Option<T>`
+      helpers Rust's `?`; tree bodies keep the error exit until the lift
+      rewrites those sites, and `self.attr = if ..` in place was dropped
+      again.)
   - **`.antics` v3.2 Wave 6B-2: enum state machines, `#[rel_row]`, named
     person words and expansion bits (#895, `19979fa1e`,
     `docs/decisions/20261207-antics-v3-2-wave6b2-enums-and-names.md`):**
@@ -12440,7 +12443,9 @@ through their public interfaces only; the simulation never depends on it.
       The review also closed a pre-existing Wave 3C hole: a walk body
       naming a handle bound outside it is now refused.
     - **Left:** `p = q;` between two handles builds a redundant
-      self-assignment; in-region saves need path-addressed saves.
+      self-assignment (Batch 71: #921 found it builds no
+      `stack_obj := stack_obj;` node, and a test pins it); in-region
+      saves need path-addressed saves.
   - **`.antics` v3.2 Wave 6C-2: the lift writes `mut` cursor handles, and
     behavioral polish (#906, `83290ae3c`,
     `docs/decisions/20261208-antics-v3-2-wave6c2-mut-cursors-and-polish.md`):**
@@ -12649,8 +12654,213 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4 and the store layout 1
     are unchanged across the batch; the open-pack save slot key goes
     `open-pack:v7:` → `open-pack:v8:` (#901).
+- **Done (Batch 71 — Roadmap Batch 70, `.antics` v3.3 Waves 5C-4, 5E-1 to 5E-4, 7A-1 and 6H: Measured Compiler, Verifier, Lift and Lint Speed, `Option` Helpers with Rust's `?`, and Caller Contexts, #917–#924):**
+  - **Roadmap Batch 70 (#917, `ba0faf1d8`; no ADR):** the Batch 70 entry
+    above.
+  - **Batch-wide bounds:** every speed wave (#918, #919, #920, #922,
+    #923) changes no output: the IFF, WAV and PACK bytes of all 2,382
+    v93-6g files and of the open pack (81 / 81 PACK hashes), the lifted
+    files wherever a wave lifts, and `check-corpus`'s reports (0
+    failures, 6,991 behavioral and 8,399 strict warnings) stay main's.
+    #921 keeps every compiled byte too; #924 is the one wave that moves
+    the lifted corpus (v93-6g → v94-6h, behavioral only). Speed figures
+    are instructions retired (`/usr/bin/time -l`), since the shared
+    machine's load (40–270) makes wall and user time noise; each wave's
+    figure is against main at the time it was measured.
+  - **`.antics` v3.3 Wave 5C-4: measured MIR pass speedups, one statement
+    splitter (#918, `821552fbf`,
+    `docs/decisions/20261209-antics-v3-3-wave5c4-typed-mir-passes.md`):**
+    - Profile first: the enum table rebuilt for every tree (7.97% of
+      samples) and three full liveness runs per tree (7.87%) cost more
+      than the `classify` / `idents` (≤ 3.5%) the brief named.
+    - The visible-enum table is built once per object
+      (`ObjectEnv::enum_tables`, keyed by owner module and whether
+      locals are allowed); liveness builds `edges` and `live_out` only
+      for the pass that reads them; the speculation snapshots of
+      `dialog_strings` and `inherit_calls` are `Rc` bumps
+      (copy-on-write through `Rc::make_mut`).
+    - `statement_lines(code, per_line)` replaces both
+      `layout_free_raw_lines` and `one_statement_per_line`; `per_line`
+      keeps the entry-save analysis reading raw lines exactly as before
+      (the review's P1: a joined comment or label line hid a raw
+      `local`).
+    - Compile-only dump 222.1 → 194.4 G instructions (−12.5%);
+      `check-corpus` −12.2% behavioral, −10.3% strict; production lines
+      −5.
+    - **Dropped (measured):** typing `classify`, `idents` and
+      `plain_store` (≤ 3.5%, and `Text` atoms still need the text
+      versions, so it adds code; it pays only with a typed primitive
+      table); dropping the process-wide `TextFacts` memo (13% slower); a
+      hash-keyed `TextMemo` (−0.6% for +16 lines); sharing `ObjectDecl`
+      in the loader (changes public types).
+  - **`.antics` v3.3 Wave 5E-2: verifier speed and the scratch-pointer
+    audit (#919, `b42b74f33`,
+    `docs/decisions/20261209-antics-v3-3-wave5e2-verify-speed.md`):**
+    - A path's condition is a `PathCond`, extended literal by literal
+      (`Facts::extension`) wherever that provably equals a full solve,
+      with shared facts and a per-path `Delta`, and a first-value index
+      instead of a linear scan. A process-wide verdict memo
+      (`verify/memo.rs`) is keyed by both trees field by field, both
+      `LiveContext`s and the `LiveOptions`, and bounded to 2,048
+      verdicts and 64 MiB.
+    - On a 40-object lift: live-check time 47.4 → 18.1 s behavioral and
+      36.5 → 7.8 s strict; user CPU −20% / −16% (three-round means);
+      every verdict and lifted file identical.
+    - **Scratch-pointer audit (against `sims-vm`):** relaxing
+      `Expression` against `Inherited` in general is **unsound** (a call
+      can fault at its frame push, a callee or a yielding primitive or a
+      save can read the state, Remove Object Instance can clear it, and
+      every fault exit keeps it). The narrow relaxation is made: Change
+      Suit/Accessory 6, Set Balloon/Headline 41, Notify Stack Object out
+      of Idle 49 and Add/Change Action String 50 pass the state on. It
+      changes no verdict on the benchmark: Wave 6G-2's demotions stay
+      blocked at those primitives' fault exits (and by Action String's
+      `$Local` reads); only with `--ignore-fault-scratch-pointer` does
+      it cover them.
+    - **Dropped:** a memo of solved facts by literal set (47.4 → 77.7 s,
+      4.7% hits); an identical-bytes fast path (callers already return
+      first); a persistent literal list (at most half of 15%).
+  - **`.antics` v3.3 Wave 5E-1: profile-first lift speed (#920,
+    `28d594ba7`,
+    `docs/decisions/20261209-antics-v3-3-wave5e1-lift-speed.md`):**
+    - Profile of a 49-object sample: lint calls 53% of behavioral lift
+      time (38% strict), the verifier 26% (20%), compiler builds 18%
+      (30%), the lift crate itself about 3% (11%); strict
+      callee-inherit trials are 70% of strict time.
+    - `decompile/lint_memo.rs` keeps the lift's whole-file lints per
+      text (32 texts, one lift's scope, `!Send` guards). It is paused
+      inside strict inherit trials, which charge a build budget, and in
+      `plain_headers`. A lift owns its thread's trial budget (now
+      documented).
+    - Full corpus: behavioral −4.6% instructions, strict −0.9%, 1,191 /
+      1,191 files identical; rebased on #918 and #919, the sample is
+      −6.5% / −0.9%.
+    - **Dropped:** a cheaper lint mode for gate counts (not the same
+      gate); memos of the other lint modes; keeping the incremental base
+      across a refused full-build trial (0.02% / 0.5%); a
+      charge-preserving `same_bytes` memo (about 1%); trimming lift-side
+      allocation; skipping or reordering strict inherit trials (changes
+      output under the budget).
+  - **`.antics` v3.3 Wave 7A-1: `Option` helpers, Rust's `?` on them,
+    and a verified engine word (#921, `d30315c5a`,
+    `docs/decisions/20261209-antics-v3-3-wave7a1-option-try-and-fields.md`):**
+    - `fn f(..) -> Option<T>` inline helpers: `Some(v)` stores into a
+      local the caller allocates and returns `true`; `None` returns
+      `false`, through the helper's ordinary return path, so drop glue
+      runs. Every 6B-1 caller form works (`if let`, `let .. else`, `?`,
+      `.unwrap_or(_else)`, `.is_some()` / `.is_none()`, discard); any
+      other use, an `Option` tuple or an `Option` parameter is refused.
+    - Inside a `-> Option<T>` helper, `?` returns `None` (on a helper's
+      call, an `#[ret(temp = N)] -> Option<T>` tree's call and
+      `try_lock()`); `assert!` keeps the error exit. In a non-`Option`
+      helper, `?` on a helper's `Option` is refused, as in Rust. In a
+      tree body, `?` on a tree's call keeps the error exit and `?` on a
+      helper's `Option` is refused.
+    - `prefer_question_mark` rewrites
+      `let Some(v) = f(..) else { return None; };` to `let v = f(..)?;`
+      inside an `Option` helper (byte-checked; cannot fire on the
+      corpus).
+    - Object `data[58]` is `object_version` (writable), verified in
+      `sims-vm`: definition word 49 is copied into it on every reset.
+      `untyped_engine_field` holds it in `UNPROPOSED_OBJECT_WORDS` until
+      the lift writes it (proposing it now changes 54 behavioral and 46
+      strict files under `--fix`).
+    - `p = q;` between two `mut` cursor handles already builds no
+      `stack_obj := stack_obj;` node (#897's residual); a test pins it.
+    - 2,382 / 2,382 files and 81 / 81 PACK hashes identical; one Sol
+      round's eight findings fixed with regression tests.
+    - **Dropped:** Rust's `?` in tree bodies (changes 2 behavioral files;
+      140 `let x = f()?;` sites in 25 files rely on the error exit);
+      `self.attr = if ..` in place (the 95 `= if` and 43 `= match` sites
+      would change bytes); dropping the last `temp[k] := temp[k]` of an
+      in-place staging (`emit_temp_moves`; unsound: it sets the scratch
+      pointer a global or semi-global callee may read); names for five
+      unverified slots: person words 28 and 66 (the engine never reads
+      or writes them), 35 and 59 (only carried or cleared) and
+      `global[31]` (written, never read).
+  - **`.antics` v3.3 Wave 5E-3: profile-first lint speed (#922,
+    `2fb639f27`,
+    `docs/decisions/20261209-antics-v3-3-wave5e3-lint-speed.md`):**
+    - `sims-antics-lint`'s `memo.rs` keeps a thread's last 8 whole
+      single-file lint runs (no pack files), keyed by the file, the lint
+      mode and the `Rc` of the incremental base its build hands back; an
+      answer replays the run's trial-budget charges one by one through
+      `memo::take_build`. It answers `check-corpus`'s second lint of a
+      file with an incremental base.
+    - A one-object byte trial of a file on its own builds first and
+      checks the rewrite's tests only for same-byte builds; several
+      objects and pack files keep the old order.
+    - `check-corpus` −8.1% behavioral, −9.6% strict; lift sample −5.8% /
+      −3.0%; every finding, fix outcome and lifted file identical.
+    - **Dropped:** reusing a resolve in `bcon_path_reads` (no public
+      API); a finer test screen (not exact); a per-proof trial memo
+      (repeats under 3%); covering files with no incremental base (no
+      sound mode token); regrouping proof trials (changes results under
+      a budget).
+  - **`.antics` v3.3 Wave 5E-4: incremental trial fallbacks and hot-path
+    speed (#923, `ed0e3a2dc`,
+    `docs/decisions/20261209-antics-v3-3-wave5e4-incremental-speed.md`):**
+    - The split counts a `pub #[bhav] fn` as a tree, attributes may lead
+      the inherent impl (an interaction table), and an interaction
+      tree's body is a body (a trial falls back only when a tree's
+      leading attributes change). Files with an incremental base: 559 →
+      1,159 of 1,191 per mode; the 32 left have no inherent impl.
+    - `capabilities::check_object` takes the trees by reference (the
+      per-trial clone was 3.4% of CPU).
+    - The review's three trial / full-build disagreements, all possible
+      on main for private trees, are fixed: a tree given a receiver and
+      a built-in method or hook name falls back, and a unit's `.air`
+      refusal waits until every dirty unit is lowered, so a later unit's
+      changed label or new dialog string falls back first.
+    - On main with #922: lift sample −14.7% behavioral, −7.8% strict;
+      `check-corpus` −73.9% behavioral (1,461.6 → 381.8 G), −63.5%
+      strict (1,040.9 → 379.6 G). Full builds that left no base on the
+      sample: 553 → 11 behavioral, 206 → 10 strict.
+    - **Dropped:** a bytes-only hook-refusal shortcut (−5.4% behavioral,
+      withdrawn after the review: it could refuse a file the full build
+      takes, and soundness needs a new claim); relowering a hook whose
+      attributes or signature changed (+0.6%); a per-unit memo of the
+      capability walk (≤ 3%, a large soundness surface); `ObjectDecl`'s
+      double clone (1.7%, public API); parser allocations (< 2% each);
+      object-wide flag fallbacks (a full build is right); a split for
+      the 32 files with no inherent impl.
+  - **`.antics` v3.3 Wave 6H: caller contexts and dead pinned locals
+    (#924, `dbd5e27e4`,
+    `docs/decisions/20261209-antics-v3-3-wave6h-context-and-cleanup.md`):**
+    - Behavioral only, each change gated by the behavioral checker; the
+      strict corpus is byte-identical to v93-6g.
+    - A file whose trees fell back to the object's context
+      (`Level::IdiomaticObject`) is lifted again with them in that
+      context from the start, so their callees follow them (at most 2
+      extra lifts, kept only with fewer raw statements); a tree that
+      calls the object's init or main tree is written as the object;
+      one tree's grown lint finding now drops only that tree's proven
+      rewrites (up to 3 rounds); and a third unpin pass deletes a pinned
+      local nothing reads with its pure, whole-line writes (calls,
+      compound assignments, `raw { }` `local[N]` and `$Local:N` tokens
+      keep it).
+    - v94-6h relift, behavioral: raw blocks 1,118 → 869, raw calls 1,364
+      → 691, same-file context-mismatch raw calls 715 → 190,
+      `#[slot(N)]` pins 5,515 → 3,541, `local[N]` lines 3,296 → 2,144,
+      lines −0.9%, warnings 6,991 → 7,013 (`always_returns_const` +36,
+      `needless_if` −16, `separate_let_init` +2). Behavioral 26,206 /
+      26,206 proven; strict 26,195 / 26,206 as before; `check-corpus` 0
+      failures and 0 `--fix` diffs.
+    - **Left:** a Sim tree whose raw block keeps the compiler's entry
+      save (`let __self_obj = stack_obj;`) still falls back to the
+      object (a compiler or verifier fix); dead stores of `stack_obj`
+      stay, since deleting the `Expression` changes the scratch-pointer
+      state.
+    - **Dropped:** `#[ret(temp = 0)]` on more helpers (the
+      `temp[0]` same-file audit: 215 tail-shaped void helpers but only
+      27 call sites read `temp[0]` next; most are check trees,
+      callbacks or library entry points with fixed signatures).
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
+    and the open-pack save slot key `open-pack:v8:` are unchanged across
+    the batch.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–70):**
+  - **Closed parity waves (Batches 46–71):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -12885,6 +13095,20 @@ through their public interfaces only; the simulation never depends on it.
       `let mut`; and `call_with_temps!`, with `f(.., temps)` and
       `temps(..)` deleted (0 left in the lift; 2,382 / 2,382 files
       byte-identical); save slot `open-pack:v8:`: all landed.
+    - **Batch 71:** `.antics` v3.3's measured speed waves, each with zero
+      output change (#918, #919, #920, #922, #923): a per-object enum
+      table, liveness on demand and one statement splitter (compile
+      −12.5% instructions); incremental path facts and a verdict memo in
+      the verifier (live-check time 47.4 → 18.1 s behavioral, 36.5 →
+      7.8 s strict); per-lift and per-thread lint memos and build-first
+      byte trials; and incremental bases for 1,159 of 1,191 files (from
+      559), which take `check-corpus` −73.9% behavioral and −63.5% strict
+      on top of the lint waves. Wave 7A-1 (#921): `-> Option<T>` inline
+      helpers with Rust's `?` inside them, `prefer_question_mark`'s
+      `let .. else { return None; }` case and the verified
+      `object_version` word. Wave 6H (#924): caller contexts and dead
+      pinned locals, relifted as v94-6h (behavioral raw calls 1,364 →
+      691, pins 5,515 → 3,541; 26,206 / 26,206 proven): all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -12902,10 +13126,15 @@ through their public interfaces only; the simulation never depends on it.
           (#890, #893, Batch 70): typed builders returning `Call`, with
           `Call::read` and the reader deleted, and the lift's
           `decompile/model.rs` reading typed statements instead of
-          `parse_module`. Left (#890's §6): `classify`, `idents` and
-          `plain_store` reading a spelling; `layout_free_raw_lines`; raw
-          and padded calls as `Text` atoms until `Call` facts come from a
-          typed primitive table; `Opnd::of`; the text fallbacks; the
+          `parse_module`. Wave 5C-4 (#918, Batch 71) profiled the rest:
+          `layout_free_raw_lines` is gone (one `statement_lines`
+          splitter), and typing `classify`, `idents` and `plain_store` was
+          measured and dropped (≤ 3.5% of samples, and it adds code while
+          `Text` atoms need the text versions; it pays only together with
+          a typed primitive table). Left (#890's §6): raw and padded calls
+          as `Text` atoms until `Call` facts come from a typed primitive
+          table, and with them the spelling reads of `classify`, `idents`
+          and `plain_store`; `Opnd::of`; the text fallbacks; the
           region depth bail and the 106 unmodelled-`Inst` trees;
           `take_tree_locals` for `min_locals` objects; the `.air` test
           uses #887 lists; and the labeled-CFG lift, still text only
@@ -13018,7 +13247,59 @@ through their public interfaces only; the simulation never depends on it.
       the lift's internal `temps` forms, which need a relift to retire
       (#916); a relift of the 354 older v78 files now refused for a
       missing `mut` (#912); and the open pack's front door test lot with
-      real rooms in `sims-vm` (#905).
+      real rooms in `sims-vm` (#905). Batch 71 closed `p = q;` (#921: it
+      already builds no self-assignment) and `Option`-returning inline
+      helpers with Rust's `?` inside them (#921); `?` in tree bodies and
+      `self.attr = if ..` in place wait for the lift (Wave 7B). #921 found
+      that dropping the last `temp[k] := temp[k]` of an in-place staging
+      is unsound (it sets the scratch pointer the callee inherits), and
+      #919 that scratch-word demotion past the scratch-pointer check is
+      unsound in general; its narrow relaxation (primitives 6, 41, 49 and
+      50) leaves #915's demotions blocked at those primitives' fault
+      exits.
+    - **Queued from Batch 71's ADRs and PRs:**
+      - **Not to re-attempt (measured or proven unsound):** typing
+        `classify`, `idents` and `plain_store` without a typed primitive
+        table (#918); relaxing the scratch-pointer state `Expression`
+        against `Inherited` in general (#919); dropping the last
+        `temp[k] := temp[k]` of an in-place staging in `emit_temp_moves`
+        (#921); Rust's `?` (returning `None`) in tree bodies before the
+        lift rewrites the 140 `let x = f()?;` sites (#921: 2 behavioral
+        files change); `self.attr = if ..` in place before the lift
+        writes those sites (#921: 138 `__ifv` sites change); names for
+        person words 28, 35, 59 and 66 and `global[31]`, which the
+        engine does not give a meaning (#921); `#[ret(temp = 0)]` on
+        more `temp[0]`-writing helpers in the same file (#924: 27 call
+        sites, most signatures fixed); a cheaper lint mode for gate
+        counts, a solved-facts memo by literal set, and skipping or
+        reordering strict inherit trials (#920, #919: not the same
+        answer, or slower); a finer test screen in `TestState::admits`
+        and regrouped proof trials (#922: not exact, or changes results
+        under a budget); and the bytes-only hook-refusal shortcut
+        (#923: unsound without a new claim that every refusal after a
+        hook relowering is a full-build refusal).
+      - **Wave 7B (lift):** write the 140 `let x = f()?;` sites on
+        `Option` trees as `let Some(x) = f() else { panic!() };`, then
+        give tree bodies Rust's `?`; write `object_version` and release
+        it from `UNPROPOSED_OBJECT_WORDS` (#921).
+      - **Language:** `match` on an `Option` and `while let Some(v)`
+        (helpers and trees), and `if !helper()` on a helper inlined in
+        its loop form testing the flag instead of four nodes (#921).
+      - **Compiler and verifier:** drop a Sim tree's entry save when no
+        raw op may read it, or prove an `Expression`'s scratch-pointer
+        state dead before the next reader overwrites it, so the 190
+        remaining context-mismatch raw calls and the dead `stack_obj`
+        stores can go (#924); a public mode token and a resolve of a
+        parsed file in `sims-antics`, for the lint memo on files with no
+        incremental base and `bcon_path_reads` (#922); `check-corpus`
+        reusing its first lint in `fix_v2_inputs` (#922); the rewrite
+        parse in `TestState::admits` (7.5% of behavioral lift CPU,
+        #923); `ObjectDecl` shared in the loader (public API, #918,
+        #923).
+      - **Allocator:** a global allocator for the `sims-antics` binary
+        (jemalloc cut behavioral lift instructions 16%, #920); it needs
+        a dependency and license entry, a C build and an MSVC
+        alternative.
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
