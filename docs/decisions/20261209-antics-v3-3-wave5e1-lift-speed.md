@@ -198,6 +198,18 @@ the compiler builds and the other lint modes are unchanged.
 Each file of the branch's lift is byte-identical to main's lift (the v93-6g corpus), in both
 modes. So the proof counts and `check-corpus` results are main's.
 
+### 4.3 Rebased on Waves 5C-4 and 5E-2 (#918, #919)
+
+Those waves, which landed while this one ran, change three behavioral sample files from the
+v93-6g corpus. The rebased branch matches the new main on every file of the sample in both
+modes, those three included. With the verifier faster, whole-file lints are a larger share
+of the lift:
+
+| Mode | New main, instructions | Branch, instructions | Change | Files identical to new main |
+| --- | ---: | ---: | ---: | ---: |
+| Behavioral | 2.615 × 10¹² | 2.446 × 10¹² | −6.5% | 49 / 49 |
+| Strict | 2.108 × 10¹² | 2.090 × 10¹² | −0.9% | 49 / 49 |
+
 ## 5. Consequences
 
 - The behavioral lift does about 5% less work, with identical output.
