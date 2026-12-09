@@ -690,7 +690,7 @@ impl TreeLowerer<'_> {
             });
         }
         self.branch_budget.set(left - 1);
-        self.lower_stmt(&out)?;
+        self.lower_desugared_stmt(&out)?;
         Ok(true)
     }
 }

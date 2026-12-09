@@ -166,8 +166,14 @@ impl<'a> TreeLowerer<'a> {
             }
             OnLocked::Try => {
                 self.open_if(mir::Cond::cmp(&word, "!=", mir::Opnd::Int(0)));
-                self.emit_cleanups_down_to(0)?;
-                self.emit(mir::Inst::ret(mir::Ret::Error));
+                // `try_lock()` returns an `Option`: in a function returning one, `?` returns
+                // `None` (v3.3 Wave 7A-1), elsewhere the error exit.
+                if self.option_try_returns_none() {
+                    self.lower_none_return(span)?;
+                } else {
+                    self.emit_cleanups_down_to(0)?;
+                    self.emit(mir::Inst::ret(mir::Ret::Error));
+                }
                 self.close();
                 self.acquire_and_scope(name, lval, &held_value, body)
             }

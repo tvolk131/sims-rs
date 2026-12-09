@@ -56,6 +56,10 @@ impl<'a> TreeLowerer<'a> {
             glue_generation: 0,
             current_glue_id: None,
             inline_call_stack: Vec::new(),
+            pending_option_slot: None,
+            desugared_stmt: false,
+            try_is_assert: false,
+            any_option_helper: env.any_option_helper(),
             inline_expansions: 0,
             active_inline_fn: None,
             checking_discarded: 0,
@@ -396,6 +400,17 @@ impl<'a> TreeLowerer<'a> {
             "inline_"
         } else {
             ""
+        };
+        // A hidden desugar binding (`<option return>`) keeps an `.air`-spellable name.
+        let spellable = |c: char| c.is_alphanumeric() || c == '_';
+        let prefix: std::borrow::Cow<'_, str> = if prefix.chars().all(spellable) {
+            prefix.into()
+        } else {
+            prefix
+                .chars()
+                .map(|c| if spellable(c) { c } else { '_' })
+                .collect::<String>()
+                .into()
         };
         let name = format!("__{scope}{prefix}_{id}");
         // An inlined helper's source local: copies of one declaration (the same helper and
@@ -1713,6 +1728,11 @@ pub const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     ("tile_exclusive", word(63, EngineWordTy::I16)),
     // The number of slots the object holds, less one (sims-vm `factory.rs`, kept on reset).
     ("last_slot", word(67, EngineWordTy::I16)),
+    // v3.3 Wave 7A-1: the object version its definition gives (OBJD word 49, byte 0x62),
+    // which every reset copies in again (sims-vm `factory.rs` `word::DATA_58`, `reset`
+    // 0x431be1). The engine reads it nowhere else; a script's write lasts until the next
+    // reset.
+    ("object_version", word(58, EngineWordTy::I16)),
 ];
 
 /// Person-data words a Sim exposes by name: `sim.job_level` is `sim.person[57]`, read and

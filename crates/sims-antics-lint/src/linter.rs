@@ -408,6 +408,9 @@ impl FileLinter<'_> {
         if f.return_type == Some(V2Type::Bool) {
             self.short_same_exit_guard(&f.body);
         }
+        if matches!(f.return_type, Some(V2Type::Option(_))) {
+            self.prefer_option_question_mark(&f.body);
+        }
         self.leave_context();
     }
 

@@ -40,4 +40,5 @@ mod v3_2_wave6e1_lint;
 mod v3_2_wave6f1_lint;
 mod v3_2_wave6g1_lint;
 mod v3_2_wave6g3_lint;
+mod v3_3_wave7a1_lint;
 mod v3_stage1_contexts_and_range_match;

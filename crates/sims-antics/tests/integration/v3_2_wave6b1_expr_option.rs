@@ -434,7 +434,7 @@ fn unwrap_or_misuse_is_reported() {
         ),
         (
             "let x = 3.unwrap_or(1); self.m = x;",
-            "needs a call to a tree returning 'Option<T>'",
+            "needs a call to a tree or helper returning 'Option<T>'",
         ),
         (
             "let x: bool = self.find(sim).unwrap_or(0);",

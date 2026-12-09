@@ -574,6 +574,9 @@ pub enum V2Type {
     Guid,
     Named(String),
     MutRef(Box<V2Type>),
+    /// `Option<T>`, an inline helper's return only (v3.3 Wave 7A-1): `fn f(..) -> Option<T>`.
+    /// A tree's `-> Option<T>` is its return ABI instead.
+    Option(Box<V2Type>),
 }
 
 impl V2Type {
@@ -592,6 +595,7 @@ impl V2Type {
             Self::Guid => "Guid".to_owned(),
             Self::Named(name) => name.clone(),
             Self::MutRef(inner) => format!("&mut {}", inner.display_name()),
+            Self::Option(inner) => format!("Option<{}>", inner.display_name()),
         }
     }
 }

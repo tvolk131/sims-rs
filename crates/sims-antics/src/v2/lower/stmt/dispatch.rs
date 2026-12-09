@@ -338,7 +338,7 @@ impl<'a> TreeLowerer<'a> {
                             pad4: None,
                         }]
                     };
-                    return self.lower_stmt(&V2Stmt::If {
+                    return self.lower_desugared_stmt(&V2Stmt::If {
                         span: *ispan,
                         cond: (**cond).clone(),
                         then_body: branch(then_value),
@@ -370,7 +370,7 @@ impl<'a> TreeLowerer<'a> {
                             .map(|_| ())
                     })?;
                     self.staged_in_place = true;
-                    return self.lower_stmt(&V2Stmt::Match {
+                    return self.lower_desugared_stmt(&V2Stmt::Match {
                         span: *mspan,
                         scrutinee: (**scrutinee).clone(),
                         arms: arms
@@ -1421,6 +1421,19 @@ impl<'a> TreeLowerer<'a> {
                             "'return' cannot exit out of an 'on_drop' closure",
                         ));
                     }
+                    // A `-> Option<T>` helper returns as a `bool` one once `Some(v)` stored `v`.
+                    let as_bool;
+                    let value = if let Some((slot, ty)) = &active_fn.option_slot {
+                        let Some(b) =
+                            self.lower_option_helper_return(*span, value.as_ref(), slot, ty)?
+                        else {
+                            return Ok(());
+                        };
+                        as_bool = Some(b);
+                        &as_bool
+                    } else {
+                        value
+                    };
                     let ret_val = match active_fn.target {
                         InlineReturnTarget::Void => String::new(),
                         InlineReturnTarget::Store(dest) => dest,
@@ -1535,7 +1548,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 if let Some(fields) = self.tuple_return.clone() {
                     if let Some(v) = value
-                        && self.try_lower_arm_returns(*span, v, true)?
+                        && self.try_lower_arm_returns(*span, v, true, false)?
                     {
                         return Ok(());
                     }

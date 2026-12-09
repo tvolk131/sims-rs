@@ -996,11 +996,14 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// Emits `if !<call> { <restore?> <all cleanups> return error; } <restore?>` for `?` propagation.
+    /// With `option` (the call returns `Option`) in a function returning `Option`, the failing
+    /// edge is `return None;` instead ([`Self::option_try_returns_none`]).
     pub(super) fn emit_try_fail_branch_restore(
         &mut self,
         call: &str,
         saved: Option<&str>,
         span: Span,
+        option: bool,
     ) -> Result<()> {
         if self.in_glue() {
             return Err(Error::at(
@@ -1012,13 +1015,38 @@ impl<'a> TreeLowerer<'a> {
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
-        self.emit_cleanups_down_to(0)?;
-        self.emit(mir::Inst::ret(mir::Ret::Error));
+        if option && self.option_try_returns_none() {
+            self.lower_none_return(span)?;
+        } else {
+            self.emit_cleanups_down_to(0)?;
+            self.emit(mir::Inst::ret(mir::Ret::Error));
+        }
         self.close();
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
         Ok(())
+    }
+
+    /// Whether `?` on an `Option` returns `None` here, as in Rust: the innermost function is a
+    /// `-> Option<T>` inline helper. A tree body (even `#[ret(temp = N)] -> Option<T>`) keeps
+    /// the error exit: corpus trees rely on it (v3.3 Wave 7A-1 ADR).
+    pub(super) fn option_try_returns_none(&self) -> bool {
+        !self.inline_call_stack.is_empty()
+            && self
+                .active_inline_fn
+                .as_ref()
+                .is_some_and(|active| active.option_slot.is_some())
+    }
+
+    /// `return None;` from the innermost function, which returns `Option`: every cleanup on
+    /// the way out runs, as for the written statement.
+    pub(super) fn lower_none_return(&mut self, span: Span) -> Result<()> {
+        self.lower_stmt(&V2Stmt::Return {
+            span,
+            value: Some(V2Expr::Ident(span, OPTION_NONE.to_owned())),
+            bare_error: false,
+        })
     }
 
     /// Lowers a callable used as a statement (`f(..);` or `f(..)?;`).
@@ -1040,6 +1068,8 @@ impl<'a> TreeLowerer<'a> {
         is_try: bool,
         wrap_self_cursor: bool,
     ) -> Result<()> {
+        // `assert!(call)` keeps the error exit even where `?` returns `None`.
+        let assert = std::mem::take(&mut self.try_is_assert);
         match (&sig.ret, is_try) {
             (ResolvedReturnAbi::OptionTuple { .. }, _) => Err(Error::at(
                 span,
@@ -1078,7 +1108,8 @@ impl<'a> TreeLowerer<'a> {
             (_, true) => {
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
-                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span)
+                let option = !assert && matches!(sig.ret, ResolvedReturnAbi::OptionValue { .. });
+                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span, option)
             }
         }
     }
@@ -1130,9 +1161,10 @@ impl<'a> TreeLowerer<'a> {
                 true,
             ) => {
                 let (ty, temp) = (ty.clone(), *temp);
+                let option = matches!(sig.ret, ResolvedReturnAbi::OptionValue { .. });
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
-                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span)?;
+                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span, option)?;
                 Ok((self.capture_temp(temp, raw), ty))
             }
             (ResolvedReturnAbi::OptionValue { .. }, false) => Err(Error::at(
@@ -1443,7 +1475,7 @@ impl<'a> TreeLowerer<'a> {
         }
         // `return if c { Some(a) } else { None };` (or a `match`): each arm returns, as the
         // same `if` in tail position does.
-        if abi.allow_none && self.try_lower_arm_returns(span, raw_expr, abi.option)? {
+        if abi.allow_none && self.try_lower_arm_returns(span, raw_expr, abi.option, false)? {
             return Ok(());
         }
         if abi.option && !is_some_call(raw_expr) {
@@ -1678,15 +1710,19 @@ impl TreeLowerer<'_> {
     /// `return <if/match>;` in a tree returning `Option`, when an arm is `Some(..)` / `None`
     /// (or, with `blocks`, a block): one `return` per arm, the statement the same `if` in
     /// tail position is. Every arm must return, so a block arm must leave and a `match`
-    /// cover its scrutinee. `false` if `e` is no such `if` / `match`.
+    /// cover its scrutinee. With `forwards` (an `Option` helper's `return`), an arm may also
+    /// forward another `Option` call. `false` if `e` is no such `if` / `match`.
     pub(super) fn try_lower_arm_returns(
         &mut self,
         span: Span,
         e: &V2Expr,
         blocks: bool,
+        forwards: bool,
     ) -> Result<bool> {
         if !matches!(e, V2Expr::If { .. } | V2Expr::Match { .. })
-            || (self.option_literal_in(e).is_none() && !(blocks && has_block_arm(e)))
+            || (self.option_literal_in(e).is_none()
+                && !(blocks && has_block_arm(e))
+                && !(forwards && self.option_call_arm_in(e)?))
         {
             return Ok(false);
         }
@@ -1702,8 +1738,31 @@ impl TreeLowerer<'_> {
                 "every arm of a returned 'if' / 'match' returns a value: a block arm must leave ('return', 'break', 'continue' or 'panic!()') and a 'match' must cover its scrutinee (add a '_' arm)",
             ));
         }
-        self.lower_stmt(&stmt)?;
+        self.lower_desugared_stmt(&stmt)?;
         Ok(true)
+    }
+
+    /// Whether an arm of the `if` / `match` `e` (nested ones included) is a call returning
+    /// `Option` (a helper's, or an `Option` tree's).
+    fn option_call_arm_in(&mut self, e: &V2Expr) -> Result<bool> {
+        let arms: Vec<&V2Expr> = match e {
+            V2Expr::If {
+                then_value,
+                else_value,
+                ..
+            } => vec![then_value, else_value],
+            V2Expr::Match { arms, .. } => arms.iter().map(|a| &a.value).collect(),
+            call => {
+                return Ok(self.option_helper_some_type(call)?.is_some()
+                    || self.returns_option_value(call)?);
+            }
+        };
+        for arm in arms {
+            if self.option_call_arm_in(arm)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The span of a `Some(..)` or `None` that `e` gives as its value (itself, or an arm of

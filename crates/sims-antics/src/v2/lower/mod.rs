@@ -87,7 +87,7 @@ pub use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
 use self::scope::air_loop_label;
-use self::stmt::{is_unwrap_adapter, iter_combinator_misuse};
+use self::stmt::{OPTION_NONE, is_unwrap_adapter, iter_combinator_misuse};
 pub use self::tree::{
     DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
     STRICT_WORD_ENUM_KEYS, keeps_i16_uses,
@@ -1080,6 +1080,9 @@ struct ActiveInlineFn {
     ret_flag: Option<String>,
     target: InlineReturnTarget,
     ret_kind: FnReturnKind,
+    /// A `-> Option<T>` helper (v3.3 Wave 7A-1): the caller's local that `Some(v)` stores `v`
+    /// in, and `T`. The helper otherwise lowers as a `bool` one (`Some` true, `None` false).
+    option_slot: Option<(String, ValueType)>,
     /// Active glue token when this helper was entered (returns matching `current_glue_id`
     /// exit only this helper frame, whereas mismatched returns would escape an enclosing glue).
     owner_glue_id: Option<usize>,
@@ -1274,6 +1277,18 @@ struct TreeLowerer<'a> {
     glue_generation: usize,
     current_glue_id: Option<usize>,
     inline_call_stack: Vec<String>,
+    /// The local the next inlined `-> Option<T>` helper stores its `Some` value in, set by the
+    /// caller's desugaring (`if let`, `let .. else`, `?`) just before it lowers the call and
+    /// taken by that helper's inlining before its arguments run (v3.3 Wave 7A-1).
+    pending_option_slot: Option<String>,
+    /// The next [`Self::lower_stmt`] lowers a desugaring of a statement already checked for
+    /// a bare `-> Option<T>` helper call (v3.3 Wave 7A-1).
+    desugared_stmt: bool,
+    /// The next `emit_callable_stmt_wrapped` lowers `assert!(call)`, which keeps the error
+    /// exit where `?` would return `None` (v3.3 Wave 7A-1).
+    try_is_assert: bool,
+    /// Whether this tree can see any `-> Option<T>` helper (else that check is skipped).
+    any_option_helper: bool,
     inline_expansions: usize,
     active_inline_fn: Option<ActiveInlineFn>,
     /// Nonzero while lowering code whose emitted `.air` is discarded (either a dead folded branch
