@@ -94,14 +94,13 @@ impl IncrementalV2Base {
                     let Some(&tree_idx) = self.member_to_tree.get(&member_idx) else {
                         return IncrementalOutcome::Fallback;
                     };
-                    // A tree's `#[interaction]` entries are the object's interaction table,
-                    // and its other attributes (`#[callback(N)]`, `#[functional(..)]`, its
-                    // chunk label) feed tables a trial does not rebuild either: a tree whose
-                    // attributes changed builds in full.
-                    if has_interaction_attr(trial_m.slice)
-                        || has_interaction_attr(&base_m.slice)
-                        || leading_attrs(trial_m.slice)
-                            .is_none_or(|a| Some(a) != leading_attrs(&base_m.slice))
+                    // A tree's attributes feed tables a trial does not rebuild (its
+                    // `#[interaction]` entries are the object's interaction table, its
+                    // `#[callback(N)]` and `#[functional(..)]` the callback table), which read
+                    // nothing else of the tree but its pinned ID: a tree whose attributes
+                    // changed builds in full.
+                    if leading_attrs(trial_m.slice)
+                        .is_none_or(|a| Some(a) != leading_attrs(&base_m.slice))
                     {
                         return IncrementalOutcome::Fallback;
                     }
@@ -135,6 +134,17 @@ impl IncrementalV2Base {
                         if decl.pinned_id != Some(base_t.id)
                             || decl.ident != base_t.ident
                             || self.captured.variant_tree_idents.contains(&base_t.ident)
+                        {
+                            return IncrementalOutcome::Fallback;
+                        }
+                        // Nor are those that read its receiver: a tree that takes `self` may
+                        // not be named like a built-in `self.f()` method or a lifecycle hook.
+                        if decl.receiver != SelfReceiver::None
+                            && (crate::v2::lower::is_self_builtin_method(&decl.ident)
+                                || matches!(
+                                    decl.ident.as_str(),
+                                    "init" | "run" | "main" | "load" | "reset" | "cleanup"
+                                ))
                         {
                             return IncrementalOutcome::Fallback;
                         }
@@ -505,7 +515,10 @@ impl IncrementalV2Base {
             return IncrementalOutcome::Fallback;
         }
 
-        // 4c. Lower the dirty hooks.
+        // 4c. Lower the dirty hooks. A unit's `.air` refusal waits for the others: it is
+        // assembled against the base's symbols (tree labels, dialog strings), which a later
+        // unit that changes them makes stale, and that unit then builds in full.
+        let mut air_err: Option<IncrementalOutcome> = None;
         for (hook_idx, block) in parsed_hooks {
             let base_h = &self.captured.hooks[hook_idx];
             TreeEmitFacts::take(&env, 0);
@@ -534,6 +547,10 @@ impl IncrementalV2Base {
             };
             let (bhav, encoded_bhav, calls) = match self.compile_tree_air(hook_air, base_bhav) {
                 Ok(r) => r,
+                Err(outcome @ IncrementalOutcome::AirErr { .. }) => {
+                    air_err.get_or_insert(outcome);
+                    continue;
+                }
                 Err(outcome) => return outcome,
             };
             if (bhav.format, bhav.args) != (base_bhav.format, base_bhav.args) {
@@ -584,6 +601,10 @@ impl IncrementalV2Base {
             };
             let (bhav, encoded_bhav, calls) = match self.compile_tree_air(tree_air, &base_t.bhav) {
                 Ok(r) => r,
+                Err(outcome @ IncrementalOutcome::AirErr { .. }) => {
+                    air_err.get_or_insert(outcome);
+                    continue;
+                }
                 Err(outcome) => return outcome,
             };
             if (bhav.format, bhav.args) != (base_t.bhav.format, base_t.bhav.args) {
@@ -591,6 +612,9 @@ impl IncrementalV2Base {
             }
             dirty_sibling_calls.extend(calls);
             dirty_compiled.insert(tree_idx, (bhav, encoded_bhav, facts));
+        }
+        if let Some(outcome) = air_err {
+            return outcome;
         }
 
         // 5. Verify converged object-wide lowering flags still match `base`. The facts of the
@@ -997,7 +1021,7 @@ impl IncrementalV2Base {
         {
             return Ok(());
         }
-        let trees: Vec<OwnedTree> = trees.cloned().collect();
+        let trees: Vec<&OwnedTree> = trees.collect();
         super::capabilities::check_object(
             env,
             &trees,
@@ -1011,8 +1035,6 @@ impl IncrementalV2Base {
     }
 }
 
-/// Whether `slice` holds an `#[interaction ..]` attribute, however it is spaced (a slice that
-/// does not lex counts as one: the caller then falls back).
 /// Whether `slice` names `stack_obj` at all: a `#[stack_obj]` parameter however it is spaced
 /// (`#[ stack_obj ]`), conservatively including a comment or a string that mentions it.
 fn mentions_stack_obj(slice: &str) -> bool {
@@ -1050,17 +1072,6 @@ fn leading_attrs(slice: &str) -> Option<Vec<crate::v2::lexer::TokenKind>> {
         }
     }
     Some(out)
-}
-
-fn has_interaction_attr(slice: &str) -> bool {
-    use crate::v2::lexer::TokenKind;
-    let Ok(toks) = crate::v2::lexer::tokenize(slice) else {
-        return true;
-    };
-    toks.windows(2).any(|w| {
-        w[0].kind == TokenKind::HashBracket
-            && matches!(&w[1].kind, TokenKind::Ident(n) if n == "interaction")
-    })
 }
 
 /// Whether `text` may hold a `#[test]` or `#[should_panic]` attribute: `#`, `[` and the word,

@@ -1476,7 +1476,7 @@ pub(super) fn lower_object_with(
             .collect();
         let needs = capabilities::check_object(
             &env,
-            &tree_members,
+            &tree_members.iter().collect::<Vec<_>>(),
             &interactions,
             &functionals,
             &hooks,

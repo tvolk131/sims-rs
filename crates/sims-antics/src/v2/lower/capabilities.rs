@@ -1068,13 +1068,13 @@ impl<'a> Walker<'a, '_> {
 
 /// The units of one object.
 fn units<'a>(
-    trees: &'a [OwnedTree],
+    trees: &[&'a OwnedTree],
     interactions: &'a [OwnedInteraction],
     functionals: &'a [OwnedFunctional],
     hooks: &'a [(&'static str, &'a OwnedStmtBlock)],
 ) -> Vec<Unit<'a>> {
     let mut out = Vec::new();
-    for t in trees {
+    for &t in trees {
         let d = &t.decl;
         let runner = if d.inherit_context {
             Runner::Inherit(d.ctx.get(Capability::Actor))
@@ -1106,7 +1106,7 @@ fn units<'a>(
         });
     }
     // A `#[functional(..)]` / `#[callback(..)]` entry's `guard = Self::name` tree.
-    for t in trees {
+    for &t in trees {
         for c in &t.decl.callbacks {
             let Some(TableGuard::Tree(_, name)) = &c.guard else {
                 continue;
@@ -1207,7 +1207,7 @@ fn units<'a>(
 /// each unit's needs for the lifter (see the module docs).
 pub(super) fn check_object(
     env: &ObjectEnv<'_>,
-    trees: &[OwnedTree],
+    trees: &[&OwnedTree],
     interactions: &[OwnedInteraction],
     functionals: &[OwnedFunctional],
     hooks: &[(&'static str, &OwnedStmtBlock)],
