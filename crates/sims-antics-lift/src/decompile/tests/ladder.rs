@@ -232,6 +232,66 @@ fn trial_budget_guard_charges_lint_compiles_and_marks_exhaustion() {
 }
 
 #[test]
+fn the_lint_memo_answers_a_text_again_only_in_its_scope_and_never_while_paused() {
+    let src = "#[derive(Default)]\nstruct V33LintMemo {}\n\nimpl Object for V33LintMemo {\n    const NAME: &str = \"V3.3 Lint Memo\";\n    const GUID: u32 = 0x7E00_05E1;\n}\n\nimpl V33LintMemo {\n    #[bhav(id = 4300)] fn a(&mut self) {\n        temp[0] = 1;\n        return true;\n    }\n}\n";
+    // A lint that runs charges the budget: one with none left exhausts it.
+    let runs = |src: &str| {
+        let guard = sims_antics::v2::TrialBudgetGuard::start(0);
+        let found = lint_memo::lint_full(src).expect("lint");
+        (found, guard.finish().1)
+    };
+    let (fresh, ran) = runs(src);
+    assert!(ran, "outside a scope every lint runs");
+    let scope = lint_memo::LintMemoScope::open();
+    let first = lint_memo::lint_full(src).expect("lint");
+    assert_eq!(
+        first,
+        sims_antics_lint::lint_v2_source(src, "decompiled.antics").unwrap()
+    );
+    // The memo's answer is the lint's, and building nothing, it charges nothing.
+    let (again, ran) = runs(src);
+    assert!(!ran, "a text linted in the scope is answered from the memo");
+    assert_eq!(again, first);
+    // Paused (a trial budget, or other modes), the lint runs, and what it finds is not kept.
+    let pause = lint_memo::LintMemoPause::open();
+    let (_, ran) = runs(src);
+    assert!(ran, "a paused memo answers nothing");
+    let other = src.replace("temp[0] = 1;", "temp[0] = 2;");
+    let _ = lint_memo::lint_full(&other);
+    drop(pause);
+    let (_, ran) = runs(&other);
+    assert!(ran, "a lint run while paused is not kept");
+    drop(scope);
+    let (after, ran) = runs(src);
+    assert!(ran, "the memo goes with its scope");
+    // A lint with no build left finds what it can without one.
+    assert_eq!(after, fresh);
+}
+
+#[test]
+fn a_lint_memo_scope_opened_inside_a_pause_stays_paused() {
+    let src = "#[derive(Default)]\nstruct V33NestedMemo {}\n\nimpl Object for V33NestedMemo {\n    const NAME: &str = \"V3.3 Nested Memo\";\n    const GUID: u32 = 0x7E00_05E3;\n}\n\nimpl V33NestedMemo {\n    #[bhav(id = 4300)] fn a(&mut self) {\n        temp[0] = 1;\n        return true;\n    }\n}\n";
+    let runs = |src: &str| {
+        let guard = sims_antics::v2::TrialBudgetGuard::start(0);
+        let _ = lint_memo::lint_full(src);
+        guard.finish().1
+    };
+    let outer = lint_memo::LintMemoScope::open();
+    let pause = lint_memo::LintMemoPause::open();
+    let inner = lint_memo::LintMemoScope::open();
+    assert!(runs(src), "the inner scope's first lint runs");
+    assert!(
+        runs(src),
+        "the outer pause holds in the inner scope: nothing is kept"
+    );
+    drop(inner);
+    drop(pause);
+    assert!(runs(src), "nothing the paused scope linted was kept");
+    assert!(!runs(src), "unpaused, the outer scope keeps what it finds");
+    drop(outer);
+}
+
+#[test]
 fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
     // Strict fixture where callee `4310` is initially eligible for `context = inherit`
     // (called from Sim-context `4300`) and drops `inherit` on its own ladder, while caller

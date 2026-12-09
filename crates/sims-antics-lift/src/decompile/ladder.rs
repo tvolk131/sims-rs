@@ -16,6 +16,8 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     let _overlay = sims_antics::v2::OverlayLoweringGuard::set(
         options.overlay && sims_antics::overlay::check_base(iff).is_ok(),
     );
+    // Every lint below runs in these modes, outside any trial budget but where paused.
+    let _lint_memo = lint_memo::LintMemoScope::open();
     let (report, retry) = lift(iff, options, &BTreeSet::new())?;
     // An inherit tree's calls into a tree of a fixed context build only raw. When such a
     // tree wrote a raw statement, lift the file again with it (and the inherit trees

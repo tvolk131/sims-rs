@@ -74,6 +74,7 @@ mod labels;
 mod ladder;
 mod let_scopes;
 mod library_contexts;
+mod lint_memo;
 mod loops;
 mod match_arms;
 mod model;
@@ -403,6 +404,10 @@ pub fn decompile_iff_to_v2(iff: &Iff, options: &DecompileV2Options) -> Result<St
 
 /// Decompiles a compiled object `.iff` and reports how each private tree was written and
 /// what validation found.
+///
+/// The lift runs with no trial build budget ([`sims_antics::v2::TrialBudgetGuard`]): its
+/// strict trials start and clear their own, so a budget the caller holds on the thread the
+/// lift runs on is not honored.
 pub fn decompile_iff_to_v2_report(
     iff: &Iff,
     options: &DecompileV2Options,

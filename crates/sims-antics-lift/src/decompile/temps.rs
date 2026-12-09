@@ -17,7 +17,6 @@ impl Model {
             extern_temp_param_groups_with_cache, private_param_groups_with_cache,
             tuple_return_groups_with_cache, value_return_groups_with_cache,
         };
-        use sims_antics_lint::lint_v2_source;
         if !text.contains("temp[") {
             return text;
         }
@@ -37,7 +36,7 @@ impl Model {
             {
                 return counts.clone();
             }
-            let counts = lint_v2_source(t, "decompiled.antics").ok().map(|diags| {
+            let counts = lint_memo::lint_full(t).ok().map(|diags| {
                 let mut m = BTreeMap::new();
                 for d in diags {
                     if sims_antics_lint::gates_lift_rewrites(d.rule) {
@@ -405,7 +404,6 @@ impl Model {
         zt_cache: &mut crate::zero_temp::ZeroTempCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>, bool) {
         use crate::zero_temp::{BehavioralTempEdit, behavioral_temp_edits_with_cache};
-        use sims_antics_lint::lint_v2_source;
         if !self.behavioral || !text.contains("temp[") {
             return (text, recompiled, checks, false);
         }
@@ -464,7 +462,7 @@ impl Model {
             return (text, recompiled, checks, false);
         }
         let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
-            let diags = lint_v2_source(t, "decompiled.antics").ok()?;
+            let diags = lint_memo::lint_full(t).ok()?;
             let mut m = BTreeMap::new();
             for d in diags {
                 if sims_antics_lint::gates_lift_rewrites(d.rule) {

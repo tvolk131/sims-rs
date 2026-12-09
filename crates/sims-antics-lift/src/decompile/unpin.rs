@@ -98,8 +98,8 @@ type GatedFindings = (BTreeMap<Option<u16>, usize>, BTreeSet<usize>);
 /// reports.
 fn gated_findings(text: &str) -> Option<GatedFindings> {
     use sims_antics::v2::lexer::tokenize;
-    use sims_antics_lint::{UNUSED_DECL, gates_lift_rewrites, lint_v2_source};
-    let diags = lint_v2_source(text, "decompiled.antics").ok()?;
+    use sims_antics_lint::{UNUSED_DECL, gates_lift_rewrites};
+    let diags = lint_memo::lint_full(text).ok()?;
     let tokens = tokenize(text).ok()?;
     let trees = frames::token_trees(&tokens);
     // The tree of the last token at or before each finding.

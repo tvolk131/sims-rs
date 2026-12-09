@@ -200,7 +200,7 @@ impl Model {
         relative: bool,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         use sims_antics::v2::lexer::tokenize;
-        use sims_antics_lint::{LintFix, apply_fix_plan_raw, lint_v2_source};
+        use sims_antics_lint::{LintFix, apply_fix_plan_raw};
         if fixes.is_empty() {
             return (text, recompiled, checks);
         }
@@ -284,7 +284,7 @@ impl Model {
             apply_fix_plan_raw(&text, &all).ok().map(|p| p.source)
         };
         let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
-            let diags = lint_v2_source(t, "decompiled.antics").ok()?;
+            let diags = lint_memo::lint_full(t).ok()?;
             let mut m = BTreeMap::new();
             for d in diags {
                 if sims_antics_lint::gates_lift_rewrites(d.rule) {
@@ -685,12 +685,12 @@ impl Model {
     /// wrote that the full lint (byte trials on, as `check-corpus` runs it) calls stale: a
     /// compare whose flip builds other bytes is no finding there (v3.2 Wave 6G-2).
     pub(super) fn drop_stale_negation_allows(&self, text: String) -> String {
-        use sims_antics_lint::{NEGATED_COMPARISON, STALE_LINT_ALLOW, lint_v2_source};
+        use sims_antics_lint::{NEGATED_COMPARISON, STALE_LINT_ALLOW};
         let marker = format!("// antics-lint: allow({NEGATED_COMPARISON}): the original's");
         if !text.contains(&marker) {
             return text;
         }
-        let Ok(found) = lint_v2_source(&text, "decompiled.antics") else {
+        let Ok(found) = lint_memo::lint_full(&text) else {
             return text;
         };
         let stale: BTreeSet<usize> = found
@@ -709,7 +709,7 @@ impl Model {
             })
             .map(|(_, line)| line)
             .collect();
-        match lint_v2_source(&out, "decompiled.antics") {
+        match lint_memo::lint_full(&out) {
             Ok(after) if after.len() + stale.len() <= found.len() => out,
             _ => text,
         }
@@ -754,7 +754,7 @@ impl Model {
 /// ([`sims_antics_lint::gates_lift_rewrites`]) reports more in `after` than in `before`.
 fn lint_counts_kept(before: &str, after: &str) -> bool {
     let counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
-        let diags = sims_antics_lint::lint_v2_source(t, "decompiled.antics").ok()?;
+        let diags = lint_memo::lint_full(t).ok()?;
         let mut m = BTreeMap::new();
         for d in diags {
             if sims_antics_lint::gates_lift_rewrites(d.rule) {
