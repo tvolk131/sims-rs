@@ -671,6 +671,13 @@ impl<'a> Walker<'a, '_> {
     /// `e` escapes (a `let` value, a store, a return, an argument): the runner as a value
     /// may be written through its copy, so it counts as a write.
     fn escape(&mut self, e: &V2Expr) {
+        // `Some(v)` (a return's value) lets `v` escape, as `return v;` does.
+        if let V2Expr::Call { callee, args, .. } = e
+            && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "Some")
+            && let [a] = args.as_slice()
+        {
+            return self.escape(&a.value);
+        }
         if self.is_runner_value(e) {
             self.runner_write(e.span());
         }
@@ -878,6 +885,17 @@ impl<'a> Walker<'a, '_> {
             Some("is_using_stack_obj") => {
                 if self.out.person.is_none() {
                     self.out.person = Some(span);
+                }
+                true
+            }
+            // `Some(v)` builds an `Option`: a `-> Option<T>` tree's return stores `v` in its
+            // `#[ret(temp = N)]` word as `return v;` of a `-> T` tree does, and a helper's in
+            // its own local. `v` escapes wherever the `Some` stands (a returned `if` or
+            // `match` arm too), as a returned value does: only the runner's own id there
+            // counts as a write.
+            Some("Some") => {
+                for a in args {
+                    self.escape(&a.value);
                 }
                 true
             }

@@ -1515,6 +1515,23 @@ impl<'a> TreeLowerer<'a> {
             )
         };
         if abi.in_place && !self.has_active_cleanups() {
+            // `Some(random(n))` / `return random(n);` is `temp[N] = random(n); return true;`:
+            // the draw goes straight into the return word, as that assignment's does
+            // (`lower_random_assign`, in every object: it is the assignment's own lowering, not a
+            // staging), with no scratch local.
+            if let Some(draw) = self.builtin_random_value(inner_expr)? {
+                let target = V2Expr::Index {
+                    span,
+                    base: Box::new(V2Expr::Ident(span, "temp".to_owned())),
+                    index: Box::new(V2Expr::Int(span, i64::from(abi.temp))),
+                };
+                if types_compatible_for_assign(&expected_ty, &ValueType::I16)
+                    && self.lower_random_assign(&target, V2AssignOp::Set, &draw)?
+                {
+                    self.emit(mir::Inst::ret(mir::Ret::True));
+                    return Ok(());
+                }
+            }
             if is_compound_arith_or_neg(inner_expr)
                 && self.can_lower_arith_in_place(&dest, inner_expr, false)
             {

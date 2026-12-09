@@ -300,6 +300,11 @@ impl TreeLowerer<'_> {
 
     /// Refuses `?` on an `Option<ty>` outside a function returning `Option`, as Rust does.
     pub(super) fn check_option_try(&self, span: Span, ty: &ValueType) -> Result<()> {
+        self.check_option_try_of(span, &self.env.display_value_type(ty))
+    }
+
+    /// [`Self::check_option_try`] of an `Option<inner>` named by its display (`MutexGuard`).
+    pub(super) fn check_option_try_of(&self, span: Span, inner: &str) -> Result<()> {
         if self.option_try_returns_none() {
             return Ok(());
         }
@@ -309,16 +314,14 @@ impl TreeLowerer<'_> {
             return Err(Error::at(
                 span,
                 format!(
-                    "'?' on a helper's 'Option<{}>' is not supported in a tree body (a tree's '?' takes the error exit): write 'let Some(v) = .. else {{ return None; }};'",
-                    self.env.display_value_type(ty)
+                    "'?' on a helper's 'Option<{inner}>' is not supported in a tree body (a tree's '?' takes the error exit): write 'let Some(v) = .. else {{ return None; }};'"
                 ),
             ));
         }
         Err(Error::at(
             span,
             format!(
-                "cannot use '?' on 'Option<{}>' in a function that returns '{}': declare the function '-> Option<..>', or bind the value with 'let Some(v) = .. else {{ .. }};'",
-                self.env.display_value_type(ty),
+                "cannot use '?' on 'Option<{inner}>' in a function that returns '{}': declare the function '-> Option<..>', or bind the value with 'let Some(v) = .. else {{ .. }};'",
                 self.innermost_return_display()
             ),
         ))

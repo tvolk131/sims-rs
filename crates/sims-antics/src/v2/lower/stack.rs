@@ -318,6 +318,22 @@ impl<'a> TreeLowerer<'a> {
                 true
             }
             V2Expr::Field { .. } | V2Expr::Index { .. } => self.cursor_place_ok(expr, cursor),
+            // `Some(v)` (a `-> Option<T>` tree's `return Some(v);`) stores `v` in the return
+            // word as `temp[N] = v; return true;` does, which the loop takes: only `v` counts.
+            V2Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if type_args.is_empty()
+                && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "Some")
+                && self
+                    .env
+                    .lookup_fn(&self.owner_module, "Some", self.in_object_scope)
+                    .is_none() =>
+            {
+                matches!(args.as_slice(), [a] if self.cursor_expr_ok(&a.value, cursor))
+            }
             // A flag test on a cell (`o.flags2.contains(F)`), as `flag_test` / `&` on it.
             V2Expr::MethodCall {
                 receiver,

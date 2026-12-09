@@ -15,7 +15,7 @@ use crate::v2::ast::{is_plain_random_range, plain_random_range_reads};
 pub(in crate::v2::lower) const RANDOM_NEVER_FAILS: &str = "'random' never fails: the Random Number node draws or faults (a zero range) and never branches false, so it has no result to test and takes no '?' (write 'place = random(n);' or 'random(&mut place, n);')";
 
 /// The builtin `random(n)` call of a value written `random(n)`.
-pub(super) struct RandomValue<'e> {
+pub(in crate::v2::lower) struct RandomValue<'e> {
     call: &'e V2Expr,
 }
 
@@ -38,7 +38,7 @@ impl<'a> TreeLowerer<'a> {
     /// `value` as the builtin draw `random(n)`: one argument that is not `&mut`, with no user
     /// function or tree named `random` in scope. `random(..)?` is refused
     /// ([`RANDOM_NEVER_FAILS`]).
-    pub(super) fn builtin_random_value<'e>(
+    pub(in crate::v2::lower) fn builtin_random_value<'e>(
         &self,
         value: &'e V2Expr,
     ) -> Result<Option<RandomValue<'e>>> {
@@ -113,7 +113,7 @@ impl<'a> TreeLowerer<'a> {
     /// `target op= random(n);` after the assignment's own checks: `Ok(true)` when lowered as the
     /// statement `random(&mut target, n);` (a plain `=`, a plain range and a place the node
     /// stores as the assignment would), `Ok(false)` for the value's own lowering.
-    pub(super) fn lower_random_assign(
+    pub(in crate::v2::lower) fn lower_random_assign(
         &mut self,
         target: &V2Expr,
         op: V2AssignOp,
