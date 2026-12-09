@@ -156,7 +156,34 @@ writes.
 
 Full 1,191-object lift (`-j4`, toolchain 1.99.0), v95-6i → v96-7b2.
 
-RESULTS_TABLE
+Behavioral corpus:
+
+| Measure | v95-6i | v96-7b2 | Change | Item |
+|---|---:|---:|---:|---|
+| pad clauses | 235 | 33 | −202 | 1 |
+| lines holding a pad clause | 146 | 24 | −122 | 1 |
+| `#[slot(N)]` pins | 3,541 | 3,388 | −153 | 2 |
+| uninitialized `let x: T;` | 8,243 | 5,486 | −2,757 | 3 (and 2) |
+| `let x = if ..` | 192 | 206 | +14 | 3, via Wave 6I's fold |
+| `let x = match ..` | 47 | 56 | +9 | 3, via Wave 6I's fold |
+| labelled blocks | 1,279 | 900 | −379 | 4 |
+| lines | 857,451 | 851,497 | −5,954 | all |
+| `raw { }` blocks | 869 | 869 | 0 | |
+| check-corpus warnings | 7,013 | 7,013 | 0 | |
+
+- Verdicts are unchanged: 2,399 identical and 23,807 equivalent (26,206 of 26,206
+  proven), with 0 inconclusive, 0 omitted and 0 different.
+- Pins fell in 28 files (−155) and rose in one (+2, from a single tree whose pins the
+  checker refuses once its declarations move).
+- An intermediate full run, without the fixes from the end of §2.2 or the review fixes,
+  showed the attribution split: there, items 2 and 3 alone reached 5,536 declarations and
+  3,536 pins. The lint attribution, the stale size notes and the `separate_let_init` keep
+  take the pins from 3,536 to 3,388.
+- The behavioral lift with check-corpus took 13 min 16 s, against 12 min 11 s for v95-6i.
+
+Strict corpus: the text is identical to v95-6i (`diff -r` is empty). Verdicts are 24,278
+identical, 1,917 equivalent, 10 inconclusive, 1 omitted and 0 different, the same as before.
+check-corpus is unchanged at 8,399 warnings.
 
 ## 4. Tried and dropped
 
@@ -176,7 +203,17 @@ RESULTS_TABLE
 
 ## 5. Verification
 
-VERIFICATION
+- Full 1,191-object relift in both modes. check-corpus on each reports 0 check failures,
+  0 unformatted files, 0 fmt errors, 0 files with lint errors and 0 `--fix` diffs.
+- open-pack: the build is byte-identical to `main`'s, `test` passes 604 of 604, and
+  `verify` reports 0 violations.
+- `cargo +1.99.0` at `-j4`:
+  - `test -p sims-antics-lift`: 204 unit tests and 1,391 integration tests pass;
+  - `clippy --workspace --all-targets -D warnings` is clean;
+  - `fmt --check` is clean;
+  - `RUSTDOCFLAGS="-D warnings" doc --locked -p sims-antics-lift --no-deps
+    --document-private-items` is clean.
+- `scripts/check_repository.py --history HEAD`: 0 violations.
 
 ## 6. Tests
 
@@ -210,7 +247,9 @@ One review round. Six findings, all fixed, each with a test:
 
 1. **Pads in strings.** An escaped quote (`"\""`) fooled the odd-quote check, so a
    `.pad(..)` inside a later string on the line could be deleted. `pad_fixes` now takes only
-   `pad` words the lexer reads, so strings and comments are never searched.
+   `pad` words the lexer reads, so strings and comments are never searched. A `raw { }`
+   body is one opaque token, so its words are scanned with the `.air` lexer's own string
+   and comment rules (`a_raw_body_is_read_as_air`).
 2. **Exponential label recursion.** `rewrite_inner_blocks` walked every labelled block in its
    lines, and each `rewrite_block` walked its own inner blocks again. Thirty nested blocks
    that do not rewrite meant 2^30 walks. Now only the outermost blocks are walked, and each

@@ -33,6 +33,58 @@ fn past_close(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// The offsets in `.air` text `body` of each word `pad` outside its strings and comments
+/// (`//`, `#`, `/* */`), as the lexer scans a `raw { }` body.
+fn air_pad_words(body: &str) -> Vec<usize> {
+    let b = body.as_bytes();
+    let mut out = Vec::new();
+    let mut k = 0;
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    while k < b.len() {
+        match b[k] {
+            b'"' => {
+                k += 1;
+                while k < b.len() && b[k] != b'"' {
+                    k += if b[k] == b'\\' { 2 } else { 1 };
+                }
+                k += 1;
+            }
+            b'#' => k = body[k..].find('\n').map_or(b.len(), |i| k + i),
+            b'/' if b.get(k + 1) == Some(&b'/') => {
+                k = body[k..].find('\n').map_or(b.len(), |i| k + i);
+            }
+            b'/' if b.get(k + 1) == Some(&b'*') => {
+                let mut depth = 0usize;
+                while k < b.len() {
+                    if body[k..].starts_with("/*") {
+                        depth += 1;
+                        k += 2;
+                    } else if body[k..].starts_with("*/") {
+                        depth -= 1;
+                        k += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+            c if word(c) => {
+                let start = k;
+                while k < b.len() && word(b[k]) {
+                    k += 1;
+                }
+                if &body[start..k] == "pad" {
+                    out.push(start);
+                }
+            }
+            _ => k += 1,
+        }
+    }
+    out
+}
+
 /// The deletion of each pad clause of `text` (the module doc). A clause in a comment or a
 /// string (no `pad` word the lexer reads there), or spread over lines, stays.
 pub(super) fn pad_fixes(text: &str) -> Vec<LintFix> {
@@ -41,11 +93,23 @@ pub(super) fn pad_fixes(text: &str) -> Vec<LintFix> {
         return Vec::new();
     };
     let offsets = TokenOffsets::new(text);
-    let words: BTreeSet<usize> = tokens
-        .iter()
-        .filter(|t| matches!(&t.kind, K::Ident(w) if w == "pad"))
-        .filter_map(|t| offsets.of(t))
-        .collect();
+    let mut words: BTreeSet<usize> = BTreeSet::new();
+    for t in &tokens {
+        match &t.kind {
+            K::Ident(w) if w == "pad" => words.extend(offsets.of(t)),
+            // A `raw { }` body is one token: its words are read as the lexer reads `.air`.
+            K::RawBlock(body) => {
+                let Some(at) = offsets.of(t) else { continue };
+                let Some(open) = text[at..].find('{').map(|i| at + i + 1) else {
+                    continue;
+                };
+                if text[open..].starts_with(body.as_str()) {
+                    words.extend(air_pad_words(body).into_iter().map(|k| open + k));
+                }
+            }
+            _ => {}
+        }
+    }
     let mut fixes = Vec::new();
     for at in words {
         let before = &text[..at];
@@ -144,6 +208,15 @@ mod tests {
         assert_eq!(
             without_pads(text),
             "        raw {\n            expr(stack.data[8] flag_set 6);\n            refresh(target: 1, mode: 0);\n        }\n        PlaySound::new(1).flags(1).play();\n        if test() {\n"
+        );
+    }
+
+    #[test]
+    fn a_raw_body_is_read_as_air() {
+        let text = "impl Probe {\n    fn f(&mut self) {\n        raw {\n            expr(stack.data[8] flag_set 6) pad 0xff;\n            # f() pad 0xff\n            print(\"\\\" x) pad 0x01\") pad(1: 0x07);\n        }\n    }\n}\n";
+        assert_eq!(
+            without_pads(text),
+            "impl Probe {\n    fn f(&mut self) {\n        raw {\n            expr(stack.data[8] flag_set 6);\n            # f() pad 0xff\n            print(\"\\\" x) pad 0x01\");\n        }\n    }\n}\n"
         );
     }
 
