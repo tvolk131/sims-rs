@@ -338,12 +338,13 @@ const PARAM_READERS: [&str; 6] = [
 /// In behavioral mode, each called tree's scratch argument words as locals: a tree the file
 /// calls with `k` arguments (its signature's `i16` parameters) whose `#[bhav(.., args = N,
 /// ..)]` frame is wider names words `k..N` its callers never pass. Each word it names as
-/// `param[i]` (`i >= k`) is a local `scratch_i` (declared at the top of the body). One fix per tree, which the lift keeps
-/// only where the tree's proof holds (the word must be written before it is read, as a local
-/// is). The frame keeps its `args`: a caller may still supply the word, and the proof takes
-/// only trees whose frames have the same shape. A tree whose `raw { }` code names an
-/// argument word, or which runs a primitive that reads one by number or formats text
-/// ([`PARAM_READERS`]), keeps its words.
+/// `param[i]` (`i >= k`) is a local `scratch_i` (declared at the top of the body), or, where
+/// every use is a whole `param[i] = v;` store, those stores go (a local nothing reads would be
+/// an unused declaration). One fix per tree, which the lift keeps only where the tree's proof
+/// holds (the word must be written before it is read, as a local is). The frame keeps its
+/// `args`: a caller may still supply the word, and the proof takes only trees whose frames
+/// have the same shape. A tree whose `raw { }` code names an argument word, or which runs a
+/// primitive that reads one by number or formats text ([`PARAM_READERS`]), keeps its words.
 pub(super) fn scratch_param_fixes(text: &str) -> Vec<sims_antics_lint::LintFix> {
     use sims_antics_lint::{Applicability, LintFix, TextEdit};
     let Ok(tokens) = sims_antics::v2::lexer::tokenize(text) else {
@@ -403,6 +404,12 @@ pub(super) fn scratch_param_fixes(text: &str) -> Vec<sims_antics_lint::LintFix> 
         let mut decls = String::new();
         let mut ok = true;
         for &n in &scratch {
+            // A word the body only stores into (`param[n] = v;` statements), which nothing
+            // reads: each store goes (a local would be a declaration nothing reads).
+            if let Some(dead) = dead_word_stores(&tokens, text, &offsets, &f, n) {
+                edits.extend(dead);
+                continue;
+            }
             let Some(local) = [format!("scratch_{n}"), format!("scratch_word_{n}")]
                 .into_iter()
                 .find(|c| !f.body_words.contains(c))
@@ -460,6 +467,51 @@ pub(super) fn scratch_param_fixes(text: &str) -> Vec<sims_antics_lint::LintFix> 
         });
     }
     out
+}
+
+/// The edits dropping each store of word `n` in `f`'s body, when every use of the word is
+/// a whole statement `param[n] = v;` (none reads it): `None` otherwise.
+fn dead_word_stores(
+    tokens: &[Token],
+    text: &str,
+    offsets: &TokenOffsets<'_>,
+    f: &FnWords,
+    n: i64,
+) -> Option<Vec<sims_antics_lint::TextEdit>> {
+    let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
+    let mut edits = Vec::new();
+    for j in f.body + 1..f.end {
+        if !matches!(kind(j), Some(K::Ident(w)) if w == "param")
+            || matches!(kind(j - 1), Some(K::Dot | K::ColonColon))
+        {
+            continue;
+        }
+        if !matches!(
+            (kind(j + 1), kind(j + 2), kind(j + 3)),
+            (Some(K::LBracket), Some(K::Int(m)), Some(K::RBracket)) if *m == n
+        ) {
+            continue;
+        }
+        let start = offsets.of(&tokens[j])?;
+        // A whole statement storing into the word, the value no `{ }` (no block or closure).
+        if !matches!(kind(j - 1), Some(K::Semicolon | K::LBrace | K::RBrace))
+            || kind(j + 4) != Some(&K::Assign)
+            || text[offsets.of(&tokens[j + 4])?..].starts_with(":=")
+        {
+            return None;
+        }
+        let semi = (j + 5..f.end)
+            .take_while(|&k| !matches!(tokens[k].kind, K::LBrace | K::RBrace))
+            .find(|&k| tokens[k].kind == K::Semicolon)?;
+        let end = offsets.of(&tokens[semi])? + 1;
+        edits.push(sims_antics_lint::TextEdit {
+            start,
+            end,
+            replacement: String::new(),
+        });
+    }
+    // Every use: the word's uses are exactly these stores.
+    (edits.len() == f.uses.get(&n).map_or(0, Vec::len)).then_some(edits)
 }
 
 /// Each function's `#[param(k)] let [mut] name: i16;` bindings undone, one group per function:
@@ -635,10 +687,12 @@ impl Model {
     }
 
     /// In behavioral mode, the final `text` with called trees' scratch argument words as
-    /// locals ([`scratch_param_fixes`]), each tree's kept as
+    /// locals, or their dead stores gone ([`scratch_param_fixes`]), each tree's kept as
     /// [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof, `Identical` trees untouched,
     /// every reported verdict unchanged, no lint rule reporting more). The local takes a frame
-    /// word, so a tree tried drops its `locals = N` pin.
+    /// word, so a tree tried drops its `locals = N` pin. The deletions go first, then the
+    /// locals together, then (where that batch keeps none, as when one local is read before
+    /// any store and does not build) up to [`SCRATCH_ALONE`] of them one at a time.
     pub(super) fn demote_scratch_params(
         &self,
         text: String,
@@ -648,10 +702,43 @@ impl Model {
         if !self.behavioral || !text.contains("param[") {
             return (text, recompiled, checks);
         }
-        let fixes = scratch_param_fixes(&text);
-        self.behavioral_fixes(text, (recompiled, checks), cache, fixes, true)
+        // The fixes that only delete stores first: a fix that declares a local may not build
+        // (a word read before any store), and a batch that does not build keeps none. So
+        // the locals, where their batch keeps nothing, go one at a time (a few).
+        let only_deletes =
+            |f: &sims_antics_lint::LintFix| f.edits.iter().all(|e| e.replacement.is_empty());
+        let dead: Vec<_> = scratch_param_fixes(&text)
+            .into_iter()
+            .filter(only_deletes)
+            .collect();
+        let (text, recompiled, checks) =
+            self.behavioral_fixes(text, (recompiled, checks), cache, dead, true);
+        // The locals from the text the deletions left (their offsets moved).
+        let locals: Vec<_> = scratch_param_fixes(&text)
+            .into_iter()
+            .filter(|f| !only_deletes(f))
+            .collect();
+        let one_by_one = locals.len() > 1 && locals.len() <= SCRATCH_ALONE;
+        let before = text.clone();
+        let mut out =
+            self.behavioral_fixes(text, (recompiled, checks), cache, locals.clone(), true);
+        if one_by_one && out.0 == before {
+            // One fix a tree, and trees do not overlap: from the last back, a kept fix moves
+            // no earlier fix's text.
+            let mut locals = locals;
+            locals.sort_by_key(|f| std::cmp::Reverse(f.edits.iter().map(|e| e.start).min()));
+            for fix in locals {
+                let (text, recompiled, checks) = out;
+                out = self.behavioral_fixes(text, (recompiled, checks), cache, vec![fix], true);
+            }
+        }
+        out
     }
 }
+
+/// The most scratch-local fixes [`Model::demote_scratch_params`] tries one at a time, where
+/// their joint batch keeps none.
+const SCRATCH_ALONE: usize = 16;
 
 /// Builds [`Model::name_param_words`] may spend halving a file whose rewrites do not all
 /// build the same.

@@ -655,6 +655,24 @@ pub(super) fn finish_finalize_lift(
     let text = model.mark_public(text, &recompiled.iff_bytes);
     // The sounds no code names, in the object's `SOUNDS` list (the same bytes).
     let text = sounds::list_unnamed_sounds(text);
+    // Each pass-through call left (`f(.., temps)`, `f(.., temps(..))`): the typed call its
+    // callee's parameters name (the same bytes, or behavioral, a proof), else written with
+    // `call_with_temps!(<call>)` (v3.2 Wave 6G-2). Last, since the passes above read the
+    // pass-through as `temps`.
+    let typed_from = text.clone();
+    let (text, recompiled, checks) = model.typed_temp_calls(text, (recompiled, checks), cache);
+    let text = model.with_temps_calls(text, &recompiled.iff_bytes);
+    // A call that no longer stages words before its statement may let a lint fix build that
+    // did not (the guards around it join, a comparison flips), and may show the lint a
+    // negated compare the lift keeps, which takes its `allow`.
+    let text = if text == typed_from {
+        text
+    } else {
+        let text = model.final_gated_fixes(text, &recompiled);
+        let text = model.late_lint_fixes(text, &recompiled);
+        let text = model.allow_kept_negations(text);
+        model.drop_stale_negation_allows(text)
+    };
     // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
     // final build asks (the same bytes).
     let text = polish::with_needed_mut(&text).unwrap_or(text);

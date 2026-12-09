@@ -250,9 +250,16 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
         } else {
             "args = 4, locals = 0,"
         };
-        // v3.1 Wave 4A: the store right before the call is its `temps(..)`.
-        has(heat, &["boil(temps(5))", header]);
-        lacks(heat, &["call 4300(temps)", "raw", "temp[0], temp[1]"]);
+        // v3.2 Wave 6G-2: the store, then the pass-through `call_with_temps!(..)` (a
+        // literal call would pass no temps).
+        has(
+            heat,
+            &["temp[0] = 5;", "call_with_temps!(self.boil())", header],
+        );
+        lacks(
+            heat,
+            &["call 4300(temps)", "(temps", "raw", "temp[0], temp[1]"],
+        );
     }
 }
 

@@ -97,8 +97,10 @@ mod temps;
 mod tests;
 mod tidy;
 mod translate;
+mod typed_temps;
 mod unpin;
 mod walk;
+mod with_temps;
 
 pub use library_contexts::infer_library_contexts;
 

@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Passes [`Model::late_lint_fixes`] runs.
+const LATE_LINT_PASSES: usize = 4;
+
+/// Builds each pass of [`Model::late_lint_fixes`] may spend.
+const LATE_LINT_BUILDS: usize = 32;
+
 impl Model {
     /// Unified verified `LintFix` application engine backed by `IncrementalV2Base`
     /// (`self.same_bytes`): finds machine-applicable structured fixes via `find`, selects a
@@ -495,6 +501,20 @@ impl Model {
             },
             loops,
             POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
+    /// `text` with each machine-applicable fix `lint --fix` makes, kept where the object
+    /// builds the same bytes (v3.2 Wave 6G-2): run after the pass-throughs are typed or
+    /// written with `call_with_temps!(..)`, which no longer stage words before their
+    /// statement, so a fix the staging blocked (a guard chain, a flipped comparison) builds.
+    pub(super) fn late_lint_fixes(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| sims_antics_lint::lint_v2_source(t, "decompiled.antics").unwrap_or_default(),
+            LATE_LINT_PASSES,
+            LATE_LINT_BUILDS,
         )
     }
 

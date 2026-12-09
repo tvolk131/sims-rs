@@ -146,7 +146,9 @@ fn the_lift_writes_temps_in_each_mode() {
     );
     for behavioral in [false, true] {
         let lifted = lift_source(&src, behavioral);
-        assert_contains_all(&lifted, &["self.tick(temps(9));"]);
+        // v3.2 Wave 6G-2: the store, then the pass-through.
+        assert_contains_all(&lifted, &["temp[0] = 9;", "call_with_temps!(self.tick())"]);
+        assert!(!lifted.contains("(temps"), "{lifted}");
         assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
     }
 }

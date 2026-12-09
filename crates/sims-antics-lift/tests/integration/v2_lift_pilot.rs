@@ -167,7 +167,8 @@ fn lifts_literal_private_calls_and_names_library_calls() {
         "globals::global_307()",
         // Final returns are tails (v3.2 Wave 6B-1).
         "        self.compute(2, 0, 0, 0)\n    }",
-        "        self.compute(temps)\n    }",
+        // v3.2 Wave 6G-2: a pass-through is `call_with_temps!(..)`.
+        "        unsafe { call_with_temps!(self.compute()) }\n    }",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }

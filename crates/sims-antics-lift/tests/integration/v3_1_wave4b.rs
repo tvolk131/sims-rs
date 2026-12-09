@@ -319,13 +319,21 @@ fn the_lift_names_words_staged_on_branches() {
     let src = act(
         "        if self.level == 0 {\n            temp[0] = 3;\n            temp[1] = 4;\n        } else {\n            temp[1] = 6;\n            temp[0] = 5;\n        }\n        self.turn(temps);\n        true\n",
     );
-    for behavioral in [false, true] {
+    // v3.2 Wave 6G-2: a typed call stages its second word again (`temp[1] := temp[1]`),
+    // so the strict lift passes the named words through and only the behavioral proof
+    // takes the typed call.
+    for (behavioral, call) in [
+        (false, "call_with_temps!(self.turn())"),
+        (true, "self.turn(word_0, word_1)"),
+    ] {
         let lifted = lift_source(&src, behavioral);
         assert!(
-            lifted.contains("temps(word_0, word_1)") && !lifted.contains("temp[0]"),
+            lifted.contains(call) && lifted.contains("word_1 = 6;") && !lifted.contains("temp[0]"),
             "behavioral {behavioral}:\n{lifted}"
         );
-        assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+        if !behavioral {
+            assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+        }
     }
 }
 

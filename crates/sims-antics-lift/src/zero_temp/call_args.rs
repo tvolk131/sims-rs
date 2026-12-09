@@ -275,3 +275,54 @@ pub fn existing_param_call_arg_rewrites_with_cache(
     });
     non_overlapping(out)
 }
+
+/// A file's callables, for the lift's typed calls (v3.2 Wave 6G-2): each tree, `extern mod`
+/// fn and `std::globals` fn the file names, with its parameter slots (empty for none).
+#[derive(Debug, Default)]
+pub struct Callees {
+    /// `(module, name)` (no module for a private tree) and its parameters, in order.
+    pub params: BTreeMap<(Option<String>, String), Vec<AbiParamSlot>>,
+    /// The file's own `extern mod` fns (`(module, name)`) whose declaration may take
+    /// `#[temp(k)]` parameters: none yet, or positional words alone, in a frame of at most 8
+    /// words.
+    pub open_externs: BTreeSet<(String, String)>,
+}
+
+/// The callables `text` declares or imports ([`Callees`]); `None` when it does not parse.
+#[must_use]
+pub fn callees(text: &str, std_globals: &BTreeMap<&'static str, usize>) -> Option<Callees> {
+    let file = parse_v2_file(text).ok()?;
+    let mut out = Callees::default();
+    if file
+        .uses
+        .iter()
+        .any(|u| u.module_path == ["std", "globals"])
+    {
+        for (&name, &arity) in std_globals {
+            out.params.insert(
+                (Some("globals".to_owned()), name.to_owned()),
+                vec![AbiParamSlot::Positional; arity],
+            );
+        }
+    }
+    for em in collect_extern_mods(&file) {
+        for f in &em.fns {
+            let slots: Vec<AbiParamSlot> = f.params.iter().map(|p| p.slot).collect();
+            if slots.iter().all(|s| *s == AbiParamSlot::Positional)
+                && !matches!(f.frame, Some(ExternFrame::Args(n)) if n > 8)
+                && slots.len() <= 8
+            {
+                out.open_externs.insert((em.name.clone(), f.name.clone()));
+            }
+            out.params
+                .insert((Some(em.name.clone()), f.name.clone()), slots);
+        }
+    }
+    for t in collect_private_trees(&file) {
+        out.params.insert(
+            (None, t.ident.clone()),
+            t.params.iter().map(|p| p.slot).collect(),
+        );
+    }
+    Some(out)
+}
