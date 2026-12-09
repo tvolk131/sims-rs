@@ -241,7 +241,14 @@ impl<'a> TreeLowerer<'a> {
                             "'sim' is not available in init/main (object lifecycle context)",
                         ));
                     }
-                    if self.is_my_ident(rname) {
+                    // A person object's own state of the group's name keeps it: `self.<state>`
+                    // names the state, whose value has no fields.
+                    let person_self =
+                        self.self_is_person(rname) && !self.env.states.contains_key(group.as_str());
+                    if person_self {
+                        self.check_self_readable(rname, *rspan)?;
+                    }
+                    if self.is_my_ident(rname) || person_self {
                         return match group.as_str() {
                             "motive" => {
                                 let _ = motive_by_name(field).ok_or_else(|| {
@@ -337,6 +344,12 @@ impl<'a> TreeLowerer<'a> {
                             other if let Some(w) = object_data_word(other) => {
                                 Ok(self.self_cell(&format!("data[{}]", w.index), w.value_type()))
                             }
+                            other
+                                if self.self_is_person(bname)
+                                    && let Some(cell) = my_person_cell(other) =>
+                            {
+                                Ok(cell)
+                            }
                             "motive" | "skill" | "priority" => Err(Error::at(
                                 *span,
                                 format!(
@@ -355,18 +368,7 @@ impl<'a> TreeLowerer<'a> {
                                 air: "my.slot[0]".to_owned(),
                                 ty: ValueType::ObjectId,
                             }),
-                            "age" => Ok(LValue::Direct {
-                                air: "my.person[58]".to_owned(),
-                                ty: ValueType::I16,
-                            }),
-                            "priority" => Ok(LValue::Direct {
-                                air: "my.person.priority".to_owned(),
-                                ty: ValueType::I16,
-                            }),
-                            other if let Some(w) = sim_person_word(other) => Ok(LValue::Direct {
-                                air: format!("my.person[{}]", w.index),
-                                ty: w.value_type(),
-                            }),
+                            other if let Some(cell) = my_person_cell(other) => Ok(cell),
                             other if let Some(w) = object_data_word(other) => Ok(LValue::Direct {
                                 air: format!("my.data[{}]", w.index),
                                 ty: w.value_type(),
@@ -1021,4 +1023,17 @@ pub(super) fn global_word_type(idx: i16) -> ValueType {
         .iter()
         .find(|&&(i, _)| i == idx)
         .map_or(ValueType::I16, |&(_, key)| ValueType::Enum(key.to_owned()))
+}
+
+/// The running Sim's person cell `my.<field>` names (`age`, `priority` and the named person
+/// words): through `me` or `my` where they are a Sim, and through `self` in a person object's
+/// own tree ([`TreeLowerer::self_is_person`]).
+fn my_person_cell(field: &str) -> Option<LValue> {
+    let direct = |air: String, ty| Some(LValue::Direct { air, ty });
+    match field {
+        "age" => direct("my.person[58]".to_owned(), ValueType::I16),
+        "priority" => direct("my.person.priority".to_owned(), ValueType::I16),
+        other => sim_person_word(other)
+            .and_then(|w| direct(format!("my.person[{}]", w.index), w.value_type())),
+    }
 }

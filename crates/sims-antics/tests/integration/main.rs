@@ -34,3 +34,4 @@ mod v3_2_wave6f1_let_mut;
 mod v3_2_wave6g1_call_with_temps;
 mod v3_2_wave6g3_retired_temps;
 mod v3_3_wave7a1_option_try_and_fields;
+mod v3_3_wave7b1_compiler_ergonomics;

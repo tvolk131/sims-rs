@@ -311,12 +311,24 @@ impl<'a> TreeLowerer<'a> {
             .key("options", options)
             .key("stack_obj", on_stack_obj);
         Ok(match local_arg {
-            Some(a) => call.key(
-                "local",
-                self.builtin_local_arg(&a.value, "Headline::local()")?,
-            ),
+            Some(a) => call.key("local", self.headline_local_arg(&a.value)?),
             None => call,
         })
+    }
+
+    /// The local `Headline::local(x)` names: an `i16` local, or (v3.3 Wave 7B-1) an object
+    /// handle local. Kind 7 with index 2 shows the catalog picture of the object whose ID the
+    /// local holds (`sims-vm` `primitives/headline.rs`, `picture_guid`: the frame's local word
+    /// read as an object ID), so a local typed as an object is the honest spelling; the
+    /// operand is the local's index either way.
+    fn headline_local_arg(&self, expr: &V2Expr) -> Result<String> {
+        if let V2Expr::Ident(_, name) = expr
+            && let Some(Binding::Local { air_name, ty }) = self.lookup_var(name)
+            && ty.is_object_handle()
+        {
+            return Ok(air_name.clone());
+        }
+        self.builtin_local_arg(expr, "Headline::local()")
     }
 
     // -------------------------------------------------------------------------

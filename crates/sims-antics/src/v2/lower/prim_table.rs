@@ -96,5 +96,8 @@ pub(super) fn is_prim_builtin_name(name: &str) -> bool {
                 | "look_towards"
                 | "drop_onto"
                 | "make_new_character"
+                | "is_using_stack_obj"
+                | "take_interface_events"
+                | "release_interface_events"
         )
 }
