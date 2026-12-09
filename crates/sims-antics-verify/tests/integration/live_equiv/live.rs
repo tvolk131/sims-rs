@@ -355,6 +355,53 @@ fn scratch_pointer_state_before_primitives_is_observed() {
 }
 
 #[test]
+fn primitives_that_never_read_the_scratch_pointer_pass_its_state_on() {
+    // A test before the primitive sets the scratch pointer (`Expression`) where the other
+    // tree leaves it as it came in; a test after it sets it on both sides. Behavioral
+    // mode does not observe node numbers or the last result, and a fault's scratch
+    // pointer is not observed here, so only the state before the primitive differs.
+    let lenient = LiveOptions {
+        behavioral: true,
+        observe_fault_scratch_pointer: false,
+        ..LiveOptions::default()
+    };
+    let ctx = LiveContext::default();
+    let test = |next| expr((LIT, 0), EQ, (LIT, 0), next, next);
+    let pair = |opcode: u16| {
+        let ops = [0; 8];
+        (
+            tree(4096, 0, 0, vec![prim(opcode, ops, 1, 1), test(T)]),
+            tree(4096, 0, 0, vec![test(1), prim(opcode, ops, 2, 2), test(T)]),
+        )
+    };
+    // Change Suit 6, Set Balloon/Headline 41, Notify Stack Object out of Idle 49 and
+    // Add/Change Action String 50 (like Play Sound 23) never yield, run a tree, remove an
+    // object or look at the scratch pointer (`sims-vm`: only `Expression` and `UI Effect`
+    // read it).
+    for opcode in [6, 23, 41, 49, 50] {
+        let (a, b) = pair(opcode);
+        assert_equivalent(&live_with(&a, &b, &ctx, &lenient));
+        // A fault there still leaves the two states behind.
+        assert_inconclusive(&live_with(
+            &a,
+            &b,
+            &ctx,
+            &LiveOptions {
+                behavioral: true,
+                ..LiveOptions::default()
+            },
+        ));
+    }
+    // Remove Object Instance 18 may remove the running object (which clears its state),
+    // Animate Sim 44 yields and may run event trees, UI Effect 34 reads it, and a call
+    // runs a tree that may read it or faults on entry (a full stack) with it as it is.
+    for opcode in [18, 34, 44, 0x1000] {
+        let (a, b) = pair(opcode);
+        assert_inconclusive(&live_with(&a, &b, &ctx, &lenient));
+    }
+}
+
+#[test]
 fn temps_passed_to_calls_are_compared_but_dead_ones_after_are_not() {
     // A call reads the temps (`[0xFF; 8]` passes them as arguments), so a temp written
     // before it is observable; one written after it and then overwritten is not.

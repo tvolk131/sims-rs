@@ -67,7 +67,7 @@ impl<'a> Explorer<'a> {
             scratch: Scratch::Inherited,
             last_result: None,
             unwritten: vec![true; self.locals],
-            cond,
+            cond: PathCond::from(cond),
             steps: 0,
             nodes: Vec::new(),
             at: None,
@@ -136,7 +136,7 @@ impl<'a> Explorer<'a> {
     }
 
     pub(super) fn finish(&self, mut state: PathState, exit: Exit, interner: &mut Interner) -> Step {
-        let cond = std::mem::take(&mut state.cond);
+        let cond = std::mem::take(&mut state.cond).into_literals();
         let nodes = std::mem::take(&mut state.nodes);
         let at = state.at.take();
         Step::Done(self.summarize(&state, at, cond, nodes, exit, interner))

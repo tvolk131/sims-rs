@@ -240,10 +240,16 @@ fn params_never_read(bhav: &BhavChunk) -> BTreeSet<usize> {
 /// handler (`primitives.rs:126`), so they never yield, and none of them runs a tree,
 /// removes an object or calls a routine that does:
 ///
-/// - these leave the state as it was (`Some(None)`): Refresh 7, Own Events 10, Get
-///   Distance To 11, Breakpoint 15, Show String 21, Play Sound 23, Old Relationship 24
-///   (`relationship.rs:171`), Alter Budget 25, Set Motive Change 29, Test Object Type
-///   32, Find Worst Motives 33, Sim Interacting With 37, Stop All Sounds 48;
+/// - these leave the state as it was (`Some(None)`): Change Suit/Accessory 6
+///   (`change_suit.rs:41`), Refresh 7, Own Events 10, Get Distance To 11, Breakpoint 15,
+///   Show String 21, Play Sound 23, Old Relationship 24 (`relationship.rs:171`), Alter
+///   Budget 25, Set Motive Change 29, Test Object Type 32, Find Worst Motives 33, Sim
+///   Interacting With 37, Set Balloon/Headline 41 (`headline.rs:126`; it may wake an
+///   object, which only sets its countdown and a Sleep's parameter, `memory.rs:189`),
+///   Stop All Sounds 48, Notify Stack Object out of Idle 49 (`notify.rs:37`, which
+///   writes a waiting frame's parameter) and Add/Change Action String 50
+///   (`action_string.rs:80`; its formatting, `format_text`, takes the machine by shared
+///   reference);
 /// - these set it before anything else, so before any fault too (`Some(Some(_))`):
 ///   Random Number 8 (`random.rs:22`; its scope check comes after), Set To Next 31
 ///   (`set_to_next.rs:116`), and Get Direction To 12 (`direction.rs:49`) when its
@@ -255,7 +261,9 @@ fn params_never_read(bhav: &BhavChunk) -> BTreeSet<usize> {
 /// at the fault (compared at that exit).
 pub(super) fn scratch_effect(opcode: u16, ops: &[u8; 8]) -> Option<Option<Scratch>> {
     match opcode {
-        7 | 10 | 11 | 15 | 21 | 23 | 24 | 25 | 29 | 32 | 33 | 37 | 48 => Some(None),
+        6 | 7 | 10 | 11 | 15 | 21 | 23 | 24 | 25 | 29 | 32 | 33 | 37 | 41 | 48 | 49 | 50 => {
+            Some(None)
+        }
         8 => Some(Some(Scratch::ArgSlot)),
         12 if u16::from_le_bytes([ops[2], ops[3]]) <= 255 => Some(Some(Scratch::ArgSlot)),
         31 => Some(Some(Scratch::SetToNext)),

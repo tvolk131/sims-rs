@@ -213,7 +213,7 @@ impl Explorer<'_> {
             } else {
                 ps.unwritten.0.clone()
             },
-            cond: Vec::new(),
+            cond: PathCond::default(),
             steps: 0,
             nodes: Vec::new(),
             at: None,

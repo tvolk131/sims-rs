@@ -47,6 +47,7 @@ mod lock_proof;
 mod lock_slice;
 mod lock_state;
 mod lockstep;
+mod memo;
 mod node_consts;
 mod primitives;
 mod safety;
