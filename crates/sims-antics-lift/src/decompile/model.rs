@@ -346,9 +346,9 @@ impl Model {
         Self::build_with(iff, options, &BTreeSet::new())
     }
 
-    /// [`Self::build`], with the trees in `object_trees` written in the object's context
+    /// The model of `iff`, with the trees in `object_trees` written in the object's context
     /// from the start (behavioral mode only): the trees an earlier lift of the file wrote
-    /// there after their Sim context failed ([`ladder::object_fallbacks`]), so that the
+    /// there after their Sim context failed (the ladder's `object_fallbacks`), so that the
     /// trees they call follow them ([`contexts_from_callers`]) and a callee of both
     /// contexts starts `context = inherit` ([`Plan::initial_blocking`]).
     pub(super) fn build_with(
