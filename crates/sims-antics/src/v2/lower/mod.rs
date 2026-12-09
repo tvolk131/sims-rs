@@ -550,10 +550,10 @@ struct ObjectEnv<'a> {
     slots: BTreeMap<String, (Option<u16>, SlotDecl)>,
     strings: BTreeMap<u16, StringsDecl>,
     string_const_tables: BTreeMap<String, u16>,
-    dialog_strings: RefCell<DialogStringTable>,
+    dialog_strings: RefCell<Rc<DialogStringTable>>,
     /// Calls among the object's trees that decide which `#[context(inherit)]` trees an
     /// object-context tree may not call ([`InheritCallFacts`]).
-    inherit_calls: RefCell<InheritCallFacts>,
+    inherit_calls: RefCell<Rc<InheritCallFacts>>,
     /// The frame words any string of the object may make the formatter read
     /// ([`mir::text_reads`](mod@crate::v2::mir)): every tree is finished with the object's final
     /// fact (`lower_object` lowers again when a later tree's inline dialog literal adds to it).
@@ -626,7 +626,13 @@ struct ObjectEnv<'a> {
     /// declares the block and no tree or helper of that name is in scope; `Err` holds why a
     /// declared block cannot be called that way.
     lifecycle_trees: BTreeMap<&'static str, std::result::Result<CallableSig, String>>,
+    /// The enums `check_definite_init` sees, by `(owner_module, allow_local)`: built once per
+    /// object, not once per tree.
+    enum_tables: RefCell<BTreeMap<(String, bool), Rc<EnumTable>>>,
 }
+
+/// Each enum in scope by name, with its variants' names ([`ObjectEnv::check_definite_init`]).
+type EnumTable = BTreeMap<String, Option<Vec<String>>>;
 
 #[derive(Debug, Clone)]
 enum TreeContext {

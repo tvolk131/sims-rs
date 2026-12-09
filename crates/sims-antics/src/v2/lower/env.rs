@@ -258,7 +258,25 @@ impl<'a> ObjectEnv<'a> {
         owner_module: &str,
         allow_local: bool,
     ) -> Result<()> {
-        let mut enums: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+        let enums = Rc::clone(
+            self.enum_tables
+                .borrow_mut()
+                .entry((owner_module.to_owned(), allow_local))
+                .or_insert_with(|| Rc::new(self.enum_table(owner_module, allow_local))),
+        );
+        crate::v2::analysis::check_stmts_definite_init(stmts, &enums, &|f| {
+            // `std::rel`'s `try_daily(&mut x)` and its kin are told apart from user helpers:
+            // they write `x` only when they return true, and never read it.
+            self.lookup_fn(owner_module, f, allow_local)
+                .is_some_and(|(m, d, local)| !crate::v2::analysis::is_std_rel_try(&m, &d, f, local))
+                || (allow_local
+                    && (self.trees.contains_key(f) || self.lifecycle_trees.contains_key(f)))
+        })
+    }
+
+    /// The enums visible in `(owner_module, allow_local)`, with their variants' names.
+    fn enum_table(&self, owner_module: &str, allow_local: bool) -> EnumTable {
+        let mut enums = EnumTable::new();
         if let Some(scope) = self.resolved.module_scopes.get(owner_module) {
             for (name, (def_mod, decl)) in &scope.enums {
                 let key = format!("enum::{def_mod}::{}", decl.name);
@@ -280,14 +298,7 @@ impl<'a> ObjectEnv<'a> {
                 }
             }
         }
-        crate::v2::analysis::check_stmts_definite_init(stmts, &enums, &|f| {
-            // `std::rel`'s `try_daily(&mut x)` and its kin are told apart from user helpers:
-            // they write `x` only when they return true, and never read it.
-            self.lookup_fn(owner_module, f, allow_local)
-                .is_some_and(|(m, d, local)| !crate::v2::analysis::is_std_rel_try(&m, &d, f, local))
-                || (allow_local
-                    && (self.trees.contains_key(f) || self.lifecycle_trees.contains_key(f)))
-        })
+        enums
     }
 
     pub(super) fn lookup_bitflags(

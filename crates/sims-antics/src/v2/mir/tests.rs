@@ -675,3 +675,51 @@ impl Spaced {{
     assert_eq!(spaced, plain);
     assert_eq!((spaced_len, plain_len), (3, 3));
 }
+
+#[test]
+fn statement_lines_split_join_and_keep_strings() {
+    let code = "let __a_1 =\n    2;  if __a_1 == 2 { x = 1; } // note\n} else {\nprint(\"a; b { // }\");\n}";
+    assert_eq!(
+        statement_lines(code, false),
+        [
+            "let __a_1 = 2;",
+            "if __a_1 == 2 {",
+            "x = 1;",
+            "}",
+            "} else {",
+            "print(\"a; b { // }\");",
+            "}",
+        ]
+    );
+    assert_eq!(
+        statement_lines("}\nelse { y = 2; }", false),
+        ["} else {", "y = 2;", "}"]
+    );
+}
+
+/// The entry-save analysis reads a body line by line (`per_line`): a comment or label line is
+/// not joined onto the next statement, an unspaced `{` gets its space, and a statement split
+/// over lines stays split, as the analysis always read it.
+#[test]
+fn statement_lines_per_line_keeps_line_ends() {
+    let code = "# note\nlocal x;\n@mark:\nlet y;\nif temp[0] == 0{ a(); } else{\nlet z =\n1;\n}";
+    assert_eq!(
+        statement_lines(code, true),
+        [
+            "# note",
+            "local x;",
+            "@mark:",
+            "let y;",
+            "if temp[0] == 0 {",
+            "a();",
+            "} else {",
+            "let z =",
+            "1;",
+            "}",
+        ]
+    );
+    assert_eq!(
+        statement_lines(code, false)[..2],
+        ["# note local x;", "@mark: let y;"]
+    );
+}

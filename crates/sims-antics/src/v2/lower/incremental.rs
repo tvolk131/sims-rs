@@ -63,7 +63,9 @@ impl TreeEmitFacts {
             saw_text_tree: env.saw_text_tree.replace(false),
             dialog_len_before,
             added_dialog_strings: env.dialog_strings.borrow().entries.len() != dialog_len_before,
-            inherit_calls: std::mem::take(&mut *env.inherit_calls.borrow_mut()),
+            inherit_calls: Rc::unwrap_or_clone(std::mem::take(
+                &mut *env.inherit_calls.borrow_mut(),
+            )),
         }
     }
 
@@ -94,7 +96,7 @@ impl TreeEmitFacts {
         env.saw_in_place.set(self.saw_in_place);
         env.saw_keep_layout.set(self.saw_keep_layout);
         env.saw_text_tree.set(self.saw_text_tree);
-        *env.inherit_calls.borrow_mut() = self.inherit_calls.clone();
+        *env.inherit_calls.borrow_mut() = Rc::new(self.inherit_calls.clone());
     }
 }
 

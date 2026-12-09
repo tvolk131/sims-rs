@@ -350,6 +350,7 @@ impl<'a> TreeLowerer<'a> {
                 // Discarded code emits no call.
                 if self.checking_discarded == 0 {
                     let mut facts = self.env.inherit_calls.borrow_mut();
+                    let facts = Rc::make_mut(&mut facts);
                     if self.inherit_tree {
                         if let Some(caller) = &self.tree_display {
                             facts.calls_sim.entry(caller.clone()).or_insert(span);
@@ -386,6 +387,7 @@ impl<'a> TreeLowerer<'a> {
                 let from_object = self.object_reachable
                     || (!self.inherit_tree && matches!(self.tree_ctx, TreeContext::ObjectSelf));
                 let mut facts = self.env.inherit_calls.borrow_mut();
+                let facts = Rc::make_mut(&mut facts);
                 facts
                     .edges
                     .push((caller.clone(), from_object, sig.display.clone(), true, span));

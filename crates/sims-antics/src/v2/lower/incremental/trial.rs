@@ -300,7 +300,7 @@ impl IncrementalV2Base {
             slots: self.captured.slots.clone(),
             strings: self.captured.strings.clone(),
             string_const_tables: self.captured.string_const_tables.clone(),
-            dialog_strings: RefCell::new(self.captured.dialog_strings_final.clone()),
+            dialog_strings: RefCell::new(Rc::new(self.captured.dialog_strings_final.clone())),
             inherit_calls: RefCell::default(),
             text_reads: self.captured.text_reads.clone(),
             text_reads_besides_me: self.captured.text_reads_besides_me.clone(),
@@ -329,6 +329,7 @@ impl IncrementalV2Base {
             bcon_tables: self.captured.bcon_tables.clone(),
             trees: self.captured.trees.clone(),
             lifecycle_trees: self.captured.lifecycle_trees.clone(),
+            enum_tables: RefCell::default(),
         };
 
         // The cursor parameters the trial's trees are desugared against: the base's, with each
@@ -510,7 +511,7 @@ impl IncrementalV2Base {
             TreeEmitFacts::take(&env, 0);
             let dialog_len_before = base_h.facts.dialog_len_before;
             *env.dialog_strings.borrow_mut() =
-                self.captured.dialog_strings_final.prefix(dialog_len_before);
+                Rc::new(self.captured.dialog_strings_final.prefix(dialog_len_before));
             let mut hook_air = AirTrees::default();
             if let Err(e) = emit_hook_tree(
                 &mut hook_air,
@@ -553,11 +554,12 @@ impl IncrementalV2Base {
             env.saw_in_place.set(false);
             env.saw_keep_layout.set(false);
             env.saw_text_tree.set(false);
-            *env.inherit_calls.borrow_mut() = InheritCallFacts::default();
-            *env.dialog_strings.borrow_mut() = self
-                .captured
-                .dialog_strings_final
-                .prefix(base_t.facts.dialog_len_before);
+            *env.inherit_calls.borrow_mut() = Rc::default();
+            *env.dialog_strings.borrow_mut() = Rc::new(
+                self.captured
+                    .dialog_strings_final
+                    .prefix(base_t.facts.dialog_len_before),
+            );
             let mut tree_air = AirTrees::default();
             if let Err(e) = emit_standalone_tree(&mut tree_air, &env, &owned) {
                 return IncrementalOutcome::V2Err {
@@ -576,7 +578,9 @@ impl IncrementalV2Base {
                 saw_text_tree: env.saw_text_tree.get(),
                 dialog_len_before: base_t.facts.dialog_len_before,
                 added_dialog_strings: false,
-                inherit_calls: std::mem::take(&mut *env.inherit_calls.borrow_mut()),
+                inherit_calls: Rc::unwrap_or_clone(std::mem::take(
+                    &mut *env.inherit_calls.borrow_mut(),
+                )),
             };
             let (bhav, encoded_bhav, calls) = match self.compile_tree_air(tree_air, &base_t.bhav) {
                 Ok(r) => r,

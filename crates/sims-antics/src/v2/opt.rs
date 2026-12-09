@@ -348,9 +348,9 @@ fn drop_dead_local_stores(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: boo
         locals: &locals,
         text_reads_locals: text_reads && nodes_format_text(nodes),
         out_defs,
-        edges: BTreeSet::new(),
+        edges: None,
         dead_defs: BTreeMap::new(),
-        live_out: BTreeMap::new(),
+        live_out: None,
     };
     lv.body(nodes);
     let dead: BTreeSet<*const Stmt> = lv
@@ -408,12 +408,12 @@ fn forward_copies(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: bool) {
         locals: &locals,
         text_reads_locals: text_reads && nodes_format_text(nodes),
         out_defs,
-        edges: BTreeSet::new(),
+        edges: None,
         dead_defs: BTreeMap::new(),
-        live_out: BTreeMap::new(),
+        live_out: Some(BTreeMap::new()),
     };
     lv.body(nodes);
-    let live_out = lv.live_out;
+    let live_out = lv.live_out.unwrap_or_default();
     for_each_block(nodes, &mut |block| {
         // Back to front, so the addresses of the nodes not yet visited stay put. A forwarded
         // pair moves the merged line onto an address whose recorded live set is stale, so the
@@ -609,9 +609,9 @@ fn coalesce_locals(
         locals: &locals,
         text_reads_locals: text_reads && nodes_format_text(nodes),
         out_defs,
-        edges: BTreeSet::new(),
+        edges: Some(BTreeSet::new()),
         dead_defs: BTreeMap::new(),
-        live_out: BTreeMap::new(),
+        live_out: None,
     };
     let entry_live = lv.body(nodes);
     // A tree that may read global 34 (`out_defs` off) or fixes its frame size shares
@@ -633,7 +633,9 @@ fn coalesce_locals(
     );
     let interferes = |a: &str, b: &str| {
         let (x, y) = if a < b { (a, b) } else { (b, a) };
-        lv.edges.contains(&(x.to_owned(), y.to_owned()))
+        lv.edges
+            .as_ref()
+            .is_some_and(|e| e.contains(&(x.to_owned(), y.to_owned())))
     };
 
     // Greedy, in declaration order: each local joins the first earlier class of its group that
@@ -886,6 +888,36 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    /// The entry-save flow analysis reads raw lines as written (Wave 5C-4 review): a comment
+    /// or label line does not hide the next line's declaration, an unspaced `{` still parses,
+    /// and a `let` split over lines is not read as one written local.
+    #[test]
+    fn entry_save_reads_raw_lines_as_written() {
+        let save = "    let __self_obj = stack_obj;\n    stack_obj := 0;\n";
+        let drop = |rest: &str| {
+            drop_unread_entry_save(
+                &format!("{save}{rest}"),
+                &|_, _| true,
+                DrawRanges::NotGlobal,
+            )
+        };
+        assert_eq!(
+            drop("    # note\n    local x;\n    temp[0] := x;\n    return true;\n"),
+            None
+        );
+        assert_eq!(
+            drop("    @mark:\n    let x;\n    temp[0] := x;\n    return true;\n"),
+            None
+        );
+        assert_eq!(
+            drop(
+                "    let x =\n    1;\n    let y = 2;\n    temp[0] := x;\n    temp[1] := y;\n    return true;\n"
+            ),
+            None
+        );
+        assert!(drop("    let x = 1;\n    let y = 2;\n    if temp[0] == 0{ temp[1] := x; } else{ temp[1] := y; }\n    return true;\n").is_some());
     }
 
     #[test]

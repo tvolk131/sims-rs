@@ -126,8 +126,8 @@ fn unread_entry_save_line(body: &str, ranges: DrawRanges) -> Option<usize> {
     // it still cannot parse (a raw node graph with labels, whose jumps it does not model) keeps
     // the save unless it has no other named local to move, as does a raw `local x;`
     // declaration.
-    let split = one_statement_per_line(body);
-    let statements: Vec<&str> = split.lines().map(str::trim).collect();
+    let statements = statement_lines(body, true);
+    let split = statements.join("\n") + "\n";
     if statements.iter().any(|stmt| {
         stmt.strip_prefix("local")
             .is_some_and(|r| r.starts_with(char::is_whitespace))

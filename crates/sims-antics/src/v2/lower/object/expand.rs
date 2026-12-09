@@ -1051,7 +1051,7 @@ pub(super) fn lower_object_with(
 
     let bcon_tables = resolve_bcon_tables(&bcon_decls, &i16_param_order, &local_extern_bcons)?;
 
-    let dialog_strings = RefCell::new(DialogStringTable::from_existing(strings.get(&301)));
+    let dialog_strings = RefCell::new(Rc::new(DialogStringTable::from_existing(strings.get(&301))));
     let catalog: Vec<&str> = [obj.name.as_str(), description.as_str()]
         .into_iter()
         .chain(variant_decls.iter().flat_map(|v| {
@@ -1135,6 +1135,7 @@ pub(super) fn lower_object_with(
         bcon_tables,
         trees: BTreeMap::new(),
         lifecycle_trees: BTreeMap::new(),
+        enum_tables: RefCell::default(),
     };
     let env = {
         let mut env = env;
@@ -1961,7 +1962,7 @@ pub(super) fn lower_object_with(
     let pre_tree_saw_keep_layout = env.saw_keep_layout.get();
     let pre_tree_saw_text_tree = env.saw_text_tree.get();
     let pre_tree_inherit_calls = if capture {
-        env.inherit_calls.borrow().clone()
+        InheritCallFacts::clone(&env.inherit_calls.borrow())
     } else {
         InheritCallFacts::default()
     };
@@ -1984,11 +1985,12 @@ pub(super) fn lower_object_with(
             env.saw_in_place.set(false);
             env.saw_keep_layout.set(false);
             env.saw_text_tree.set(false);
-            *env.inherit_calls.borrow_mut() = InheritCallFacts::default();
+            *env.inherit_calls.borrow_mut() = Rc::default();
             let dlg_before = env.dialog_strings.borrow().entries.len();
             emit_standalone_tree(&mut trees_air, &env, t)?;
             let dlg_after = env.dialog_strings.borrow().entries.len();
-            let tree_inherit = std::mem::take(&mut *env.inherit_calls.borrow_mut());
+            let tree_inherit =
+                Rc::unwrap_or_clone(std::mem::take(&mut *env.inherit_calls.borrow_mut()));
             let facts = incremental::TreeEmitFacts {
                 saw_global_34: env.saw_global_34.get(),
                 saw_layout_staging: env.saw_layout_staging.get(),
@@ -2013,7 +2015,7 @@ pub(super) fn lower_object_with(
         env.saw_in_place.set(total_in_place);
         env.saw_keep_layout.set(total_keep_layout);
         env.saw_text_tree.set(total_text_tree);
-        *env.inherit_calls.borrow_mut() = total_inherit;
+        *env.inherit_calls.borrow_mut() = Rc::new(total_inherit);
     } else {
         for t in &tree_members {
             emit_standalone_tree(&mut trees_air, &env, t)?;
@@ -2464,7 +2466,7 @@ pub(super) fn lower_object_with(
             slots: env.slots,
             strings: env.strings,
             string_const_tables: env.string_const_tables,
-            dialog_strings_final: env.dialog_strings.into_inner(),
+            dialog_strings_final: Rc::unwrap_or_clone(env.dialog_strings.into_inner()),
             text_reads: env.text_reads,
             text_reads_besides_me: env.text_reads_besides_me,
             reads_global_34: env.reads_global_34,

@@ -477,54 +477,8 @@ fn raw_arms_end_alike(code: &str) -> bool {
         })
     }
     // A block outside the modelled subset is left alone by the backend.
-    let lines = layout_free_raw_lines(code);
+    let lines = mir::statement_lines(code, false);
     mir::raw_events(&lines.iter().map(String::as_str).collect::<Vec<_>>())
         .and_then(|events| mir::assemble(&events))
         .is_some_and(|nodes| mir::nodes_modelled(&nodes) && any_alike(&nodes))
-}
-
-/// A layout-free raw block's lines ([`raw_block_is_layout_free`]) as the lowering writes its own
-/// code: one statement per line, `{` ending its line, `}` alone (or `} else {`), comments
-/// dropped, so each is one MIR event ([`mir::raw_events`]) as lowered code is. The block has no
-/// strings, so every `{`, `}` and `;` is punctuation.
-pub(super) fn layout_free_raw_lines(code: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let flush = |cur: &mut String, lines: &mut Vec<String>| {
-        let t = cur.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !t.is_empty() {
-            lines.push(t);
-        }
-        cur.clear();
-    };
-    for raw_line in code.lines() {
-        let line = raw_line.split("//").next().unwrap_or("");
-        for c in line.chars() {
-            match c {
-                '{' | ';' => {
-                    cur.push(c);
-                    flush(&mut cur, &mut lines);
-                }
-                '}' => {
-                    flush(&mut cur, &mut lines);
-                    lines.push("}".to_owned());
-                }
-                _ => cur.push(c),
-            }
-        }
-        cur.push(' ');
-    }
-    flush(&mut cur, &mut lines);
-    let mut joined: Vec<String> = Vec::with_capacity(lines.len());
-    for l in lines {
-        if l.starts_with("else")
-            && let Some(prev) = joined.last_mut()
-            && prev == "}"
-        {
-            *prev = format!("}} {l}");
-        } else {
-            joined.push(l);
-        }
-    }
-    joined
 }
