@@ -72,6 +72,7 @@ mod inherit;
 mod inline_selector;
 mod labels;
 mod ladder;
+mod let_branch_init;
 mod let_scopes;
 mod library_contexts;
 mod lint_memo;
@@ -126,7 +127,9 @@ use frames::{
     Flip, FrameGroup, named_params, negated_comparisons, token_trees, unpin_tree_locals,
     unpinned_locals,
 };
-use guards::{guard_chain_spellings, nested_if_spellings, slice_has_comment};
+use guards::{
+    for_each_ast_stmt_list, guard_chain_spellings, nested_if_spellings, slice_has_comment,
+};
 use if_let::{cell_spellings, if_let_spellings, tree_id_at};
 use inherit::try_drop_callee_inherit;
 use inline_selector::{InlineSelectorCandidate, inline_selector_spellings};

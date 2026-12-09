@@ -818,7 +818,7 @@ fn gated_counts_by_tree(text: &str) -> Option<BTreeMap<(Option<u16>, &'static st
 
 /// Whether no rule that gates the lift's rewrites
 /// ([`sims_antics_lint::gates_lift_rewrites`]) reports more in `after` than in `before`.
-fn lint_counts_kept(before: &str, after: &str) -> bool {
+pub(super) fn lint_counts_kept(before: &str, after: &str) -> bool {
     let counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
         let diags = lint_memo::lint_full(t).ok()?;
         let mut m = BTreeMap::new();

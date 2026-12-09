@@ -100,7 +100,7 @@ fn plain_if_bounds(
         .then_some((if_start, cond_start, body_open, body_close))
 }
 
-fn for_each_ast_stmt_list<'a>(
+pub(super) fn for_each_ast_stmt_list<'a>(
     file: &'a sims_antics::v2::ast::V2File,
     mut f: impl FnMut(&'a [sims_antics::v2::ast::V2Stmt]),
 ) {
