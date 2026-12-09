@@ -274,7 +274,8 @@ fn skip_item_attrs(sc: &mut Scanner<'_>) -> Option<bool> {
 }
 
 /// Splits a single-object file: `struct Name { .. }`, its `impl Object for Name { .. }` (and
-/// any other trait impl) and, last, its inherent `impl Name { .. }`. The preamble is the text
+/// any other trait impl) and, last, its inherent `impl Name { .. }` (its attributes are header
+/// text). The preamble is the text
 /// before the struct; the header runs from the struct to the inherent impl's `{` (so a trial
 /// that edits a field, a catalog const, a trait header or a hook's attributes or signature
 /// builds in full), with the lifecycle hooks of its `impl Object for` block sliced out (a trial
@@ -310,9 +311,9 @@ pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
         if !sc.skip_ws_and_comments() {
             return None;
         }
-        if skip_item_attrs(&mut sc)? {
-            return None;
-        }
+        // Attributes (an interaction table of library trees) may lead the inherent impl
+        // alone: they are header text, so a trial that edits them builds in full.
+        let has_attrs = skip_item_attrs(&mut sc)?;
         if sc.read_ident()? != "impl" || !sc.skip_ws_and_comments() {
             return None;
         }
@@ -323,7 +324,8 @@ pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
         if first == ty && sc.peek() == Some(b'{') {
             break;
         }
-        if sc.read_ident() != Some("for")
+        if has_attrs
+            || sc.read_ident() != Some("for")
             || !sc.skip_ws_and_comments()
             || sc.read_ident() != Some(ty)
             || !sc.skip_ws_and_comments()
@@ -415,7 +417,9 @@ pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
         } else {
             false
         };
-        let is_standalone_bhav = has_bhav_attr && kw == "fn" && !is_pub;
+        // A `pub` tree is one another object may run by name, which only a pack build's
+        // visibility check reads: its bytes are a private tree's.
+        let is_standalone_bhav = has_bhav_attr && kw == "fn";
 
         // Scan forward to member terminator: `;` or matching `{ ... }` at depth 0.
         let mut sig_end: Option<usize> = None;
