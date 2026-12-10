@@ -2,6 +2,12 @@
 //! (`sim.person[46]` as `sim.interest_travel`) and the `Expansions` bits by name
 //! (`world.expansions.has_bit(2)` as `world.expansions.contains(Expansions::Parties)`).
 //!
+//! Since v3.3 Wave 7C-2, a person object's own words through `self` too: in a tree of an object
+//! whose `OBJECT_TYPE` is 2 (a person), `me` is the running person, and lowering names its
+//! words on `self` (v3.3 Wave 7B-1 `TreeLowerer::self_is_person`). So `me.person[32]` there is
+//! `self.visitor_kind`, `me.person[15]` is `self.skill.creativity` and `me.motive[7]` is
+//! `self.motive.hunger`, in a tree with a `self` receiver (a store needs `&mut self`).
+//!
 //! The lift writes these names itself, before the lint's own proposals run (which, since
 //! Wave 6C-2, cover them too: `sims-antics-lint` `fields.rs` withholds none). Each one names
 //! the cell or bit the number does, and is kept only where the object builds the same bytes.
@@ -15,8 +21,9 @@ use super::*;
 use sims_antics::v2::lower::{SIM_PERSON_WORDS, keeps_i16_uses};
 
 /// The most builds [`Model::engine_names`] spends: one group per root a person word is read
-/// through, and one per `Expansions` bit test.
-const ENGINE_NAME_BUILDS: usize = 8;
+/// through, one per tree writing a person object's own words through `self`, and one per
+/// `Expansions` bit test.
+const ENGINE_NAME_BUILDS: usize = 12;
 
 /// The person word lowering names for index `n` that keeps every `i16` use of its cell (an
 /// `i16`, a lenient enum such as `posture`, or a flags word such as `route_side`), and whether
@@ -28,6 +35,102 @@ fn person_word(n: i64) -> Option<(&'static str, bool)> {
         .map(|&(name, w)| (name, w.writable))
 }
 
+/// The name lowering gives a person object's own cell `me.<cell>[n]` through `self` (v3.3
+/// Wave 7B-1, `lvalue.rs` `my_person_cell` and the `motive`, `skill` and `personality`
+/// groups), and whether a script may store into it: the [`person_word`]s, `priority` (33),
+/// `age` (58), the skills ([`SKILL_WORDS`]), the personality traits, and the motives
+/// (`motive_by_name`).
+fn person_self_word(cell: &str, n: i64) -> Option<(String, bool)> {
+    const TRAITS: [(i64, &str); 5] = [
+        (2, "nice"),
+        (3, "active"),
+        (5, "playful"),
+        (6, "outgoing"),
+        (7, "neat"),
+    ];
+    const MOTIVES: [&str; 10] = [
+        "mood",
+        "energy",
+        "comfort",
+        "hunger",
+        "hygiene",
+        "bladder",
+        "alertness",
+        "room",
+        "social",
+        "fun",
+    ];
+    match cell {
+        "person" => match n {
+            33 => Some(("priority".to_owned(), true)),
+            58 => Some(("age".to_owned(), true)),
+            _ => person_word(n)
+                .map(|(name, writable)| (name.to_owned(), writable))
+                .or_else(|| {
+                    SKILL_WORDS
+                        .iter()
+                        .find(|(i, _)| *i == n)
+                        .map(|(_, name)| (format!("skill.{name}"), true))
+                })
+                .or_else(|| {
+                    TRAITS
+                        .iter()
+                        .find(|(i, _)| *i == n)
+                        .map(|(_, name)| (format!("personality.{name}"), true))
+                }),
+        },
+        "motive" => MOTIVES
+            .iter()
+            .find(|m| sims_antics::parser::motive_by_name(m).is_some_and(|i| i64::from(i) == n))
+            .map(|m| (format!("motive.{m}"), true)),
+        _ => None,
+    }
+}
+
+/// Whether every object `text` declares is a person (`const OBJECT_TYPE: u16 = 2;`), read from
+/// the tokens: the trees of such a file run on a person.
+fn person_objects_only(tokens: &[sims_antics::v2::lexer::Token]) -> bool {
+    use sims_antics::v2::lexer::TokenKind as K;
+    let mut any = false;
+    for w in tokens.windows(7) {
+        if matches!(&w[0].kind, K::Ident(c) if c == "const")
+            && matches!(&w[1].kind, K::Ident(n) if n == "OBJECT_TYPE")
+        {
+            let two = w[2].kind == K::Colon
+                && matches!(&w[3].kind, K::Ident(t) if t == "u16")
+                && w[4].kind == K::Assign
+                && w[5].kind == K::Int(2)
+                && w[6].kind == K::Semicolon;
+            if !two {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
+}
+
+/// The receiver of the `fn` header starting at token `at` (the `fn`): `Some(true)` for `&mut
+/// self`, `Some(false)` for `&self`, `None` for none.
+fn fn_receiver(tokens: &[sims_antics::v2::lexer::Token], at: usize) -> Option<bool> {
+    use sims_antics::v2::lexer::TokenKind as K;
+    let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
+    let ident = |k: usize, w: &str| matches!(kind(k), Some(K::Ident(s)) if s == w);
+    if !(matches!(kind(at + 1), Some(K::Ident(_)))
+        && kind(at + 2) == Some(&K::LParen)
+        && kind(at + 3) == Some(&K::Amp))
+    {
+        return None;
+    }
+    if ident(at + 4, "self") {
+        Some(false)
+    } else if ident(at + 4, "mut") && ident(at + 5, "self") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 /// The `Expansions` bit `n` by name (`std::flags`), as lowering resolves it.
 fn expansion_bit(n: i64) -> Option<&'static str> {
     sims_antics::v2::analysis::engine::std_engine_name("flags", "Expansions", n)
@@ -37,8 +140,10 @@ fn expansion_bit(n: i64) -> Option<&'static str> {
 /// lowering names and types for every `i16` use ([`person_word`]), as `h.<name>`, grouped by `h`; and each
 /// `<..>.expansions.has_bit(N)` whose bit `std::flags::Expansions` names, as
 /// `.contains(Expansions::<Name>)` (`has_bit(Expansions::<Name>)` inside `expr(..)`), each its
-/// own group. A store needs a writable word.
-pub(super) fn engine_name_groups(text: &str) -> Vec<Vec<Rewrite>> {
+/// own group; and a person object's own words through `self` ([`person_self_word`]), one group
+/// per tree, where `person_objds` (every OBJD of the input file is a person's, an overlay's
+/// definitions too) and the source declares only persons. A store needs a writable word.
+pub(super) fn engine_name_groups(text: &str, person_objds: bool) -> Vec<Vec<Rewrite>> {
     use sims_antics::v2::lexer::{TokenKind as K, tokenize};
     let Ok(tokens) = tokenize(text) else {
         return Vec::new();
@@ -57,9 +162,84 @@ pub(super) fn engine_name_groups(text: &str) -> Vec<Vec<Rewrite>> {
         matches!(&w[0].kind, K::Ident(k) if ["enum", "struct", "mod", "const", "type", "trait"].contains(&k.as_str()))
             && matches!(&w[1].kind, K::Ident(n) if n == "Expansions")
     });
+    let person_self = person_objds && person_objects_only(&tokens);
+    // The receiver of the tree the scan is in, and the tree's own group of person words
+    // written through `self` (v3.3 Wave 7C-2), by the index of its `fn`.
+    let mut receiver: Option<bool> = None;
+    let mut tree = 0usize;
+    let mut by_tree: BTreeMap<usize, Vec<Rewrite>> = BTreeMap::new();
     let mut by_root: BTreeMap<String, Vec<Rewrite>> = BTreeMap::new();
     let mut bits = Vec::new();
+    let stores = |k: usize| {
+        matches!(
+            kind(k),
+            Some(
+                K::Assign
+                    | K::PlusEq
+                    | K::MinusEq
+                    | K::StarEq
+                    | K::SlashEq
+                    | K::PercentEq
+                    | K::AmpEq
+                    | K::PipeEq
+                    | K::CaretEq
+            )
+        )
+    };
     for i in 0..tokens.len() {
+        if ident(i, "fn") {
+            receiver = fn_receiver(&tokens, i);
+            tree = i;
+            continue;
+        }
+        // A person object's `me . person [ N ]` / `me . motive [ N ]` in a tree with a `self`
+        // receiver, as `self.<name>` (a store only under `&mut self`).
+        if person_self
+            && ident(i, "me")
+            && (i == 0 || tokens[i - 1].kind != K::Dot)
+            && kind(i + 1) == Some(&K::Dot)
+            && let Some(K::Ident(cell)) = kind(i + 2)
+            && kind(i + 3) == Some(&K::LBracket)
+            && let Some(K::Int(n)) = kind(i + 4)
+            && kind(i + 5) == Some(&K::RBracket)
+            && let Some(recv_mut) = receiver
+            && let Some((name, writable)) = person_self_word(cell, *n)
+            && let Some(range) = span(i, i + 5)
+        {
+            let stored = stores(i + 6);
+            if !stored || (writable && recv_mut) {
+                by_tree.entry(tree).or_default().push(Rewrite {
+                    range,
+                    text: format!("self.{name}"),
+                });
+            }
+            continue;
+        }
+        // The same for a motive the lift already names by its `Motive` variant:
+        // `me . motive [ Motive :: Hunger ]` as `self.motive.hunger`.
+        if person_self
+            && ident(i, "me")
+            && (i == 0 || tokens[i - 1].kind != K::Dot)
+            && kind(i + 1) == Some(&K::Dot)
+            && ident(i + 2, "motive")
+            && kind(i + 3) == Some(&K::LBracket)
+            && ident(i + 4, "Motive")
+            && kind(i + 5) == Some(&K::ColonColon)
+            && let Some(K::Ident(variant)) = kind(i + 6)
+            && kind(i + 7) == Some(&K::RBracket)
+            && let Some(recv_mut) = receiver
+            && let Some(n) = sims_antics::parser::motive_by_name(&variant.to_lowercase())
+            && let Some((name, writable)) = person_self_word("motive", i64::from(n))
+            && let Some(range) = span(i, i + 7)
+        {
+            if !stores(i + 8) || (writable && recv_mut) {
+                by_tree.entry(tree).or_default().push(Rewrite {
+                    range,
+                    text: format!("self.{name}"),
+                });
+            }
+            continue;
+        }
         // `h . person [ N ]`
         if let Some(K::Ident(root)) = kind(i)
             && (i == 0 || tokens[i - 1].kind != K::Dot)
@@ -71,20 +251,7 @@ pub(super) fn engine_name_groups(text: &str) -> Vec<Vec<Rewrite>> {
             && let Some((name, writable)) = person_word(*n)
             && let Some(range) = span(i + 2, i + 5)
         {
-            let stored = matches!(
-                kind(i + 6),
-                Some(
-                    K::Assign
-                        | K::PlusEq
-                        | K::MinusEq
-                        | K::StarEq
-                        | K::SlashEq
-                        | K::PercentEq
-                        | K::AmpEq
-                        | K::PipeEq
-                        | K::CaretEq
-                )
-            );
+            let stored = stores(i + 6);
             if writable || !stored {
                 by_root.entry(root.clone()).or_default().push(Rewrite {
                     range,
@@ -134,6 +301,7 @@ pub(super) fn engine_name_groups(text: &str) -> Vec<Vec<Rewrite>> {
         }
     }
     let mut groups: Vec<Vec<Rewrite>> = by_root.into_values().collect();
+    groups.extend(by_tree.into_values());
     groups.extend(bits);
     groups
 }
@@ -143,7 +311,7 @@ impl Model {
     /// ([`engine_name_groups`]), where the object still builds `recompiled`'s bytes: tried
     /// together, then in halves.
     pub(super) fn engine_names(&self, text: String, recompiled: &RecompiledFile) -> String {
-        let groups = engine_name_groups(&text);
+        let groups = engine_name_groups(&text, self.person_objds_only);
         if groups.is_empty() {
             return text;
         }

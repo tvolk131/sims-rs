@@ -93,9 +93,9 @@ pub(super) static OBJECT_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
 });
 
 /// Object-data words the lint does not propose yet, held as [`UNPROPOSED_PERSON_WORDS`] holds
-/// person words: `object_version` (v3.3 Wave 7A-1) until the lift writes it (Wave 7B) and
-/// the corpus is relifted. `untyped_engine_field` leaves these numbers be.
-pub(super) const UNPROPOSED_OBJECT_WORDS: &[&str] = &["object_version"];
+/// person words. `untyped_engine_field` leaves these numbers be. Empty since v3.3 Wave 7C-2:
+/// the lift writes `object_version` (v3.3 Wave 7A-1), and the corpus is relifted with it.
+pub(super) const UNPROPOSED_OBJECT_WORDS: &[&str] = &[];
 
 /// The read-only definition words an object handle names (lowering's `DEFINITION_FIELDS`),
 /// `self` and `stack_obj` and handles alike: `h.definition[65]` is `h.dynamic_sprite_count`.

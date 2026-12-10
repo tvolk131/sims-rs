@@ -410,6 +410,7 @@ impl FileLinter<'_> {
             self.manual_while(s);
             self.never_loop(s);
             self.prefer_random_value(s);
+            self.prefer_rel_value(list, i);
             self.prefer_if_let(list, i);
             self.separate_let_init(list, i);
             self.separate_let_run(list, i);

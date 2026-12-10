@@ -126,6 +126,69 @@ impl Model {
         )
     }
 
+    /// The final `text` with each `Rel` read through an out-parameter written as its value
+    /// form (`prefer_rel_value`, v3.3 Wave 7C-2): `x = Rel::..().get();`, `let x =
+    /// Rel::..().try_get()?;`, `let Some(x) = Rel::..().try_get() else { .. };` and `if let
+    /// Some(x) = Rel::..().try_get() { .. }`, then each `let x: i16;` right before a `get()`
+    /// value folded onto it (`separate_let_init`), kept where the object builds `recompiled`'s
+    /// bytes.
+    pub(super) fn rel_values(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use sims_antics_lint::{PREFER_REL_VALUE, SEPARATE_LET_INIT};
+        if !text.contains("get(&mut ") {
+            return text;
+        }
+        let text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_rel_values(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == PREFER_REL_VALUE)
+                    .collect()
+            },
+            1,
+            POLISH_REL_BUILDS,
+        );
+        if !text.contains(" = Rel::") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                let lines: Vec<&str> = t.lines().collect();
+                sims_antics_lint::lint_v2_no_byte_trials(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        // A single `let` right before its `get()` value.
+                        let start = d.line.saturating_sub(1);
+                        d.rule == SEPARATE_LET_INIT
+                            && lines.get(start).is_some_and(|l| {
+                                let l = l.trim_start();
+                                l.starts_with("let ") && l.ends_with(';') && !l.contains(" = ")
+                            })
+                            && lines.get(start + 1).is_some_and(|l| {
+                                let l = l.trim_start();
+                                l.contains(" = Rel::") && l.ends_with(".get();")
+                            })
+                    })
+                    // The lint offers this fold as `MaybeIncorrect` (it may move a slot); the
+                    // trial build below keeps it only where the bytes are the same.
+                    .map(|mut d| {
+                        if let Some(f) = d.fix.as_mut() {
+                            f.applicability = sims_antics_lint::Applicability::MachineApplicable;
+                        }
+                        d
+                    })
+                    .collect()
+            },
+            1,
+            POLISH_REL_BUILDS,
+        )
+    }
+
     /// The final `text` with each counter that only counts hand-written bottom-tested loops
     /// `i = K; loop { ..; if !inc_lt(&mut i, N) { break; } }` (or their `dec_gt` form) counting
     /// range loops `for i in K..N { .. }` instead (`manual_range_loop`), kept where the object

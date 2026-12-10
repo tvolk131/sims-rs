@@ -421,13 +421,17 @@ fn prefer_std_rel_names_the_plain_reads_and_leaves_the_rest() {
     );
     let fixed = fix_v2_input(&input("rel.antics", &src)).expect("fix");
     let out = &fixed.fixed_source;
+    // The read into the fresh `let x` takes `prefer_rel_value`'s pattern form instead (v3.3
+    // Wave 7C-2): it drops the unset `let`, which `try_lifetime(&mut x)` keeps.
     assert!(
-        out.contains(
-            "use std::rel::{try_daily, try_daily_to_me, try_lifetime, try_lifetime_to_me};"
-        ),
+        out.contains("use std::rel::{try_daily, try_daily_to_me, try_lifetime_to_me};"),
         "{out}"
     );
-    assert!(!out.contains("try_get"), "{out}");
+    assert!(
+        out.contains("if let Some(x) = Rel::from_me().column(RelColumn::Lifetime).try_get() {"),
+        "{out}"
+    );
+    assert_eq!(out.matches("try_get").count(), 1, "{out}");
     assert_eq!(
         compile_bytes(&src),
         compile_bytes(out),

@@ -68,6 +68,20 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
     })
 }
 
+/// Whether `body_rws` (a helper's exits, from [`analyze_private_ret_temp_k`]) return each value
+/// a store right before the exit gave, never `temp[ret_k]` itself: such a helper names its
+/// value with no caller reading the temp.
+fn stored_value_exits(body_rws: &[TextRewrite], ret_k: u8) -> bool {
+    let raw = [
+        format!("return Some(temp[{ret_k}]);"),
+        format!("return temp[{ret_k}];"),
+    ];
+    body_rws
+        .iter()
+        .any(|r| r.text.starts_with("return ") && r.text != "return None;")
+        && body_rws.iter().all(|r| !raw.contains(&r.text))
+}
+
 /// Checks whether a private tree's body returns a value in `temp[ret_k]` on EVERY `return true;`
 /// (and fallthrough if reachable). Returns `Some((has_return_false, body_rewrites))`.
 fn analyze_private_ret_temp_k(
@@ -907,49 +921,64 @@ pub fn value_return_groups_with_cache(
         let Some(body_open_start) = idx.tok_start(body_open) else {
             continue;
         };
-        for ret_k in 0u8..8 {
-            // Try `-> i16` first if never used as bool/`?`, else `-> Option<i16>`.
-            let try_option = used_as_bool_or_try.contains(&key)
-                || analyze_private_ret_temp_k(idx, &t.body, ret_k, false).is_none();
-            let Some((_, body_rws)) = analyze_private_ret_temp_k(idx, &t.body, ret_k, try_option)
-            else {
-                continue;
-            };
-            // Only lift a private helper to `#[ret(temp = k)]` when at least one call site in the
-            // file reads its `temp[k]` return value.
-            let mut site_rws = Vec::new();
-            for_each_stmt_list(file, |stmts| {
-                for call_idx in 0..stmts.len() {
-                    let Some(ce) = head_call_expr(&stmts[call_idx]) else {
-                        continue;
-                    };
-                    if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
-                        && ck == key
-                        && let Some(rws) =
-                            fold_value_call_site(idx, stmts, call_idx, ret_k, try_option, &val_name)
-                    {
-                        site_rws.extend(rws);
+        // A slot a call site reads wins over every slot taken only for its stored-value exits
+        // (the first pass), so a helper also storing another temp keeps the value its callers
+        // read (v3.3 Wave 7C-2).
+        'slots: for stored_only in [false, true] {
+            for ret_k in 0u8..8 {
+                // Try `-> i16` first if never used as bool/`?`, else `-> Option<i16>`.
+                let try_option = used_as_bool_or_try.contains(&key)
+                    || analyze_private_ret_temp_k(idx, &t.body, ret_k, false).is_none();
+                let Some((_, body_rws)) =
+                    analyze_private_ret_temp_k(idx, &t.body, ret_k, try_option)
+                else {
+                    continue;
+                };
+                // A call site in the file reading its `temp[k]` return value takes the value; with
+                // none (the second pass, once no slot has a reader), the helper is lifted only where
+                // some call in the file tests it (`if f() {..}` or `f()?`, written `.is_some()`
+                // later) and every value exit stores its value right before it (`temp[k] = v;
+                // return true;` is `return Some(v);`, v3.3 Wave 7C-2). A helper nothing in the file
+                // tests keeps its stores: another object may run it and read the temp.
+                let mut site_rws = Vec::new();
+                for_each_stmt_list(file, |stmts| {
+                    for call_idx in 0..stmts.len() {
+                        let Some(ce) = head_call_expr(&stmts[call_idx]) else {
+                            continue;
+                        };
+                        if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
+                            && ck == key
+                            && let Some(rws) = fold_value_call_site(
+                                idx, stmts, call_idx, ret_k, try_option, &val_name,
+                            )
+                        {
+                            site_rws.extend(rws);
+                        }
                     }
+                });
+                if site_rws.is_empty()
+                    && !(stored_only
+                        && used_as_bool_or_try.contains(&key)
+                        && stored_value_exits(&body_rws, ret_k))
+                {
+                    continue;
                 }
-            });
-            if site_rws.is_empty() {
-                continue;
+                let ret_ty = if try_option { "Option<i16>" } else { "i16" };
+                let mut group = vec![
+                    TextRewrite {
+                        range: fn_start..fn_start,
+                        text: format!("#[ret(temp = {ret_k})] "),
+                    },
+                    TextRewrite {
+                        range: rp_end..body_open_start,
+                        text: format!(" -> {ret_ty} "),
+                    },
+                ];
+                group.extend(body_rws);
+                group.extend(site_rws);
+                groups.push(non_overlapping(group));
+                break 'slots;
             }
-            let ret_ty = if try_option { "Option<i16>" } else { "i16" };
-            let mut group = vec![
-                TextRewrite {
-                    range: fn_start..fn_start,
-                    text: format!("#[ret(temp = {ret_k})] "),
-                },
-                TextRewrite {
-                    range: rp_end..body_open_start,
-                    text: format!(" -> {ret_ty} "),
-                },
-            ];
-            group.extend(body_rws);
-            group.extend(site_rws);
-            groups.push(non_overlapping(group));
-            break;
         }
     }
 

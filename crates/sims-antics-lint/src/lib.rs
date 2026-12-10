@@ -78,6 +78,7 @@ mod prefer_std;
 mod quarantine;
 mod random_value;
 mod range_loop;
+mod rel_value;
 mod same_exit;
 mod slot_params;
 use quarantine::raw_register_place;
@@ -121,7 +122,7 @@ pub use entry::{
     lint_v2_anim_loops, lint_v2_common_tails, lint_v2_engine_fields, lint_v2_iter_anys,
     lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops, lint_v2_no_byte_trials,
     lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
-    lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
+    lint_v2_raw_local_blocks, lint_v2_rel_values, lint_v2_spellings, lint_v2_void_fns,
 };
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_cursor_targets,
@@ -323,6 +324,8 @@ pub const PREFER_POSITIONAL_PARAM: &str = "prefer_positional_param";
 pub const EXPLICIT_CONTEXTS: &str = "explicit_contexts";
 pub const NEEDLESS_MUT: &str = "needless_mut";
 pub const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
+/// `Rel::..().get(&mut x)` / `try_get(&mut x)` where the value form names the read (v3.3 Wave 7C-2).
+pub const PREFER_REL_VALUE: &str = "prefer_rel_value";
 pub const MANUAL_RANGE_LOOP: &str = "manual_range_loop";
 pub const UNKNOWN_LINT_RULE: &str = "unknown_lint_rule";
 pub const UNINITIALIZED_LOCAL_READ: &str = "uninitialized_local_read";
@@ -559,6 +562,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         PREFER_RANDOM_VALUE,
         "`random(&mut place, n);` instead of `place = random(n);`",
+    ),
+    warn(
+        PREFER_REL_VALUE,
+        "`Rel::..().get(&mut x)` / `let x: i16;` and `try_get(&mut x)` instead of the value forms `x = Rel::..().get()`, `let Some(x) = Rel::..().try_get() else { .. }`, `if let Some(x) = ..`",
     ),
     warn(
         MANUAL_RANGE_LOOP,

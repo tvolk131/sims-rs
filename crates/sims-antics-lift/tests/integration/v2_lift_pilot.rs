@@ -754,7 +754,7 @@ fn lifts_relationship_locals_and_other_value_operands() {
     ));
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "Rel::between(stack_obj, slot_0).column(RelColumn::Lifetime).get(&mut slot_1);",
+        "#[slot(1)] let slot_1: i16 = unsafe { Rel::between(stack_obj, slot_0).column(RelColumn::Lifetime).get() };",
         "temp[3] = slot_1;",
         "Rel::from_me().column(RelColumn::Flags).legacy().try_get(&mut param_0)",
         ".set(12);",
@@ -766,7 +766,7 @@ fn lifts_relationship_locals_and_other_value_operands() {
     // Temps, parameters and (with flag 4) literals are values v2 names too, and `#[slot]`
     // pins the named locals: nothing stays raw.
     assert_eq!(lifted.matches("raw {").count(), 0, "{lifted}");
-    assert_contains_all(&lifted, &["#[slot(1)] let slot_1: i16;"]);
+    assert!(!lifted.contains("#[slot(1)] let slot_1: i16;"), "{lifted}");
 }
 
 #[test]

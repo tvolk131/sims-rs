@@ -1,7 +1,7 @@
 //! `.antics` v3.3 Wave 7A-1 under the linter: inline helpers returning `Option<T>` format and
 //! lint clean, `prefer_question_mark` offers `let v = f(..)?;` for a `let .. else { return
-//! None; }` inside one, and `untyped_engine_field` does not propose `object_version` yet. All
-//! sources are synthetic.
+//! None; }` inside one, and `untyped_engine_field` proposes `object_version` (since v3.3 Wave
+//! 7C-2, which relifts the corpus with it). All sources are synthetic.
 
 use crate::v2_helpers::{check_fmt_and_lint, none, rewrites};
 use sims_antics_lint::{PREFER_QUESTION_MARK, UNTYPED_ENGINE_FIELD};
@@ -106,13 +106,15 @@ fn let_else_elsewhere_keeps_its_spelling() {
 }
 
 #[test]
-fn object_version_is_not_proposed_yet() {
-    none(
+fn object_version_is_proposed() {
+    rewrites(
         &obj(
             "",
             "        unsafe {\n            if self.data[58] < 3 {\n                self.m = 1;\n            }\n        }",
         ),
         UNTYPED_ENGINE_FIELD,
+        "self.data[58]",
+        "self.object_version",
     );
     check_fmt_and_lint(
         "object_version",
