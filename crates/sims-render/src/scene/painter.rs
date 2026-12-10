@@ -36,6 +36,8 @@ impl<'a> Painter<'a> {
             stats: Stats::default(),
             band_override,
             commands: Vec::with_capacity(512),
+            flushed: 0,
+            tail_from: 0,
             object_scratch: Vec::new(),
             highlights: &NO_HIGHLIGHTS,
             person_attach: BTreeMap::new(),
@@ -47,16 +49,17 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Rasterizes the commands generated since the last flush onto the
+    /// whole canvas. The commands stay in [`Painter::commands`] (a cache
+    /// keeps them to patch the frame later, see `scene::patch`).
     pub(super) fn flush_commands(&mut self) {
-        if self.commands.is_empty() {
-            return;
-        }
-        if self.canvas.width == 0 || self.canvas.height == 0 {
-            self.commands.clear();
+        let pending = self.flushed..self.commands.len();
+        self.flushed = self.commands.len();
+        if pending.is_empty() || self.canvas.width == 0 || self.canvas.height == 0 {
             return;
         }
         let assets: &Assets = self.assets;
-        let resolved = resolve_commands(&mut self.commands, assets);
+        let resolved = resolve_commands(&self.commands[pending], assets);
         if resolved.is_empty() {
             return;
         }
@@ -177,15 +180,15 @@ impl<'a> Painter<'a> {
     }
 }
 
-/// Resolves the sprites of `commands` (draining them) in `assets`, dropping
-/// those whose sprites are missing.
+/// Resolves the sprites of `commands` in `assets`, dropping those whose
+/// sprites are missing.
 pub(super) fn resolve_commands<'r>(
-    commands: &mut Vec<DrawCmd>,
+    commands: &'r [DrawCmd],
     assets: &'r Assets,
 ) -> Vec<ResolvedCmd<'r>> {
     let pools = assets.pools();
     let mut resolved = Vec::with_capacity(commands.len());
-    for cmd in commands.drain(..) {
+    for cmd in commands {
         let kind = match cmd.kind {
             DrawCmdKind::GrassTile {
                 view,
@@ -336,7 +339,7 @@ pub(super) fn resolve_commands<'r>(
                     depth,
                 }
             }
-            DrawCmdKind::WallLeftovers { pixels, depth } => {
+            DrawCmdKind::WallLeftovers { ref pixels, depth } => {
                 ResolvedCmdKind::WallLeftovers { pixels, depth }
             }
             DrawCmdKind::DepthSprite {

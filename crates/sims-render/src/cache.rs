@@ -25,9 +25,10 @@ use crate::cutaway::{Focus, Mask};
 use crate::grass::{Grass, TerrainDetail};
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
-    Edge, Highlights, RenderOptions, Stats, TilePlaces, ViewDependence, background, hidden_people,
-    holds_person, moving_roots_classified, paint_lot_from_env, paint_lot_scrolled,
-    paint_lot_with_env_hook, scroll_phase, shadow_of_chain, wall_objects_on_level, worth_scrolling,
+    Edge, Highlights, LotTail, RenderOptions, Stats, TilePlaces, ViewDependence, background,
+    hidden_people, holds_person, moving_roots_classified, paint_lot_from_env, paint_lot_patched,
+    paint_lot_scrolled, paint_lot_with_env_hook, scroll_phase, shadow_of_chain,
+    wall_objects_on_level, worth_scrolling,
 };
 use sims_sim::{Object, World};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +45,11 @@ pub enum CacheHit {
     /// shift and painted only what the move exposes or cannot carry (see
     /// `scene::scroll`), bit for bit as a full repaint.
     Scroll,
+    /// Patch hit: the cached `Pass::Lot` surface differed only in which
+    /// objects are pointed, moving or held (after a scroll, if the camera
+    /// moved too); repainted only what the draw commands that changed
+    /// reach (see `scene::patch`), bit for bit as a full repaint.
+    Patch,
     /// Full cache miss: painted terrain/floors/walls/trims and objects.
     #[default]
     Miss,
@@ -112,6 +118,9 @@ struct Entry {
     /// What of `canvas` depends on where the view is, which a scroll hit
     /// needs; `None` when it was not recorded.
     view: Option<ViewDependence>,
+    /// The draw commands of `canvas` from level 1's objects on, which a
+    /// patch hit needs.
+    tail: Option<LotTail>,
 }
 
 struct EnvEntry {
@@ -699,7 +708,11 @@ impl LotCache {
                 && shift.is_some_and(|shift| worth_scrolling(width, height, shift));
             let shift = shift.unwrap_or_default();
             let scroll = movable && scroll_phase(&k.camera) == scroll_phase(camera);
+            // Other marks (pointed, moving, held objects) are patched over
+            // when the surface kept its draw commands.
+            let marks_match = k.held == held && k.highlights == *highlights;
             let base_match = (same_origin || movable)
+                && (marks_match || entry.tail.is_some())
                 && k.assets_id == assets_id
                 && k.width == width
                 && k.height == height
@@ -719,8 +732,6 @@ impl LotCache {
                 && k.house == house
                 && k.show_grid == show_grid
                 && (!show_grid || k.grid_flags.as_deref() == grid_slice)
-                && k.held == held
-                && k.highlights == *highlights
                 && k.lot.exact_eq(lot);
 
             if base_match {
@@ -762,7 +773,7 @@ impl LotCache {
                     }
                     if shadows_ok && movable && !scroll {
                         phase_seed = true;
-                    } else if shadows_ok && scroll {
+                    } else if shadows_ok && (scroll || !marks_match) {
                         let grass_matches = self
                             .grass
                             .as_ref()
@@ -780,34 +791,88 @@ impl LotCache {
                             canvas: cached,
                             stats: cached_stats,
                             view,
+                            tail,
                         } = entry;
-                        let previous = view.take().expect("scroll needs a recorded view");
-                        let (stats, scrolled) = paint_lot_scrolled(
-                            world,
-                            lot,
-                            assets,
-                            camera,
-                            viewport,
-                            preview,
-                            options,
-                            cached,
-                            shift,
-                            &previous,
-                            grass,
-                            held,
-                            key.cut_mask.as_ref(),
-                            Some(&openings),
-                            highlights,
-                        );
-                        key.camera = *camera;
-                        *cached_stats = stats;
-                        *view = Some(scrolled);
-                        canvas.restore_pixels_from(cached, background(time_of_day, house));
-                        self.last_hit = CacheHit::Scroll;
+                        let bg = background(time_of_day, house);
+                        if scroll {
+                            // Scrolled with its own marks, then patched to
+                            // the new ones below.
+                            let previous = view.take().expect("scroll needs a recorded view");
+                            let (stats, scrolled, scrolled_tail) = paint_lot_scrolled(
+                                world,
+                                lot,
+                                assets,
+                                camera,
+                                viewport,
+                                preview,
+                                options,
+                                cached,
+                                shift,
+                                &previous,
+                                grass,
+                                key.held.clone(),
+                                key.cut_mask.as_ref(),
+                                Some(&openings),
+                                &key.highlights,
+                            );
+                            key.camera = *camera;
+                            *cached_stats = stats;
+                            *view = Some(scrolled);
+                            *tail = Some(scrolled_tail);
+                            self.last_hit = CacheHit::Scroll;
+                        }
+                        // Whether `canvas` holds `cached` but for `dirty`.
+                        // `last_restore_was_partial` stays false all the
+                        // same: the patch stands in for a full repaint,
+                        // which redraws the whole view.
+                        let partial = !scroll
+                            && self.entry_is_current
+                            && canvas.width == cached.width
+                            && canvas.height == cached.height;
+                        let mut patched = Vec::new();
+                        if !marks_match {
+                            let previous = tail.take().expect("a patch needs the draw commands");
+                            let (stats, view_now, tail_now, rects) = paint_lot_patched(
+                                world,
+                                lot,
+                                assets,
+                                camera,
+                                viewport,
+                                preview,
+                                options,
+                                cached,
+                                &previous,
+                                grass,
+                                held.clone(),
+                                key.cut_mask.as_ref(),
+                                Some(&openings),
+                                highlights,
+                            );
+                            key.camera.focus = camera.focus;
+                            key.held = held;
+                            key.highlights.clone_from(highlights);
+                            *cached_stats = stats;
+                            *view = Some(view_now);
+                            *tail = Some(tail_now);
+                            patched = rects;
+                            self.last_hit = CacheHit::Patch;
+                        }
+                        match dirty {
+                            Some(dirty) if partial => {
+                                patched.extend_from_slice(dirty.full_rects);
+                                canvas.restore_rects_from(
+                                    cached,
+                                    &patched,
+                                    dirty.color_only_rects,
+                                    bg,
+                                );
+                            }
+                            _ => canvas.restore_pixels_from(cached, bg),
+                        }
                         self.entry_is_current = true;
                         self.last_origin = Some(camera.origin);
                         self.pan_miss_streak = 0;
-                        return stats;
+                        return *cached_stats;
                     }
                     if shadows_ok && same_origin {
                         // Refresh cached focus when a focus change produced the
@@ -898,7 +963,7 @@ impl LotCache {
                         None
                     };
                     canvas.restore_pixels_from(&env.canvas, background(time_of_day, house));
-                    let (stats, view) = paint_lot_from_env(
+                    let (stats, view, tail) = paint_lot_from_env(
                         world,
                         lot,
                         assets,
@@ -958,6 +1023,7 @@ impl LotCache {
                         canvas,
                         stats,
                         view,
+                        tail,
                     );
                     self.last_hit = CacheHit::Environment;
                     self.entry_is_current = true;
@@ -1029,7 +1095,7 @@ impl LotCache {
         };
         let mut env_stats = Stats::default();
         let mut env_view = None;
-        let (stats, view) = paint_lot_with_env_hook(
+        let (stats, view, tail) = paint_lot_with_env_hook(
             world,
             lot,
             assets,
@@ -1140,6 +1206,7 @@ impl LotCache {
             canvas,
             stats,
             view,
+            tail,
         );
         self.entry_is_current = true;
         stats
@@ -1193,6 +1260,7 @@ fn store_entry(
     canvas: &Canvas,
     stats: Stats,
     view: Option<ViewDependence>,
+    tail: LotTail,
 ) {
     match slot {
         Some(entry) => {
@@ -1200,6 +1268,7 @@ fn store_entry(
             entry.canvas.snapshot_pixels_from(canvas);
             entry.stats = stats;
             entry.view = view;
+            entry.tail = Some(tail);
         }
         None => {
             let mut snapshot = spare.take().unwrap_or_else(|| Canvas::new(0, 0, [0, 0, 0]));
@@ -1209,6 +1278,7 @@ fn store_entry(
                 canvas: snapshot,
                 stats,
                 view,
+                tail: Some(tail),
             });
         }
     }

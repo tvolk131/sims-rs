@@ -175,9 +175,9 @@ fn lot_cache_follows_hidden_people_and_slot_lists() {
 }
 
 /// The interface's [`Highlights`] are part of the cached surface: a
-/// pointed or moving object repaints the objects over the cached level-1
-/// environment, exactly as the uncached draw paints them, and the same
-/// highlights again restore the whole surface.
+/// pointed or moving object patches what its draw commands reach,
+/// exactly as the uncached draw paints them, and the same highlights
+/// again restore the whole surface.
 #[test]
 fn lot_cache_follows_highlights() {
     let Some(root) = install() else {
@@ -242,14 +242,14 @@ fn lot_cache_follows_highlights() {
         .expect("an object shows");
     let mut pointed = Highlights::default();
     pointed.point(&world, shown, false);
-    let lit = drawn(&pointed, CacheHit::Environment, "pointed");
+    let lit = drawn(&pointed, CacheHit::Patch, "pointed");
     assert_ne!(lit.color, cold.color, "the pointed object lights");
     drawn(&pointed, CacheHit::Full, "pointed again");
     let mut moving = Highlights::default();
     moving.moving.insert(shown);
-    drawn(&moving, CacheHit::Environment, "moving");
+    drawn(&moving, CacheHit::Patch, "moving");
     drawn(&moving, CacheHit::Full, "moving again");
-    let back = drawn(&none, CacheHit::Environment, "none again");
+    let back = drawn(&none, CacheHit::Patch, "none again");
     assert_eq!(
         back, cold,
         "clearing the highlights draws the lot as before"

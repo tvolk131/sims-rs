@@ -136,7 +136,9 @@ fn partial_tier2_restore_and_deferred_pan_match_full_restore_byte_for_byte() {
         prev_full_rects = vec![char_rect];
     }
 
-    // 3. Highlight transition hits Tier-1 and matches full restore byte-for-byte.
+    // 3. A highlight transition patches the Tier-2 surface, restores what
+    //    it patched and what was dirty, and matches a full restore
+    //    byte-for-byte.
     let shown = (0..800 * 600)
         .filter_map(|i| full_canvas.id_at(i % 800, i / 800))
         .find(|id| world.objects[id].person.is_none())
@@ -169,7 +171,12 @@ fn partial_tier2_restore_and_deferred_pan_match_full_restore_byte_for_byte() {
         &pointed,
         &mut full_canvas,
     );
-    assert_eq!(partial_cache.last_hit(), CacheHit::Environment);
+    assert_eq!(partial_cache.last_hit(), CacheHit::Patch);
+    assert_eq!(full_cache.last_hit(), CacheHit::Patch);
+    assert!(
+        !partial_cache.last_restore_was_partial(),
+        "a patch stands in for a full repaint"
+    );
     assert_eq!(partial_canvas, full_canvas, "highlight transition");
 
     // 4. Consecutive pan misses (jumps too far to scroll) defer snapshots

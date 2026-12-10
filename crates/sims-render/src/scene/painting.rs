@@ -143,7 +143,7 @@ pub(crate) fn paint_lot_with_env_hook(
     record_view: bool,
     highlights: &Highlights,
     after_level1_env: impl FnMut(&Canvas, Stats, Option<&ViewDependence>),
-) -> (Stats, Option<ViewDependence>) {
+) -> (Stats, Option<ViewDependence>, LotTail) {
     paint_with_precomputed(
         world,
         lot,
@@ -185,7 +185,7 @@ pub(crate) fn paint_lot_from_env(
     env_stats: Stats,
     env_view: Option<&ViewDependence>,
     highlights: &Highlights,
-) -> (Stats, Option<ViewDependence>) {
+) -> (Stats, Option<ViewDependence>, LotTail) {
     let mut painter = Painter::new(
         world,
         lot,
@@ -215,7 +215,8 @@ pub(crate) fn paint_lot_from_env(
         painter.objects(2, &cut2);
     }
     painter.flush_commands();
-    (painter.stats, painter.view.take())
+    let tail = LotTail::all(&mut painter);
+    (painter.stats, painter.view.take(), tail)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -238,7 +239,7 @@ pub(super) fn paint_with_precomputed(
     record_view: bool,
     highlights: &Highlights,
     mut after_level1_env: impl FnMut(&Canvas, Stats, Option<&ViewDependence>),
-) -> (Stats, Option<ViewDependence>) {
+) -> (Stats, Option<ViewDependence>, LotTail) {
     let time_of_day = world.globals.get(4).copied().unwrap_or(lot.time_of_day);
     let house = world.globals.get(10).copied().unwrap_or(0);
     canvas.clear(background(time_of_day, house));
@@ -267,7 +268,8 @@ pub(super) fn paint_with_precomputed(
         }
     });
     painter.flush_commands();
-    (painter.stats, painter.view.take())
+    let tail = painter.take_tail();
+    (painter.stats, painter.view.take(), tail)
 }
 
 impl Painter<'_> {
@@ -296,6 +298,7 @@ impl Painter<'_> {
             }
             self.trims(level, &corners);
             if level == 1 {
+                self.tail_from = self.commands.len();
                 after_level1_env(self);
             }
             self.objects(level, &cut);

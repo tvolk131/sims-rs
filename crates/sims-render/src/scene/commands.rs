@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SpriteRef {
     Floor(u16, usize),
     PoolTile(u8, usize),
@@ -37,7 +37,7 @@ impl SpriteRef {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RowLight {
     Flat(Light),
     FloorPools {
@@ -48,7 +48,7 @@ pub(super) enum RowLight {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RowDepthMode {
     Floor {
         base_d: i32,
@@ -63,7 +63,7 @@ pub(super) enum RowDepthMode {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WallLight {
     Flat(Light),
     WallPools {
@@ -75,7 +75,7 @@ pub(super) enum WallLight {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WallDepthMode {
     Straight {
         anchor: Anchor,
@@ -137,7 +137,7 @@ pub(super) enum RowBuffer {
     Only,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SpriteShading {
     Flat(Light),
     Blocked,
@@ -145,13 +145,14 @@ pub(super) enum SpriteShading {
     Pointed,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PixelDepthMode {
     Flat(i32),
     Sprite(Anchor),
     Trim { anchor: Anchor, left: i32 },
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) enum DrawCmdKind {
     GrassTile {
         view: [i32; 2],
@@ -234,6 +235,7 @@ pub(super) enum DrawCmdKind {
     },
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct DrawCmd {
     pub(super) y0: usize,
     pub(super) y1: usize,
@@ -300,7 +302,7 @@ pub(super) enum ResolvedCmdKind<'a> {
         depth: WallDepthMode,
     },
     WallLeftovers {
-        pixels: Vec<([i32; 2], [u8; 3])>,
+        pixels: &'a [([i32; 2], [u8; 3])],
         depth: WallDepthMode,
     },
     DepthSprite {

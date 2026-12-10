@@ -326,7 +326,7 @@ pub(super) fn rasterize_band(
                 }
             }
             ResolvedCmdKind::WallLeftovers { pixels, depth } => {
-                for &([sx, sy], rgb) in pixels {
+                for &([sx, sy], rgb) in pixels.iter() {
                     band.plot_wall_pixel(sx, sy, depth.at(depth_table, sx, sy), rgb);
                 }
             }
