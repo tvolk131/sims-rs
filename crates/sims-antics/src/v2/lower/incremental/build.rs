@@ -314,6 +314,16 @@ impl IncrementalV2Base {
 
     fn resolve_preamble_uncached(&self, preamble: &str) -> Option<CachedPreamble> {
         let parsed_pre = parse_v2_for_lowering(preamble, false).ok()?;
+        // The trial desugars against the base's cursor parameters, whose guards of
+        // `temp_bindings` (a callable named `random`, `Rel` or a `std::rel` try helper of the
+        // file's own) the preamble's imports and `extern mod` blocks feed: one that changes them
+        // builds in full (`use std::rel::try_lifetime as try_daily;`).
+        let parsed_old = parse_v2_for_lowering(&self.preamble, false).ok()?;
+        if crate::v2::cursor::FileGuards::of(&parsed_pre)
+            != crate::v2::cursor::FileGuards::of(&parsed_old)
+        {
+            return None;
+        }
         if !parsed_pre
             .uses
             .iter()
