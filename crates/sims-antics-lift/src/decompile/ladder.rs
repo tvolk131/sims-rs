@@ -812,6 +812,12 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // An index binding that only feeds the stack object's sprite flags, as the literal index
+    // (v3.3 Wave 7I-2): before the `let` folds and `mut` is settled.
+    let (text, recompiled, checks) = model.sprite_indexes(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.let_branch_inits(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));

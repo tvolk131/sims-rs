@@ -356,9 +356,10 @@ fn shared_tails_keep_the_comments_before_them() {
 }
 
 #[test]
-fn function_cells_tested_above_zero_stay_scoped_and_cost_nothing_else() {
-    // `x.has_function[N]` is the test `!= 0`; `> 0` differs for a negative cell, so it
-    // keeps its scope spelling, and the rest of the tree lifts as before.
+fn function_cells_tested_above_zero_read_the_word_and_cost_nothing_else() {
+    // `x.has_function[N]` is the test `!= 0`; `> 0` differs for a negative cell, so it is
+    // never the bare cell: it reads the word, `x.has_function[N] as i16 > 0` (v3.3 Wave 7I-2)
+    // where its handle is known, and the rest of the tree lifts as before.
     let source = wrap_tree(
         "#[bhav(id = 4300, args = 1, locals = 3)] fn go(&mut self, lot: &Lot)",
         r#"
@@ -388,7 +389,16 @@ fn function_cells_tested_above_zero_stay_scoped_and_cost_nothing_else() {
     for behavioral in [false, true] {
         let lifted = lift_source(source, behavioral);
         let go = tree(&lifted, 4300);
-        lacks(go, &["has_function"]);
+        // Behavioral spells the cell as the word; strict keeps this loop's body raw (its
+        // cursor step stays `unsafe`), test and all. Never the bare `bool` cell.
+        let (word, raw) = if behavioral { (1, 0) } else { (0, 1) };
+        assert_eq!(
+            go.matches("has_function[19] as i16 > 0").count(),
+            word,
+            "{go}"
+        );
+        assert_eq!(go.matches("has_function").count(), word, "{go}");
+        assert_eq!(go.matches("scope(35, 19)").count(), raw, "{go}");
         assert!(go.matches("raw {").count() <= 1, "{go}");
     }
 }

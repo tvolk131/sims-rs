@@ -83,7 +83,8 @@ pub(super) fn split_bit_call<'a>(text: &'a str, method: &str) -> Option<(&'a str
 }
 
 /// Whether `text` is one comparison of two operands (`a op b` or `a.has_bit(b)`, nothing else at
-/// the top level), the form `expr(.., pad4:)` takes.
+/// the top level), the form `expr(.., pad4:)` takes. The left operand may be a word read as
+/// `i16` (`h.has_function[N] as i16 > 0`, v3.3 Wave 7I-2).
 pub(super) fn is_plain_compare(text: &str) -> bool {
     if let Some((lhs, _)) = split_bit_call(text, "has_bit") {
         return !lhs.starts_with('!');
@@ -102,6 +103,10 @@ pub(super) fn is_plain_compare(text: &str) -> bool {
         }
     }
     parts.push(&text[start..]);
+    let parts = match parts.as_slice() {
+        [a, "as", "i16", rest @ ..] => [&[*a][..], rest].concat(),
+        _ => parts,
+    };
     matches!(
         parts.as_slice(),
         [a, op, b] if !a.is_empty()
@@ -298,11 +303,13 @@ pub(super) fn builtin_local(s: &Stmt, wave2: bool, wave3: bool) -> Option<u16> {
         return Some(u16::from(*i));
     }
     match unpadded(prim) {
+        // Only a `NearLocal` search (flag bit 0) reads its byte 1 as a local; under any other
+        // flags the byte is a pad (v3.3 Wave 7I-2).
         PrimitiveCall::FindLocation {
             local: LocalRef::Index(i),
             flags,
             ..
-        } if flags & 1 != 0 || *i != 0 => Some(u16::from(*i)),
+        } if flags & 1 != 0 => Some(u16::from(*i)),
         // Mode 9 reads a local; the `dest:` of an `if` or a statement may be one. A loop's
         // is not counted: as a `for`, v2 gives the cursor its own slot.
         PrimitiveCall::SetToNext {

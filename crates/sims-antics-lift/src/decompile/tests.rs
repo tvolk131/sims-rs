@@ -24,6 +24,7 @@ mod wave7f_arith;
 mod wave7g2_first;
 mod wave7h2_invert_tail;
 mod wave7h3_live_ranges;
+mod wave7i2_raw_killers;
 
 fn tree(instructions: &[(u16, u8, u8, [u8; 8])]) -> BhavChunk {
     let mut t = BhavChunk::new(

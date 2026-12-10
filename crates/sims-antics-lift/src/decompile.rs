@@ -97,6 +97,7 @@ mod restore;
 mod rewrites;
 mod sounds;
 mod spelling;
+mod sprite_indexes;
 mod strings;
 mod table;
 mod temps;
