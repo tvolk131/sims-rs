@@ -12765,6 +12765,8 @@ through their public interfaces only; the simulation never depends on it.
       `untyped_engine_field` holds it in `UNPROPOSED_OBJECT_WORDS` until
       the lift writes it (proposing it now changes 54 behavioral and 46
       strict files under `--fix`).
+      (Batch 72: #931 released it; the lift writes 72 behavioral and 65
+      strict `self.object_version` sites.)
     - `p = q;` between two `mut` cursor handles already builds no
       `stack_obj := stack_obj;` node (#897's residual); a test pins it.
     - 2,382 / 2,382 files and 81 / 81 PACK hashes identical; one Sol
@@ -12859,8 +12861,274 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
     and the open-pack save slot key `open-pack:v8:` are unchanged across
     the batch.
+- **Done (Batch 72 — Roadmap Batch 71, `.antics` v3.3 Waves 6I, 7B-1, 7C-1, 7B-2, 7C-3, 7C-2, 7D-2 and 7D-1: `let x = if` / `match` Initializers, Person `self` Words, `Rel` Value Forms, `#[stack_obj]` Object Arguments, `Option` Tree Returns, Common Tails and a Cursor-Observation Check, #925–#933):**
+  - **Roadmap Batch 71 (#925, `e322a2819`; no ADR):** the Batch 71 entry
+    above.
+  - **Batch-wide bounds:** only the `sims-antics*` crates and their ADRs
+    change. The compiler waves (#927, #928, #930, #933) change no
+    output: the IFF, WAV, PACK and `.air` bytes of all 2,382 files of
+    the corpus they were measured on and of the open pack (81 / 81 PACK
+    hashes) stay main's, and `check-corpus` keeps 0 failures. The lift
+    and lint waves (#926, #929, #931, #932) each relift all 1,191
+    objects (v94-6h → v95-6i → v96-7b2 → v97-7c2 → v98-7d). Each keeps
+    behavioral at 26,206 / 26,206 proven (0 inconclusive, omitted or
+    different) and strict at 26,195 proven (10 inconclusive, 1
+    omitted, 0 different), `check-corpus` at 0 failures and 0 `--fix`
+    diffs, and the open pack byte-identical with 604 / 604 tests and 0
+    `verify` violations. Every wave had one review round.
+  - **`.antics` v3.3 Wave 6I: `let x = if` / `let x = match`
+    initializers (#926, `6ff73b462`,
+    `docs/decisions/20261209-antics-v3-3-wave6i-let-if-match-init.md`):**
+    - A lifter text pass (`let_branch_inits`, the end of
+      `finish_finalize_lift`, before `with_needed_mut`) folds an
+      uninitialized `let [mut] x: T;` (a `#[temp(k)]` or same-line
+      `#[slot(N)]` attribute kept; no `#[param(N)]` alias) followed
+      directly by an `if` chain ending in a plain `else`, or a `match`
+      of at least two arms, into `let x = if ..;` / `let x = match ..;`.
+      Every arm is one plain `x = v;` (no `#[pad4]`, `v` not naming
+      `x`), one diverging statement, or one nested `if` / `match` that
+      folds the same way (one level); at least one arm is a value, and
+      no head names `x`.
+    - Left written out: an arm with more than its assignment, a
+      self-read, a missing `else`, every arm diverging, any comment in
+      the range, and a bare nested arm (`0 => if ..`, which neither
+      corpus writes). `mut` is dropped and given back per fold by the
+      mutability check; `: T` is dropped only when the values type the
+      binding without it, else a second round keeps it.
+    - Gated by `keep_joint` (24 builds per round): same bytes and no
+      gating lint growth; in behavioral mode the folds no byte trial
+      kept go through `behavioral_fixes`.
+    - v94-6h → v95-6i: behavioral `let x = if` 35 → 192, `let x =
+      match` 39 → 47, uninitialized `let x: T;` 8,408 → 8,243, lines
+      −523; strict 15 + 5 folds, all `#[slot(N)]` (uninitialized 15,843
+      → 15,823, lines −92); warnings unchanged (7,013 / 8,399).
+    - **Left:** 25 of the 26 strict sites are in layout-kept trees,
+      where `temp[k] = if ..` takes the copying form; 12 behavioral
+      sites (11 `#[temp]`, 1 plain) build other bytes in both forms and
+      their proofs do not hold.
+    - The review's comment, `mut` and keyword-named-binding findings
+      were fixed; bare nested arms were left.
+  - **`.antics` v3.3 Wave 7B-1: compiler ergonomics (#927, `f7f096a68`,
+    `docs/decisions/20261209-antics-v3-3-wave7b1-compiler-ergonomics.md`):**
+    - In an `ObjectSelf` tree of a person object (`OBJECT_TYPE == 2`),
+      `self.<person word>`, `self.motive.x`, `self.skill.x` and
+      `self.personality.x` resolve to `my.person[N]` / the `my.` groups
+      (same bytes as `unsafe { me.person[N] }`). States and object data
+      words keep precedence (a state named like a group keeps
+      `self.skill.x` an error); strict enums still refuse arithmetic; a
+      non-person object still refuses person words on `self`.
+    - Builtins: `is_using_stack_obj()` / `is_using_stack_obj(person)`
+      (Test Sim Interacting With, opcode 37; refused in a non-person
+      object's own tree, from any lifecycle hook that reaches it, and on
+      a person that is statically none; read-only for a Sim tree);
+      `take_interface_events()` / `release_interface_events()` (opcode
+      10, modes 0 and 1); and `Headline::local(x)` on an object-typed
+      local (same operand as an `i16` local).
+    - `Rel` value forms, statement-level desugars to the out-parameter
+      statements: `let x = Rel::..().get();`, `x = Rel::..().get();`,
+      `let x = Rel::..().try_get()?;` (error exit in a tree body,
+      `None` in an `Option` helper, refused in any other helper), `let
+      Some(x) = Rel::..().try_get() else { .. };` and `if let Some(x) =
+      ..try_get() { .. } else { .. }`. `get()` keeps its scratch copy
+      where an argument names the binding, the binding is named `Rel`,
+      the binding is not an `i16`, or the object stages calls in the
+      copying form (`copy_staging`); the `try_get()` forms are refused
+      where Rust's scoping would disagree.
+    - Byte-identical on all 2,382 v95-6i files; the corpus writes none
+      of the new forms yet. One Sol round's seven findings fixed with
+      regression tests (among them a numbered raw jump moved by a
+      dropped copy, and a hook reaching `is_using_stack_obj()`).
+    - **Dropped:** names for person words 9, 4 and 74 and new names for
+      object `data[1]` and person `[65]` (§2.2); the dead-operand forms
+      of four primitives (§3.3); value forms of `std::rel`'s `try_*`
+      helpers, `Anim::..().play(&mut x)`, `SetToNext` `while let` / `if
+      let`, and assignments to other places (§4.2).
+  - **`.antics` v3.3 Wave 7C-1: compiler `unsafe` killers (#928,
+    `71d7bc91b`,
+    `docs/decisions/20261209-antics-v3-3-wave7c1-unsafe-killers.md`):**
+    - In a tree's own body (not a Sim tree, guard, inline helper or
+      hook), a call at the root of a statement (under `!`, `?` or
+      `unsafe`) may pass any object value as its `#[stack_obj]`
+      argument; it is rewritten to `stack_obj = X;` and the call passing
+      the cursor (same bytes, no scratch local). Refused where the
+      argument or another operand calls or reads the cursor or a
+      handle, a handle in scope is read afterwards, the call is nested,
+      in a `while` condition or staged by `temps(..)`. Slots resolve per
+      scope, and every cursor analysis sees the move.
+    - `-> Option<T>` tree returns: `Some(v)` needs no write capability
+      (its payload escapes as a returned value does), `return
+      Some(random(n));` draws into the return word, and `return Some(p)`
+      keeps a Sim walk in cursor mode. A probe rewriting 315 behavioral
+      and 388 strict `-> bool` trees built every rewritten tree's
+      original bytes.
+    - `try_lock()?` follows `try_get()?`: refused in a helper returning
+      no `Option` and in an `Option` tree's body (closing 7B-1's
+      alignment follow-up).
+    - Byte-identical on all 2,382 v95-6i files; one Sol round: five
+      findings fixed with tests, the two byte changes for sources
+      outside the corpus kept, and the imported-`extern mod` slot gap
+      recorded.
+    - **Dropped:** `match` on an object's GUID (opcode 32 is also true
+      for the multi-tile master's GUID and faults on a missing object);
+      typed `generic_call(GenericRoutine::..)` staging (several routines
+      read and write the temps; a partial staging is lift folding).
+  - **`.antics` v3.3 Wave 7B-2: behavioral lifter pads, pins,
+    declaration sinks and labelled blocks (#929, `f222b548a`,
+    `docs/decisions/20261209-antics-v3-3-wave7b2-lifter-pad-slot-sink.md`):**
+    - Behavioral only, kept per tree by `behavioral_fixes`; strict text
+      identical to v95-6i.
+    - `drop_pads` offers each pad clause left in an `Equivalent` tree
+      for deletion (an `Identical` tree keeps its pads); the checker
+      refuses a deletion whose byte the primitive reads.
+    - The bisection reads a failed joint build's error and splits only
+      the tree it names (a line counts only when all its tokens are one
+      tree's); the whole-declaration unpin offers only declarations
+      named nowhere else; a fused non-`i16` declaration keeps its type
+      and a local passed bare keeps `: i16`; a finding on a comment line
+      is the next token's tree's; a stale size `allow` becomes its note;
+      and a `separate_let_init` keeps one declaration, not the tree's.
+    - `scope_lets` also sinks a same-line `#[slot(N)]` pin, a
+      `#[temp(k)]` binding on the line before, and any one-word type,
+      landing before a cursor walk's reset or a cursor move `.on(o)` can
+      take; `label_blocks` rewrites `'b: { .. break 'b; .. }` guards to
+      `if` / `else` (joined with `&&`), outside `raw { }`, loops,
+      multi-line tests and bodies whose locals would leak.
+    - v95-6i → v96-7b2: pad clauses 235 → 33, pins 3,541 → 3,388,
+      uninitialized `let x: T;` 8,243 → 5,486, labelled blocks 1,279 →
+      900, `let x = if` 192 → 206, `let x = match` 47 → 56, lines
+      −6,019; walks 803 and `.on(o)` 3,397 after the coordinator's
+      narrow-landing fix (a first relift lost 22 walks); `raw { }` and
+      warnings unchanged.
+    - One Sol round's six findings (pads in strings, exponential label
+      recursion, first-token blame, raw-masked recursion, a pinned
+      `let` in a dedented body, a comment between pin and `let`) fixed
+      with tests.
+    - **Left:** the pins the checker refuses (mostly verifier limits:
+      `$Local` tokens and frame moves) or whose removal is a genuine
+      `uninitialized_local_read` / `separate_let_init`.
+    - **Dropped:** a larger bisection budget; fusing `separate_let_init`
+      growth in the unpin and dead-local passes; splitting a local's
+      live ranges; chasing `#[temp(k)]` declarations that only look far
+      from their uses.
+  - **`.antics` v3.3 Wave 7C-3: compiler `#[stack_obj]` follow-ups
+    (#930, `416968e41`,
+    `docs/decisions/20261209-antics-v3-3-wave7c3-compiler-stack-obj-followups.md`):**
+    - An imported `extern mod` keeps its `#[stack_obj]` slots (explicit,
+      aliased and glob imports, and imported traits' member blocks);
+      two declarations that disagree leave no slot, so the call fails
+      the arity check. The old one-argument spelling of an imported
+      slot-taking fn is refused; no corpus source imports one.
+    - A call that leaves out its object argument names the slot
+      (`lead` counts the Sim or contexts first), instead of failing on a
+      context in the type check.
+    - Condition positions (`if`, `if !`, `if let`, `let .. else`,
+      `return`, a tail) were already in place and are now pinned; a
+      handle read in the statement's own branches or a closure keeps
+      the move explicit (a branch that only assigns the handle is no
+      obstacle).
+    - Allocator fix (pre-existing since Wave 3C, found in review): a
+      condition that reads the moved cursor keeps it until the branch,
+      with the handle's restore inside the branch from a save taken
+      before the move; a restore needed right before a read of the
+      moved cursor is refused.
+    - `#[temp(k)]` forwarding audited, no change: the self-store
+      `temp[0] := temp[0]` of `f(x)` is by design
+      (`call_with_temps!(f(..))` is the store-free spelling).
+    - Byte-identical on all 2,382 v96-7b2 files; one Sol round (3 high,
+      4 medium, 1 low): seven fixed, one kept as a refusal.
+    - **Dropped:** moves for later `&&` / `||` operands and `while`
+      conditions (unsound); a first-operand rule (one corpus site, which
+      it would not cover). The 567 condition-position stores in
+      behavioral wait on the standard library's `extern` arity change.
+  - **`.antics` v3.3 Wave 7C-2: lifter and linter ergonomics and
+    `unsafe` killers (#931, `647eea0be`,
+    `docs/decisions/20261209-antics-v3-3-wave7c2-lift-ergonomics-and-unsafe.md`):**
+    - `object_version` leaves `UNPROPOSED_OBJECT_WORDS`, so
+      `untyped_engine_field` proposes it (byte-checked; closing the
+      Batch 71 queue item).
+    - In a file whose every input OBJD (overlays too) is a person, the
+      lift writes `me.person[N]` as `self.<word>` and `me.motive[..]`
+      as `self.motive.<name>` (one byte-checked group per tree); the
+      wave-2 spellings write 7B-1's builtins.
+    - New lint `prefer_rel_value` proposes the four `Rel` value forms
+      (unshadowed chain not reading `x`, no `.legacy()`, an unpinned
+      `i16` `let` for the declaration forms) as secondary proposals,
+      after every other group, since most are refused by the
+      object-wide `copy_staging`; the lift applies it and folds the
+      `let`.
+    - A tree whose exits store a value before `return true` becomes a
+      `#[ret(temp = k)] -> Option` tree when some call in the file tests
+      it; a slot a caller reads wins over a stored value.
+    - v96-7b2 → v97-7c2: behavioral `unsafe` blocks 27,290 → 26,957,
+      `raw { }` 869 → 804, `#[ret(temp = k)]` trees 279 → 405, `self.`
+      person words 0 → 1,143, `self.object_version` 0 → 72, `Rel` value
+      forms 0 → 10, pins 3,388 → 3,372, lines −1,135; strict `unsafe`
+      32,572 → 32,355, `raw { }` 11,305 → 11,283, `#[ret]` trees 154 →
+      259, person words 0 → 1,068, `object_version` 0 → 65, `Rel` value
+      forms 0. Behavioral identical / equivalent 2,399 / 23,807 → 2,391
+      / 23,815.
+    - One Sol round's five findings fixed with tests.
+    - **Dropped:** lift-side `#[stack_obj]` call-site arguments (8 of
+      4,413 sites call a slot-taking tree; the rest need the standard
+      library's `extern` arity change); `call_with_temps!` removal (5,588
+      behavioral sites; needs callee frame and caller mode changes);
+      7B-1's §3.2 raw builders (nothing left to spell); per-tree `Rel`
+      value forms (a compiler question, answered by #933).
+  - **`.antics` v3.3 Wave 7D-2: generalized `hoist_common_tail` and
+    verifier-backed common tails / `collapsible_if` (#932,
+    `2e95f6ecd`,
+    `docs/decisions/20261209-antics-v3-3-wave7d2-common-tail-and-collapsible-if.md`):**
+    - `hoist_common_tail` hoists any shared one-line last statement out
+      of an `if` chain ending in a non-empty `else` or a `match` with
+      `_`, anywhere in a block, when every other branch leaves the
+      chain. Left alone: a `let` or block tail, a tail naming a branch
+      binding or a block `const`, a commented tail, a branch left empty,
+      a bare body-tail `return;`, a chain in a guard scope, an `else`'s
+      only chain, and a test holding a block. Byte-checked, secondary;
+      `gates_lift_rewrites` no longer counts it.
+    - The lift's `final_common_tails` (before `let_branch_inits`) runs
+      byte-checked `common_tails` and `never_loops` rounds in both
+      modes, then up to 4 behavioral rounds through
+      `behavioral_fixes_gated`, where the joins a hoist exposes may grow
+      until the next round settles them.
+    - v97-7c2 → v98-7d, against the PR's own v97-7c2 relift (one more
+      line per file than #931's figure): shared-tail chains 1,098 → 649
+      behavioral and 2,158 → 1,583 strict, `&&` tests +116 / +75, `loop
+      {` 8,054 → 7,972 / 6,732 → 6,479, lines −4,257 / −2,787;
+      behavioral identical 2,391 → 2,395; every idiom floor met.
+    - One Sol round's six findings fixed with tests; one strict
+      expectation now lifts as an `else if` chain (still `Identical`).
+  - **`.antics` v3.3 Wave 7D-1: ordered post-allocation cursor check,
+    per-tree `Rel` copy staging dropped (#933, `b02866b5d`,
+    `docs/decisions/20261209-antics-v3-3-wave7d1-rel-per-tree-and-handles.md`):**
+    - After allocation places a handle's restores, an ordered walk
+      (`Skew`) of the rest of its list refuses any statement that may
+      observe the cursor (reads `stack_obj`, calls anything, holds raw
+      code) while it may hold the handle's object where the source holds
+      another; jumps out of the list, falling off its end, early exits
+      and guards' glue are checked against what observes the cursor
+      after them. It only refuses; no bytes change. This closes two
+      miscompiles (a step reading the moved cursor before assigning a
+      mutable handle, 7C-3's open item, and a read after a use on some
+      paths) and, from review, calls (pre-existing since Wave 3C), raw
+      operands and branches, jumps and guard glue.
+    - A bare handle in a closure already resolves to the handle on main
+      (7C-3's open item, not reproduced); tests pin it.
+    - Byte-identical on all 2,382 v97-7c2 files; one Sol round's six
+      findings fixed, plus a double walk that made 28 nested diverging
+      `let y = if ..` branches exponential.
+    - **Dropped:** per-tree `copy_staging` for `Rel::..().get()`. The
+      per-tree probe gains 33 of 332 behavioral sites (0 of 199 strict),
+      all in objects with a kept-layout tree, where it is unsound (a
+      kept-layout tree may read another tree's frame residue); the
+      sound per-tree gate reaches no `Rel` site and at most 3 value-`if`
+      sites.
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
+    and the open-pack save slot key `open-pack:v8:` are unchanged across
+    the batch.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–71):**
+  - **Closed parity waves (Batches 46–72):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -13109,6 +13377,28 @@ through their public interfaces only; the simulation never depends on it.
       `object_version` word. Wave 6H (#924): caller contexts and dead
       pinned locals, relifted as v94-6h (behavioral raw calls 1,364 →
       691, pins 5,515 → 3,541; 26,206 / 26,206 proven): all landed.
+    - **Batch 72:** `.antics` v3.3's readability waves, relifting all
+      1,191 objects v94-6h → v98-7d with behavioral parity held at
+      26,206 / 26,206 proven (strict at 26,195) in every relift: `let x
+      = if` / `match` initializers (#926; behavioral `let x = if` 35 →
+      207 by v98-7d); pads, pins, declaration sinks and labelled blocks
+      (#929; uninitialized `let x: T;` 8,408 → 5,484 by v97-7c2,
+      labelled blocks 1,279 → 898 and pins 3,541 → 3,372 by v98-7d);
+      person `self` words, typed builtins, `Rel` value forms,
+      `object_version` and wider `Option` tree returns in the lift and
+      lint (#931; behavioral
+      `raw { }` 869 → 804, `#[ret]` trees 279 → 405); and generalized
+      common tails with verifier-backed joins (#932; 449 behavioral and
+      575 strict shared tails hoisted). The compiler waves gave them the
+      spellings with zero byte change (#927, #928, #930): person `self`
+      words, `is_using_stack_obj`, the interface-event builtins, `Rel`
+      value forms, `#[stack_obj]` object arguments (imported `extern mod`
+      slots included), `Option` tree returns and `try_lock()?` aligned
+      with `try_get()?`; and fixed two cursor-allocation miscompiles
+      pre-existing since Wave 3C (#930's restore inside a branch, #933's
+      ordered `Skew` check, which refuses every cursor observer between
+      a restore and its use). Per-tree `Rel` copy staging was probed and
+      dropped (#933): all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -13280,8 +13570,9 @@ through their public interfaces only; the simulation never depends on it.
         hook relowering is a full-build refusal).
       - **Wave 7B (lift):** write the 140 `let x = f()?;` sites on
         `Option` trees as `let Some(x) = f() else { panic!() };`, then
-        give tree bodies Rust's `?`; write `object_version` and release
-        it from `UNPROPOSED_OBJECT_WORDS` (#921).
+        give tree bodies Rust's `?` (#921; still open after Batch 72).
+        `object_version` was released from `UNPROPOSED_OBJECT_WORDS`
+        and is written by the lift (Batch 72, #931, closed).
       - **Language:** `match` on an `Option` and `while let Some(v)`
         (helpers and trees), and `if !helper()` on a helper inlined in
         its loop form testing the flag instead of four nodes (#921).
@@ -13300,6 +13591,65 @@ through their public interfaces only; the simulation never depends on it.
         (jemalloc cut behavioral lift instructions 16%, #920); it needs
         a dependency and license entry, a C build and an MSVC
         alternative.
+    - **Queued from Batch 72's ADRs and PRs:**
+      - **Not to re-attempt (measured or proven unsound):** `match` on
+        an object's GUID over opcode 32 (true for a multi-tile master's
+        GUID too, and faults on a missing object, #928); typed
+        `generic_call(GenericRoutine::..)` staging (routines that read
+        and write the temps; partial stagings, #928); names for person
+        words 9, 4 and 74 (advertisement scales and a mixed bit field,
+        #927); new `i16` names for the raw arithmetic and bit-test sites
+        of object `data[1]` (`facing`) and person `[65]` (`gender_kind`),
+        whose strict enums refuse them by design (#927); names for dead
+        operand bytes (Find Location's local without flag bit 0, Create
+        Object's `0xff` filler, Animate Sim's event local without flag
+        0x20, `param[0]` in trees with no parameters, #927); value forms
+        of `std::rel`'s `try_*` helpers (not zero-scratch, names taken,
+        #927), `Anim::..().play(&mut x)` (an event sink, #927),
+        `SetToNext` `while let` / `if let` (the cursor state stays, #927)
+        and `Rel` reads assigned to other places (#927); moves for later
+        `&&` / `||` operands and `while` conditions, and a first-operand
+        rule for one site (#930); eliding `f(x)`'s self-store of a
+        forwarded `#[temp(k)]` (changes bytes; `call_with_temps!` is the
+        store-free spelling, #930); per-tree `Rel` `copy_staging` (the
+        33-site gain is unsound in kept-layout objects, and the sound
+        gate reaches no `Rel` site, #933); lift-side `#[stack_obj]`
+        call-site arguments and `call_with_temps!` removal as lift
+        spellings (header changes, #931); a larger unpin bisection
+        budget, fusing `separate_let_init` growth in the unpin and
+        dead-local passes, live-range splitting, and chasing `#[temp(k)]`
+        declarations that only look far from their uses (#929).
+      - **Compiler + standard library + lift:** give the `std` `extern`
+        declarations that read the caller's cursor a `#[stack_obj]`
+        parameter, with the lift writing the new arity in the same change
+        (#928, #930, #931: 4,413 cursor-passing call sites, and the 567
+        behavioral condition-position stores, wait on it); then the lift
+        writes 7C-1's spelling in the §4.1 positions (#930).
+      - **Compiler + lift:** `call_with_temps!` removal needs the callees'
+        frames and arguments changed, and every caller's call mode with
+        them (5,588 behavioral sites, 823 for the top callee; the staged
+        inputs are dead on entry in every sampled callee, #931).
+      - **Compiler:** reader-side precision for frame residue (which tree
+        formats which string, and a definite-assignment pass for
+        kept-layout trees) before `copy_staging` can be per tree;
+        `#[temp(k)]` and parameter targets of `get()` (135 behavioral
+        sites), `.on(o)` value forms (34) and the 3 value-`if` sites in
+        the 11 copy-staged objects (#933); a store-free forward of an
+        `Option` tree (#930); a more precise §4.2 check (a summary of
+        which trees read their cursor on entry, and of calls whose
+        arguments always run, #933); restores placed inside a step
+        instead of refused (changes bytes of sources that build today,
+        #933); one walk per statement in `mentions` / `reads_handle`,
+        which still walk a `let`'s diverging blocks twice on deep nested
+        `if` chains (#933); `SetToNext::..().first()` for the one-step
+        `if let`, and a zero-scratch `let Some(x) = h() else { .. }` on
+        an `Option` helper (#927).
+      - **Lint:** resolve imports in `params_in_unresolved_source`, so the
+        lint's cursor rules see an imported fn's slot (#930).
+      - **Lift:** the 12 behavioral `let x = if` sites that build other
+        bytes in both forms, and bare nested arms (#926); the pins the
+        checker refuses (verifier limits: `$Local` tokens, frame moves,
+        #929).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
