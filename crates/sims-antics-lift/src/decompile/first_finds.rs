@@ -23,8 +23,9 @@
 //! - **Both modes** then write the sites left with `#[stack_obj]`, kept where the object
 //!   builds the same bytes.
 //!
-//! A pinned site is kept only where `narrow_contexts` proposes no fewer `&` contexts (it reads
-//! the attribute's `stack_obj` as a use of the object). An `unsafe { }` block a site leaves
+//! A pinned site is kept only where `narrow_contexts` proposes no fewer `&` contexts (in a tree
+//! taking the cursor as a `#[stack_obj]` parameter it reads the attribute's `stack_obj` as a
+//! use of the object; v3.3 Wave 7H-2 made it skip the attribute elsewhere). An `unsafe { }` block a site leaves
 //! naming no raw register is unwrapped with it. The pass
 //! is kept only where the file reaches the cursor through no more `unsafe` blocks and no more
 //! raw `stack_obj` words than before ([`super::arith_lets::raw_cursor_uses`]).
@@ -947,9 +948,10 @@ pub(super) fn needless_some_mut(text: &str) -> Vec<Rewrite> {
     out
 }
 
-/// How many `&mut` receivers and contexts `narrow_contexts` proposes as `&` in `text`. The
-/// rule reads the word `stack_obj` as a use of the object, so a `#[stack_obj]` site may keep a
-/// receiver `&mut self` that the reset and the step left narrowable.
+/// How many `&mut` receivers and contexts `narrow_contexts` proposes as `&` in `text`. In a
+/// tree taking the cursor as a `#[stack_obj]` parameter the rule reads the attribute's
+/// `stack_obj` as a use of the object, so a pinned site there may keep a receiver `&mut self`
+/// that the reset and the step left narrowable.
 pub(super) fn narrowings(text: &str) -> Option<usize> {
     sims_antics_lint::lint_v2_narrow_contexts(text, "decompiled.antics")
         .ok()

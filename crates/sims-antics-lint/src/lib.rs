@@ -853,6 +853,11 @@ struct FileLinter<'a> {
     /// The lift's context-narrowing mode (`LintMode::NarrowContexts`): the only one that
     /// proposes `narrow_contexts`.
     narrow_contexts: bool,
+    /// Whether `hoist_common_tail` may invert a test whose `then` is the shared tail. Off in
+    /// the lift's early hoist mode (`LintMode::CommonTailHoists`): an inversion there runs
+    /// before the passes that bind temps and write `first()` finds, and can cost them their
+    /// sites, so inversions wait for the final common-tail rounds.
+    invert_tails: bool,
     /// The lift's cursor-target mode (`LintMode::CursorTargets`): the only one that proposes
     /// `cursor_target`.
     cursor_targets: bool,

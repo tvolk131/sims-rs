@@ -338,9 +338,10 @@ fn a_quarantine_a_first_find_empties_is_unwrapped() {
 }
 
 #[test]
-fn a_pinned_site_can_cost_a_narrowed_receiver() {
-    // `narrow_contexts` reads the attribute's `stack_obj` as a use of the object: the pass
-    // counts its proposals before and after (one tree of the strict relift).
+fn a_pinned_site_keeps_a_narrowed_receiver() {
+    // `narrow_contexts` reads no `#[stack_obj]` as a use of the object (v3.3 Wave 7H-2): the
+    // pinned spelling narrows what the reset and the step did (one tree of the 7G-2 strict
+    // relift, which once lost its `&self` to the attribute).
     let raw = object(
         "        let mut obj: Object = 0;
         if !SetToNext::guid(0x0000_0042).step(&mut obj) {
@@ -351,11 +352,9 @@ fn a_pinned_site_can_cost_a_narrowed_receiver() {
     );
     let pinned = rewritten(&raw, Spelling::Pinned);
     assert!(pinned.contains("#[stack_obj]"), "{pinned}");
-    let (before, after) = (narrowings(&raw), narrowings(&pinned));
-    assert!(
-        before.is_some_and(|b| after.is_some_and(|a| a < b)),
-        "{before:?} {after:?}"
-    );
+    let before = narrowings(&raw);
+    assert!(before.is_some_and(|b| b > 0), "{raw}");
+    assert_eq!(narrowings(&pinned), before, "{pinned}");
 }
 
 #[test]

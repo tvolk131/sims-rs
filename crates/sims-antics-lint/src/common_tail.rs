@@ -103,12 +103,19 @@ impl FileLinter<'_> {
         let tail_text = tail_text.to_owned();
         let mut ends: Vec<BranchEnd> = Vec::new();
         let mut shared: Option<&V2Stmt> = None;
+        // `if c { T } else { B; T }`, written `if !c { B } T`.
+        let mut invert = false;
         for (k, (l, body)) in lasts.iter().zip(&bodies).enumerate() {
             match &l.line {
                 Some((from, to, t)) if *t == tail_text => {
-                    // Only a `match` arm or the last `else` may be left empty.
+                    // Only a `match` arm or the last `else` may be left empty; the `then` of
+                    // a plain `if c { T } else { B; T }` goes with its test inverted.
                     if body.len() == 1 && !is_match && k + 1 != bodies.len() {
-                        return;
+                        if !self.invert_tails || k != 0 || bodies.len() != 2 || bodies[1].len() < 2
+                        {
+                            return;
+                        }
+                        invert = true;
                     }
                     ends.push(BranchEnd::Tail {
                         from: *from,
@@ -133,6 +140,20 @@ impl FileLinter<'_> {
         let Some(at) = self.token_at(stmt_span(s)) else {
             return;
         };
+        // An `if`'s block is the first `{` after its test: a test holding a block of its own
+        // (`if x == unsafe { .. } {`) is read wrong, so the `then` body must sit in it.
+        if let V2Stmt::If { then_body, .. } = s {
+            let inside = self.head_brace(at).is_some_and(|open| {
+                let first = then_body
+                    .first()
+                    .and_then(|st| self.token_at(stmt_span(st)));
+                let close = self.closing_brace(open);
+                first.is_some_and(|f| f > open && close.is_some_and(|c| f < c))
+            });
+            if !inside {
+                return;
+            }
+        }
         let Some(start) = self.offset(self.tokens[at].span) else {
             return;
         };
@@ -162,6 +183,16 @@ impl FileLinter<'_> {
         }
         let hoisted = format!("\n{pad}{tail_text}");
         let mut edits = Vec::new();
+        if invert {
+            // The test `!c`, as plain as `c` itself.
+            let V2Stmt::If { cond, .. } = s else {
+                return;
+            };
+            let Some(test) = self.inverted_test(cond, at) else {
+                return;
+            };
+            edits.push(test);
+        }
         let mut inserted = false;
         for (k, (branch_end, body)) in ends.iter().zip(&bodies).enumerate() {
             let BranchEnd::Tail { from, to } = *branch_end else {
@@ -177,7 +208,19 @@ impl FileLinter<'_> {
             }
             // The branch held only the tail. Its `}` is on the next line.
             let brace = to + 1 + self.source[to + 1..].find('}').unwrap_or(0);
-            if is_match {
+            if invert && k == 0 {
+                // `if c {\n    T\n} else {` is `if !c {`: the `then` and the `else {` go,
+                // the `else`'s statements left in the `if`.
+                let gap = format!("\n{pad}}} else {{");
+                if !self.source[..from].ends_with("{\n") || !self.source[to..].starts_with(&gap) {
+                    return;
+                }
+                edits.push(TextEdit {
+                    start: from - 1,
+                    end: to + gap.len(),
+                    replacement: String::new(),
+                });
+            } else if is_match {
                 // `_ => {\n    X\n}` is `_ => {}`.
                 if !self.source[..from].ends_with("{\n") {
                     return;
@@ -263,6 +306,143 @@ impl FileLinter<'_> {
             return None;
         }
         Some((from, to))
+    }
+
+    /// The edit writing `!cond` in place of `cond`, the test of the `if` whose first token
+    /// is `at`, where `!cond` reads as plainly as `cond`: a comparison takes the opposite
+    /// operator (`==` / `!=`, `<` / `>=`, `<=` / `>`), `!x` is `x` (a parenthesized `x`
+    /// loses its parentheses), `x.is_some()` / `x.is_none()` swap, and a call, name, field
+    /// or path `x` is `!x`. `None` for any other test (`a && b`, `a || b`: no De Morgan, no
+    /// `!(..)`), an `if let`, or a test spread over lines or holding a comment.
+    fn inverted_test(&self, cond: &V2Expr, at: usize) -> Option<TextEdit> {
+        let open = self.head_brace(at)?;
+        let toks = self.tokens.get(at + 1..open)?;
+        if toks.is_empty()
+            || toks.iter().any(|t| {
+                matches!(&t.kind, TokenKind::Ident(w) if w == "let" || w == "if" || w == "match")
+                    || matches!(t.kind, TokenKind::LBrace | TokenKind::RBrace)
+            })
+        {
+            return None;
+        }
+        let from = self.offset(toks[0].span)?;
+        let to = from
+            + self
+                .source
+                .get(from..self.offset(self.tokens[open].span)?)?
+                .trim_end()
+                .len();
+        let text = self.source.get(from..to)?;
+        if text.contains('\n') || has_comment(text) {
+            return None;
+        }
+        // The kinds of the tokens outside every group.
+        let mut depth = 0i32;
+        let mut top: Vec<(usize, &TokenKind)> = Vec::new();
+        for (k, t) in toks.iter().enumerate() {
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+                _ if depth == 0 => top.push((k, &t.kind)),
+                _ => {}
+            }
+        }
+        let whole = |replacement: String| TextEdit {
+            start: from,
+            end: to,
+            replacement,
+        };
+        match cond {
+            V2Expr::Binary { op, .. } => {
+                let flip = flipped(*op)?;
+                let (old, new) = (binop_str(*op)?, binop_str(flip)?);
+                // The one comparison outside the groups is the test's own operator.
+                let ops: Vec<usize> = top
+                    .iter()
+                    .filter(|(_, kind)| {
+                        matches!(
+                            kind,
+                            TokenKind::EqEq
+                                | TokenKind::BangEq
+                                | TokenKind::Lt
+                                | TokenKind::LtEq
+                                | TokenKind::Gt
+                                | TokenKind::GtEq
+                                | TokenKind::AndAnd
+                                | TokenKind::OrOr
+                        )
+                    })
+                    .map(|(k, _)| *k)
+                    .collect();
+                let [k] = ops.as_slice() else {
+                    return None;
+                };
+                let start = self.offset(toks[*k].span)?;
+                self.source[start..].starts_with(old).then(|| TextEdit {
+                    start,
+                    end: start + old.len(),
+                    replacement: new.to_owned(),
+                })
+            }
+            V2Expr::Unary {
+                op: V2UnaryOp::Not, ..
+            } => {
+                let inner = text.strip_prefix('!')?.trim_start();
+                // `!(x)`: the group after the `!` is the whole operand (not `!(f)(a)`).
+                let group = at + 2;
+                let bare = match toks.get(1).map(|t| &t.kind) {
+                    Some(TokenKind::LParen)
+                        if syntax::group_close(
+                            self.tokens,
+                            group,
+                            &TokenKind::LParen,
+                            &TokenKind::RParen,
+                        ) == Some(open - 1) =>
+                    {
+                        inner.strip_prefix('(')?.strip_suffix(')')?.trim()
+                    }
+                    _ => inner,
+                };
+                Some(whole(bare.to_owned()))
+            }
+            // `Option`'s predicates, where no method of the file's own takes their name.
+            V2Expr::MethodCall { method, args, .. }
+                if args.is_empty()
+                    && (method == "is_some" || method == "is_none")
+                    && !self.tokens.windows(2).any(|w| {
+                        matches!(&w[0].kind, TokenKind::Ident(f) if f == "fn")
+                            && matches!(&w[1].kind, TokenKind::Ident(n) if n == "is_some" || n == "is_none")
+                    }) =>
+            {
+                let (old, new) = if method == "is_some" {
+                    (".is_some()", ".is_none()")
+                } else {
+                    (".is_none()", ".is_some()")
+                };
+                let start = from + text.strip_suffix(old)?.len();
+                Some(TextEdit {
+                    start,
+                    end: to,
+                    replacement: new.to_owned(),
+                })
+            }
+            V2Expr::Call { .. }
+            | V2Expr::MethodCall { .. }
+            | V2Expr::Ident(..)
+            | V2Expr::Field { .. }
+            | V2Expr::Path(..) => {
+                // One operand: nothing outside the groups but names, `::` and `.`.
+                top.iter()
+                    .all(|(_, kind)| {
+                        matches!(
+                            kind,
+                            TokenKind::Ident(_) | TokenKind::ColonColon | TokenKind::Dot
+                        )
+                    })
+                    .then(|| whole(format!("!{text}")))
+            }
+            _ => None,
+        }
     }
 
     /// The names on statement `st`'s line (its identifier tokens).
