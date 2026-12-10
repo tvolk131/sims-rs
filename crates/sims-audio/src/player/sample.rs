@@ -1,6 +1,6 @@
 //! A patch's samples as the player keeps them: decoded and shared, or,
 //! for an MP3, decoded by each voice as it plays; and the cache that
-//! keeps them within [`CACHE_BYTES`].
+//! keeps them within the store's budget ([`Samples::cache_bytes`]).
 //!
 //! None of this changes what is heard: an MP3 voice yields, frame for
 //! frame, the samples [`resample`] of the whole decoded file gives (see
@@ -9,13 +9,17 @@
 
 use super::*;
 use crate::mp3;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// How many bytes of samples a player's cache keeps (the HIT patches'
-/// and the ambience's each): decoded 16-bit samples, and an MP3's file.
-/// When a load takes it past this, the samples used longest ago go, as
-/// many as it takes. A note keeps its own samples, so letting them go
-/// stops no sound. Samples that did not load cost nothing and stay, so
-/// their fault is reported once.
+/// The bytes of samples a player keeps (the HIT patches' and the
+/// ambience's each) with a store that loads a file the same every time,
+/// as the install's does ([`Samples::cache_bytes`]): decoded 16-bit
+/// samples, and an MP3's file. When a load takes a cache past its budget,
+/// the samples used longest ago go, as many as it takes; the samples just
+/// loaded stay, even alone past the budget. A note keeps its own samples,
+/// so letting them go stops no sound. Samples that did not load cost
+/// nothing and stay, so their fault is reported once.
 pub const CACHE_BYTES: usize = 64 << 20;
 
 /// A sample file as a [`Samples`] store hands it to a player.
@@ -103,9 +107,11 @@ impl Sample {
 ///
 /// **Kept:** two things are only known once a voice has decoded the whole
 /// file. A file that fails to decode partway plays up to the failure (it
-/// would have had no samples), and one whose frames change rate or
-/// channels partway ends there (it would have been resampled at its last
-/// frame's rate). No file in the install does either.
+/// would have had no samples); its "no sample" fault is reported when a
+/// voice first reaches the failure, once for the loaded file. One whose
+/// frames change rate or channels partway ends there (it would have been
+/// resampled at its last frame's rate). No file in the install does
+/// either.
 #[derive(Debug)]
 pub(super) struct Mp3 {
     bytes: Arc<[u8]>,
@@ -119,6 +125,9 @@ pub(super) struct Mp3 {
     step: u128,
     /// Frames at [`RATE`].
     length: u64,
+    /// Whether a voice has found that the file fails to decode partway,
+    /// so its fault is reported once.
+    failed: AtomicBool,
 }
 
 impl Mp3 {
@@ -129,12 +138,7 @@ impl Mp3 {
         if info.rate == 0 || info.channels == 0 || info.frames == 0 {
             return Ok(None);
         }
-        let step = (u128::from(info.rate) << 32) / u128::from(RATE);
-        let length = (u128::from(info.frames) << 32).div_ceil(step.max(1));
-        let length = u64::try_from(length)
-            .ok()
-            .filter(|&f| usize::try_from(f).is_ok_and(|f| f <= RESAMPLE_LIMIT))
-            .ok_or(Unloaded::TooLong)?;
+        let (step, length) = resampled(info.rate, info.frames).ok_or(Unloaded::TooLong)?;
         Ok(Some(Self {
             bytes: Arc::clone(bytes),
             rate: info.rate,
@@ -142,6 +146,7 @@ impl Mp3 {
             frames: info.frames,
             step,
             length,
+            failed: AtomicBool::new(false),
         }))
     }
 
@@ -153,6 +158,22 @@ impl Mp3 {
     }
 }
 
+/// The step (source frames per output frame, 32.32 fixed point) and the
+/// length at [`RATE`] of `frames` frames at `rate`, as [`resample`] gives
+/// them: a file at [`RATE`] passes through, whatever its length; any other
+/// is None past [`RESAMPLE_LIMIT`] frames.
+fn resampled(rate: u32, frames: u64) -> Option<(u128, u64)> {
+    let step = (u128::from(rate) << 32) / u128::from(RATE);
+    if rate == RATE {
+        return Some((step, frames));
+    }
+    let length = (u128::from(frames) << 32).div_ceil(step.max(1));
+    let length = u64::try_from(length)
+        .ok()
+        .filter(|&f| usize::try_from(f).is_ok_and(|f| f <= RESAMPLE_LIMIT))?;
+    Some((step, length))
+}
+
 /// Output frames a [`Cursor`] resamples at a time beyond those asked
 /// for (about 46 ms), so it decodes and resamples in runs.
 const RUN: u64 = 1024;
@@ -162,7 +183,14 @@ const RUN: u64 = 1024;
 /// once, as [`resample`] does. Positions only move forward while it
 /// plays; one that moves back (a loop) decodes from the start again.
 pub(super) struct Cursor {
-    stream: Option<mp3::Stream>,
+    /// The decoder, until the file ends or fails. Its reader holds a
+    /// `dyn` source, which is not unwind safe; a panic mid-decode at worst
+    /// leaves this voice's stream in a bad state, never the player's
+    /// memory, so the player stays unwind safe as before.
+    stream: Option<AssertUnwindSafe<mp3::Stream>>,
+    /// Whether this voice found the file fails to decode partway, first
+    /// of its voices, and has not said so yet.
+    failed: bool,
     /// Decoded samples, interleaved, from decoded frame `decoded` on.
     source: Vec<i16>,
     decoded: u64,
@@ -183,7 +211,10 @@ impl std::fmt::Debug for Cursor {
 impl Cursor {
     pub(super) fn new(mp3: &Mp3) -> Self {
         Self {
-            stream: mp3::Stream::new(Arc::clone(&mp3.bytes)).ok(),
+            stream: mp3::Stream::new(Arc::clone(&mp3.bytes))
+                .ok()
+                .map(AssertUnwindSafe),
+            failed: false,
             source: Vec::new(),
             decoded: 0,
             samples: Vec::new(),
@@ -196,7 +227,9 @@ impl Cursor {
     fn fill(&mut self, mp3: &Mp3, first: u64, last: u64) -> bool {
         let channels = usize::from(mp3.channels);
         if first < self.base {
+            let failed = self.failed;
             *self = Self::new(mp3);
+            self.failed = failed;
         }
         let end = self.base + (self.samples.len() / channels) as u64;
         if last < end {
@@ -247,10 +280,20 @@ impl Cursor {
                     self.source.extend_from_slice(frame.samples);
                     end += (frame.samples.len() / channels) as u64;
                 }
-                _ => self.stream = None,
+                Err(_) => {
+                    self.failed |= !mp3.failed.swap(true, Ordering::Relaxed);
+                    self.stream = None;
+                }
+                Ok(_) => self.stream = None,
             }
         }
         end
+    }
+
+    /// Whether this voice is the first to find that the file fails to
+    /// decode partway; true once.
+    pub(super) fn take_failure(&mut self) -> bool {
+        std::mem::take(&mut self.failed)
     }
 
     /// One sample of output frame `frame`, which [`Cursor::fill`] made
@@ -296,10 +339,10 @@ impl Frames<'_> {
     }
 }
 
-/// Loaded samples by number, within [`CACHE_BYTES`]: the samples used
-/// longest ago go first. A number whose samples did not load is kept,
-/// costing nothing.
-#[derive(Debug, Default)]
+/// Loaded samples by number, within a budget of bytes (see
+/// [`CACHE_BYTES`]): the samples used longest ago go first. A number whose
+/// samples did not load is kept, costing nothing.
+#[derive(Debug)]
 pub(super) struct SampleCache {
     /// Samples (or why there are none) and when they were last used.
     entries: BTreeMap<u32, (Result<Sample, Unloaded>, u64)>,
@@ -307,9 +350,21 @@ pub(super) struct SampleCache {
     order: BTreeMap<u64, u32>,
     clock: u64,
     bytes: usize,
+    /// The budget: [`usize::MAX`] keeps every sample loaded.
+    limit: usize,
 }
 
 impl SampleCache {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            order: BTreeMap::new(),
+            clock: 0,
+            bytes: 0,
+            limit,
+        }
+    }
+
     pub(super) fn contains(&self, id: u32) -> bool {
         self.entries.contains_key(&id)
     }
@@ -326,14 +381,8 @@ impl SampleCache {
         Some(sample.clone())
     }
 
-    /// The samples of `id`, if they are here and loaded, leaving when
-    /// they were used.
-    pub(super) fn peek(&self, id: u32) -> Option<Sample> {
-        self.entries.get(&id)?.0.as_ref().ok().cloned()
-    }
-
     /// Keeps samples for `id`, letting the oldest others go while the
-    /// cache holds more than [`CACHE_BYTES`].
+    /// cache holds more than its budget.
     pub(super) fn insert(&mut self, id: u32, sample: Result<Sample, Unloaded>) {
         self.remove(id);
         self.clock += 1;
@@ -342,7 +391,7 @@ impl SampleCache {
             self.order.insert(self.clock, id);
         }
         self.entries.insert(id, (sample, self.clock));
-        while self.bytes > CACHE_BYTES {
+        while self.bytes > self.limit {
             match self.order.first_key_value() {
                 Some((_, &oldest)) if oldest != id => {
                     self.remove(oldest);
@@ -364,5 +413,27 @@ impl SampleCache {
     /// The bytes of the samples it holds.
     pub(super) fn bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_at_the_output_rate_passes_through_at_any_length() {
+        let long = RESAMPLE_LIMIT as u64 + 432;
+        assert_eq!(resampled(RATE, long), Some((1 << 32, long)));
+        let limit = RESAMPLE_LIMIT as u64;
+        assert_eq!(resampled(44_100, 2 * limit).map(|r| r.1), Some(limit));
+        assert_eq!(resampled(44_100, 2 * limit + 1), None);
+        let (step, length) = resampled(44_100, 1001).unwrap();
+        assert_eq!((step, length), (2 << 32, 501));
+        let pcm = Pcm {
+            rate: 44_100,
+            channels: 1,
+            samples: vec![0; 1001],
+        };
+        assert_eq!(resample(&pcm, RATE).unwrap().frames() as u64, length);
     }
 }

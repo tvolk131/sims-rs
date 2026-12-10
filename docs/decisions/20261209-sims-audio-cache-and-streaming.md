@@ -16,8 +16,9 @@
   and how long they are kept.
 
 `sims-game` needs no edit. Its player is a `Player<Arc<SoundFiles>>`,
-which gets the streaming path through a provided trait method. The public
-API only grows.
+which gets the streaming path and the cache bound through two provided
+trait methods. The public API only grows: `Player` stays `Send`, `Sync`,
+`UnwindSafe` and `RefUnwindSafe` (a test asserts it).
 
 ## Problem
 
@@ -141,16 +142,33 @@ exactly as before:
 - an MP3 whose header gives no rate, channels or frames;
 - MP3 bytes at a path that does not end in `.mp3`.
 
+A streamed file's length follows `resample` exactly. A file already at
+22,050 Hz passes through at any length. Any other rate is refused
+("too long") past `RESAMPLE_LIMIT` output frames.
+
+Each voice's decoder sits behind `AssertUnwindSafe`. The reader holds a
+`dyn` source that is not unwind safe. A panic mid-decode can at worst
+spoil that one voice's stream, not the player's memory.
+
 ### 3. A bounded, shared cache (`SampleCache`, `CACHE_BYTES` = 64 MB)
 
 The two caches (the HIT patches' and the ambience's) were each an
 unbounded map, and notes copied out of them. Each is now an LRU map of
 `Arc`-shared samples:
 
-- Its budget is `CACHE_BYTES`. That counts decoded samples at 2 bytes
-  each, and an MP3 at its file size.
+- Its budget comes from the store. A new provided method
+  `Samples::cache_bytes` returns None by default, which keeps every
+  sample, as before. A store whose `load` might not give the same samples
+  twice (one that hands each file over once, say) therefore plays as it
+  always did.
+- `SoundFiles`, `Arc<SoundFiles>` and `BTreeMap<String, Pcm>` load a path
+  the same way every time, so they return `CACHE_BYTES`. The budget
+  counts decoded samples at 2 bytes each, and an MP3 at its file size.
 - When an insert takes the cache past its budget, it lets go of the
   entries used longest ago. It never lets go of the entry just inserted.
+  A single sample larger than the whole budget is therefore kept alone
+  until the next load. The bound is soft by that one sample, which saves
+  decoding it again on every play.
 - A note holds its own `Arc`, so letting an entry go never cuts off a
   sound.
 - A sample that has been let go is loaded again, identically, the next
@@ -159,6 +177,10 @@ unbounded map, and notes copied out of them. Each is now an LRU map of
   still reported once.
 - Destroying a voice track drops its cache entry. The notes still using
   that entry keep their share. This replaces the old per-note `own` copy.
+- A patch queued on a note while it had no samples used to be looked up
+  in the cache at the handoff. It now gets its samples the moment they
+  next load. The cache may let them go before the handoff, and the note
+  still plays them.
 
 `Player::cached_bytes` reports the sum of both caches.
 
@@ -196,8 +218,11 @@ mix path. It is left as a possible follow-up.
 Some facts are only known once a voice has decoded the whole file:
 
 - **A file that fails to decode partway.** It now plays up to the
-  failure. On `main` it would have had no samples and logged "no sample"
-  when loaded.
+  failure. On `main` it would have had no samples. The same "no sample"
+  fault is still reported, once per loaded file, when the first voice
+  reaches the failure rather than at the load. Refusing to play the
+  prefix would mean decoding the whole file first, which is the cost this
+  record removes.
 - **A file whose frames change rate or channels partway.** It now ends
   there. On `main` it would have been resampled at its last frame's rate.
 
@@ -207,16 +232,30 @@ No MP3 in the install does either.
 
 - `player::streaming`:
   - A streamed MP3 plays bit-for-bit what the whole decoded file plays.
-    This holds at six pitches, for stereo and mono, and for MP3 bytes at
-    a non-MP3 path.
+    This holds at six pitches and through pitch changes mid-play, to the
+    file's end. It holds for stereo and mono, at 44,100, 48,000 and
+    32,000 Hz, and for MP3 bytes at a non-MP3 path.
   - Chaining to and from other patches and to itself.
-  - An MP3 that does not decode has no samples.
+  - Every one of these also runs with a 1-byte budget, so each load lets
+    go of every other sample while voices still play them or have them
+    queued. The output is unchanged.
+  - A queued patch with no samples, loaded since and then let go, still
+    plays at the handoff.
+  - An MP3 that does not decode has no samples. One that fails partway
+    plays its prefix and reports its fault once over two plays.
   - The cache lets the samples used longest ago go and reloads them
-    identically.
+    identically. A sample past the whole budget is kept alone. A store
+    with no budget, whose loads cannot be repeated, replays as before.
+  - `Player` keeps its thread and unwind safety.
+- `player::sample` (unit): the streamed length follows `resample`,
+  including the pass-through at 22,050 Hz.
 - `ambience`: a looping MP3 cell, streamed, matches the decoded one over
   8 s of loops.
-- `decoders`: hand-built noisy MPEG frames decode to noise, and their
-  header count equals their decoded count.
+- `decoders`:
+  - Hand-built noisy MPEG frames decode to noise, and their header count
+    equals their decoded count.
+  - `mp3::decode` of those frames at the three rates matches digests
+    taken from the decoder before this change (`ce636c154`).
 - `install_player` (needs the install): 20 s of the live-mode start,
   streamed, matches decoding up front. The faults are the same, and it
   holds at least 4 MB less in its cache.

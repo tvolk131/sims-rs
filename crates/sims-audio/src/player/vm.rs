@@ -489,6 +489,17 @@ impl<S: Samples> Player<S> {
                     return None;
                 }
             };
+            if let Ok(loaded) = &sample {
+                // Notes it was queued on while it had no samples play
+                // these, though the cache may let them go before then.
+                for note in &mut self.notes {
+                    if let Some((queued, next @ None)) = &mut note.queued
+                        && *queued == patch
+                    {
+                        *next = Some(loaded.clone());
+                    }
+                }
+            }
             self.cache.insert(patch, sample);
         }
         self.cache.get(patch)?.ok()

@@ -16,6 +16,15 @@ pub trait Samples {
     fn load_sample(&mut self, path: &str) -> Option<Loaded> {
         self.load(path).map(Loaded::Pcm)
     }
+
+    /// The bytes of samples a player keeps before it lets those used
+    /// longest ago go, to load them again when next played; None (unless
+    /// a store says otherwise) keeps every sample it loads. Only a store
+    /// that loads a path the same every time should give a budget, such
+    /// as [`CACHE_BYTES`].
+    fn cache_bytes(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// A sound file's bytes as [`Samples::load_sample`] hands them over.
@@ -35,6 +44,10 @@ impl Samples for SoundFiles {
     fn load_sample(&mut self, path: &str) -> Option<Loaded> {
         sample_of(self.get(path)?.read().ok()?)
     }
+
+    fn cache_bytes(&self) -> Option<usize> {
+        Some(CACHE_BYTES)
+    }
 }
 
 impl Samples for Arc<SoundFiles> {
@@ -46,11 +59,19 @@ impl Samples for Arc<SoundFiles> {
     fn load_sample(&mut self, path: &str) -> Option<Loaded> {
         sample_of(self.get(path)?.read().ok()?)
     }
+
+    fn cache_bytes(&self) -> Option<usize> {
+        Some(CACHE_BYTES)
+    }
 }
 
 impl Samples for BTreeMap<String, Pcm> {
     fn load(&mut self, path: &str) -> Option<Pcm> {
         self.get(path).cloned()
+    }
+
+    fn cache_bytes(&self) -> Option<usize> {
+        Some(CACHE_BYTES)
     }
 }
 

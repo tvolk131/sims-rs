@@ -16,6 +16,7 @@ impl<S: Samples> Player<S> {
         let events = event_owners(&modules, &order);
         let hit_lists = hit_lists(&modules, &BTreeMap::new());
         let registry = registry(&modules, &[]);
+        let limit = samples.cache_bytes().unwrap_or(usize::MAX);
         Self {
             modules,
             samples,
@@ -28,7 +29,7 @@ impl<S: Samples> Player<S> {
             station_lists: BTreeMap::new(),
             registry,
             station_patches: Vec::new(),
-            cache: SampleCache::default(),
+            cache: SampleCache::new(limit),
             globals: [0; 256 - GLOBALS as usize],
             threads: Vec::new(),
             note_off: BTreeMap::new(),
@@ -54,7 +55,7 @@ impl<S: Samples> Player<S> {
             held: BTreeSet::new(),
             voices: Vec::new(),
             ambient_patches: BTreeMap::new(),
-            ambient_cache: SampleCache::default(),
+            ambient_cache: SampleCache::new(limit),
             frame: 0,
             hit_clock: 1,
             ticked_at: None,
@@ -176,7 +177,8 @@ impl<S: Samples> Player<S> {
 
 impl<S: Samples> Player<S> {
     /// The bytes of samples its caches hold: the patches' and the
-    /// ambience's, each at most about [`CACHE_BYTES`].
+    /// ambience's, each within the store's [`Samples::cache_bytes`]
+    /// (beyond it only by the samples last loaded).
     pub fn cached_bytes(&self) -> usize {
         self.cache.bytes() + self.ambient_cache.bytes()
     }

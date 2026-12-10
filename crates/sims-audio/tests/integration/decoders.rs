@@ -478,6 +478,34 @@ fn writing_a_wav_whose_sizes_overflow_is_an_error() {
 }
 
 #[test]
+fn noisy_mp3_frames_decode_as_they_did_before_frames_were_streamed() {
+    // Digests of the samples the decoder gave before it decoded a frame
+    // at a time (origin/main at ce636c154), FNV-1a over little-endian
+    // samples.
+    let cases = [
+        (
+            (44_100, 20, false, 7),
+            (2, 46_080, 0xe471_a4bc_2de0_036e_u64),
+        ),
+        ((44_100, 20, true, 7), (1, 23_040, 0xa76d_345e_fcff_cf3b)),
+        ((48_000, 33, false, 5), (2, 76_032, 0xa7b6_a760_b790_d30f)),
+        ((32_000, 29, true, 9), (1, 33_408, 0x42d9_a5d8_f917_c9d6)),
+    ];
+    for ((rate, frames, mono, seed), (channels, samples, digest)) in cases {
+        let pcm = mp3::decode(&crate::common::noisy_mp3_at(rate, frames, mono, seed)).unwrap();
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in pcm.samples.iter().flat_map(|s| s.to_le_bytes()) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+        assert_eq!(
+            (pcm.rate, pcm.channels, pcm.samples.len(), hash),
+            (rate, channels, samples, digest),
+            "{rate} Hz"
+        );
+    }
+}
+
+#[test]
 fn noisy_mp3_frames_decode_to_noise() {
     for mono in [false, true] {
         let bytes = crate::common::noisy_mp3(20, mono, 7);
