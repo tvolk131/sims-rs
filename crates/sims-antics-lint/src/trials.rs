@@ -80,12 +80,19 @@ pub(super) fn verified(
     // Rewrites of other statements, and of other bodies, do not meet: each group member
     // then stands or falls as it would alone.
     // Secondary findings go in groups of their own, built after every other group (and its
-    // halves), so they never take a build another finding needs.
+    // halves), so they never take a build another finding needs. The joins of a branch
+    // written twice come after the other secondary findings: the lift gates its rewrites on
+    // the counts of those (`collapsible_if`, ...), which a join must not crowd out of the
+    // budget, and the lift writes the joins in passes of their own.
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let field = |p: &Pending| p.diag.rule == UNTYPED_ENGINE_FIELD;
-    let order = (0..pending.len())
-        .filter(|&i| !pending[i].secondary)
-        .chain((0..pending.len()).filter(|&i| pending[i].secondary));
+    let tier = |p: &Pending| match p.secondary {
+        false => 0,
+        true if [COLLAPSIBLE_DUPLICATE_ELSE, COLLAPSIBLE_SAME_ARMS].contains(&p.diag.rule) => 2,
+        true => 1,
+    };
+    let mut order: Vec<usize> = (0..pending.len()).collect();
+    order.sort_by_key(|&i| tier(&pending[i]));
     for i in order {
         let p = &pending[i];
         let clashes = |g: &Vec<usize>| {
@@ -101,7 +108,7 @@ pub(super) fn verified(
         };
         match groups
             .iter_mut()
-            .find(|g| !clashes(g) && pending[g[0]].secondary == p.secondary)
+            .find(|g| !clashes(g) && tier(&pending[g[0]]) == tier(p))
         {
             Some(g) => g.push(i),
             None => groups.push(vec![i]),
@@ -178,29 +185,32 @@ pub(super) fn verified(
     }
     kept.extend(joint);
     kept.sort_unstable();
-    // A verified outer `collapsible_if` covers every inner `if` in its contiguous chain (whose
-    // header starts strictly inside the outer header fix). Filtering descendants after
-    // `same_bytes` ensures a rejected outer proposal (e.g. `if true { ... }`) never hides valid
-    // inner collapses.
-    let kept_if_headers: Vec<(usize, usize)> = kept
-        .iter()
-        .filter_map(|&i| {
-            let p = &pending[i];
-            (p.diag.rule == COLLAPSIBLE_IF)
-                .then(|| p.fixes.first().map(|f| (f.start, f.end)))
-                .flatten()
-        })
-        .collect();
-    if !kept_if_headers.is_empty() {
+    // A verified outer `collapsible_if` (or `collapsible_duplicate_else`) covers every inner
+    // `if` of the same rule in its contiguous chain (whose header starts strictly inside the
+    // outer header fix). Filtering descendants after `same_bytes` ensures a rejected outer
+    // proposal (e.g. `if true { ... }`) never hides valid inner collapses.
+    for rule in [COLLAPSIBLE_IF, COLLAPSIBLE_DUPLICATE_ELSE] {
+        let kept_headers: Vec<(usize, usize)> = kept
+            .iter()
+            .filter_map(|&i| {
+                let p = &pending[i];
+                (p.diag.rule == rule)
+                    .then(|| p.fixes.first().map(|f| (f.start, f.end)))
+                    .flatten()
+            })
+            .collect();
+        if kept_headers.is_empty() {
+            continue;
+        }
         kept.retain(|&i| {
             let p = &pending[i];
-            if p.diag.rule != COLLAPSIBLE_IF {
+            if p.diag.rule != rule {
                 return true;
             }
             let Some(f) = p.fixes.first() else {
                 return true;
             };
-            !kept_if_headers
+            !kept_headers
                 .iter()
                 .any(|&(start, end)| start < f.start && f.start < end)
         });

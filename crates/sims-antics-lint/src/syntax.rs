@@ -394,7 +394,7 @@ pub(super) fn is_flat_logic_cond(e: &V2Expr, op: V2BinOp) -> bool {
     }
 }
 
-fn is_simple_logic_leaf(e: &V2Expr) -> bool {
+pub(super) fn is_simple_logic_leaf(e: &V2Expr) -> bool {
     match e {
         V2Expr::Binary {
             op: V2BinOp::And | V2BinOp::Or,

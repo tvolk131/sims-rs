@@ -88,12 +88,13 @@ impl Drop for LintMemoPause {
     }
 }
 
-/// [`sims_antics_lint::lint_v2_source`] of `text` as `decompiled.antics`, once per text in a
-/// [`LintMemoScope`] (a failed lint is not kept).
+/// [`sims_antics_lint::lint_v2_source_for_lift`] of `text` as `decompiled.antics` (the full
+/// lint, the joins of a branch written twice left to the common-tail rounds), once per text
+/// in a [`LintMemoScope`] (a failed lint is not kept).
 pub(super) fn lint_full(text: &str) -> sims_antics::error::Result<Vec<LintDiagnostic>> {
     let live = || LINT_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.paused == 0));
     if !live() {
-        return sims_antics_lint::lint_v2_source(text, "decompiled.antics");
+        return sims_antics_lint::lint_v2_source_for_lift(text, "decompiled.antics");
     }
     let kept = LINT_MEMO.with(|m| {
         let mut m = m.borrow_mut();
@@ -107,7 +108,7 @@ pub(super) fn lint_full(text: &str) -> sims_antics::error::Result<Vec<LintDiagno
     if let Some(diags) = kept {
         return Ok(diags);
     }
-    let found = sims_antics_lint::lint_v2_source(text, "decompiled.antics")?;
+    let found = sims_antics_lint::lint_v2_source_for_lift(text, "decompiled.antics")?;
     LINT_MEMO.with(|m| {
         if let Some(memo) = m.borrow_mut().as_mut()
             && memo.paused == 0

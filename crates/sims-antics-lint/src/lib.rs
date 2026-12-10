@@ -79,6 +79,7 @@ mod quarantine;
 mod random_value;
 mod range_loop;
 mod rel_value;
+mod same_branches;
 mod same_exit;
 mod slot_params;
 use quarantine::raw_register_place;
@@ -118,16 +119,17 @@ use directives::{Directives, stale_allows, unsuppressible_note};
 use draw_sites::{DrawSites, draw_sites};
 use engine::{CLOSED_DIRECTIONS_WORD, data_flags, std_glob_fns};
 pub use entry::{
-    lint_v2_anim_loops, lint_v2_common_tails, lint_v2_engine_fields, lint_v2_iter_anys,
-    lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops, lint_v2_no_byte_trials,
-    lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
-    lint_v2_raw_local_blocks, lint_v2_rel_values, lint_v2_spellings, lint_v2_void_fns,
+    lint_v2_anim_loops, lint_v2_common_tail_hoists, lint_v2_common_tails, lint_v2_engine_fields,
+    lint_v2_iter_anys, lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops,
+    lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
+    lint_v2_raw_local_blocks, lint_v2_rel_values, lint_v2_source_for_lift, lint_v2_spellings,
+    lint_v2_void_fns,
 };
 pub use entry::{lint_v2_ast_only, lint_v2_common_tail_candidates};
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_cursor_targets,
-    lint_v2_cursor_walks, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
-    lint_v2_sources, lint_v2_temp_args, lint_v2_temp_bindings, pack_dir_of,
+    lint_v2_cursor_walks, lint_v2_explicit_contexts, lint_v2_narrow_contexts, lint_v2_paths,
+    lint_v2_quarantine, lint_v2_sources, lint_v2_temp_args, lint_v2_temp_bindings, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENGINE_ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -163,8 +165,9 @@ use sims_antics::v2::analysis::flow::jumps_out;
 use sims_antics::v2::analysis::{air_text, ast_walk, definite_init, flow};
 use symbols::{RetKind, Symbols, declares, fresh_word, option_temp, ret_kind, value_reads};
 use syntax::{
-    GuardJump, IfBounds, bcon_path_reads, else_named, expr_start, group_end, guard_jump,
-    has_comment, if_chain_end, is_flat_logic_cond, is_kw, member_type_names, skip_ws, split_args,
+    GuardJump, IfBounds, bcon_path_reads, else_named, expr_start, group_close, group_end,
+    guard_jump, has_comment, if_chain_end, is_flat_logic_cond, is_kw, is_simple_logic_leaf,
+    member_type_names, skip_ws, split_args,
 };
 use trials::{
     GUID_NAME_RESERVED, LayoutTrial, Pending, Root, TestState, UnwrapTrial, pack_config,
@@ -309,6 +312,18 @@ pub const HOIST_COMMON_TAIL: &str = "hoist_common_tail";
 pub const COLLAPSIBLE_ELSE_IF: &str = "collapsible_else_if";
 pub const COLLAPSIBLE_GUARD_CHAIN: &str = "collapsible_guard_chain";
 pub const COLLAPSIBLE_IF: &str = "collapsible_if";
+/// `if a { if b { T } else { E } } else { E }` instead of `if a && b { T } else { E }` (v3.3 Wave 7E-2).
+pub const COLLAPSIBLE_DUPLICATE_ELSE: &str = "collapsible_duplicate_else";
+/// `if a { E } else if b { E }` instead of `if a || b { E }` (v3.3 Wave 7E-2).
+pub const COLLAPSIBLE_SAME_ARMS: &str = "collapsible_same_arms";
+/// The rules the lift's common-tail rounds propose: the shared tails, and the joins a hoist
+/// leaves or a chain writes twice ([`lint_v2_common_tails`], [`lint_v2_common_tail_candidates`]).
+const COMMON_TAIL_RULES: &[&str] = &[
+    HOIST_COMMON_TAIL,
+    COLLAPSIBLE_IF,
+    COLLAPSIBLE_DUPLICATE_ELSE,
+    COLLAPSIBLE_SAME_ARMS,
+];
 pub const MANUAL_RAW_HAS_BUILTIN: &str = "manual_raw_has_builtin";
 pub const MAGIC_GUID_LITERAL: &str = "magic_guid_literal";
 pub const NEGATED_COMPARISON: &str = "negated_comparison";
@@ -322,6 +337,9 @@ pub const PREFER_VOID_FN: &str = "prefer_void_fn";
 pub const PREFER_POSITIONAL_PARAM: &str = "prefer_positional_param";
 /// The lift's v3 explicit capability contexts (proposed only in the lift's own mode).
 pub const EXPLICIT_CONTEXTS: &str = "explicit_contexts";
+/// A context or receiver a lifted signature declares `&mut` that its body no longer needs
+/// (proposed only in the lift's own mode, v3.3 Wave 7E-2).
+pub const NARROW_CONTEXTS: &str = "narrow_contexts";
 pub const NEEDLESS_MUT: &str = "needless_mut";
 pub const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
 /// `Rel::..().get(&mut x)` / `try_get(&mut x)` where the value form names the read (v3.3 Wave 7C-2).
@@ -413,14 +431,22 @@ pub const LIFT_SPELLING_RULES: &[&str] = &[
 ];
 
 /// Whether a finding of `rule` refuses a lift's rewrite that brings it out: every rule but the
-/// advisory ones ([`is_advisory_rule`]), a `let`'s needless `mut` ([`NEEDLESS_MUT`]) and a
-/// chain's shared tail ([`HOIST_COMMON_TAIL`]), which the lift's late passes settle for
-/// whatever the rewrites leave (a rewrite keeps a `mut` the compiler may need, and the pass
-/// drops the ones it does not; a rewrite that turns a guard into a chain whose branches end
-/// alike leaves the shared tail to the lift's common-tail rounds).
+/// advisory ones ([`is_advisory_rule`]), a `let`'s needless `mut` ([`NEEDLESS_MUT`]) and the
+/// chain shapes the lift's common-tail rounds settle for whatever the rewrites leave
+/// ([`HOIST_COMMON_TAIL`], [`COLLAPSIBLE_DUPLICATE_ELSE`], [`COLLAPSIBLE_SAME_ARMS`]): a
+/// rewrite keeps a `mut` the compiler may need, and the pass drops the ones it does not; a
+/// rewrite that turns a guard into a chain whose branches end alike, or repeat one another,
+/// leaves them to the late rounds.
 #[must_use]
 pub fn gates_lift_rewrites(rule: &str) -> bool {
-    !is_advisory_rule(rule) && rule != NEEDLESS_MUT && rule != HOIST_COMMON_TAIL
+    !is_advisory_rule(rule)
+        && ![
+            NEEDLESS_MUT,
+            HOIST_COMMON_TAIL,
+            COLLAPSIBLE_DUPLICATE_ELSE,
+            COLLAPSIBLE_SAME_ARMS,
+        ]
+        .contains(&rule)
 }
 
 /// Every rule `lint` knows.
@@ -514,6 +540,14 @@ pub const LINT_RULES: &[LintRule] = &[
         "a nested `if` inside an `if` with no `else`, instead of `&&`",
     ),
     warn(
+        COLLAPSIBLE_DUPLICATE_ELSE,
+        "an `if` holding only an `if`, both ending in the same `else`, instead of `&&`",
+    ),
+    warn(
+        COLLAPSIBLE_SAME_ARMS,
+        "adjacent arms of an `if` chain with the same branch, instead of `||`",
+    ),
+    warn(
         MANUAL_RAW_HAS_BUILTIN,
         "a `raw { }` block that v2 can spell with a builtin",
     ),
@@ -540,6 +574,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         EXPLICIT_CONTEXTS,
         "a tree or hook reaching a context (its runner, the lot, world, neighborhood or advertisement) its signature leaves ambient (the lift's rewrite of its internal forms; never reported by `lint`)",
+    ),
+    warn(
+        NARROW_CONTEXTS,
+        "a lifted signature's `&mut self` or `&mut` context its body no longer needs (the lift's last narrowing; never reported by `lint`)",
     ),
     warn(
         PREFER_VOID_FN,
@@ -812,6 +850,9 @@ struct FileLinter<'a> {
     /// The lift's cursor-walk mode (`LintMode::CursorWalks`): the only one that proposes
     /// `cursor_walk`.
     cursor_walks: bool,
+    /// The lift's context-narrowing mode (`LintMode::NarrowContexts`): the only one that
+    /// proposes `narrow_contexts`.
+    narrow_contexts: bool,
     /// The lift's cursor-target mode (`LintMode::CursorTargets`): the only one that proposes
     /// `cursor_target`.
     cursor_targets: bool,

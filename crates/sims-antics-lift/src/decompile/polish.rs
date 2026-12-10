@@ -311,6 +311,31 @@ impl Model {
         )
     }
 
+    /// Each `&mut self` receiver and `&mut` context a signature declares that its body no
+    /// longer needs, written `&` (lint `narrow_contexts`, v3.3 Wave 7E-2), kept where the
+    /// object builds `recompiled`'s bytes. [`Self::explicit_contexts`] declares the contexts
+    /// before the passes that drop raw writes (cursor handles, temp bindings, engine names,
+    /// `Option` returns), so this runs last, both modes. A narrowed callee lets its callers
+    /// narrow on the next round.
+    pub(super) fn narrow_contexts(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("&mut ") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_narrow_contexts(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::NARROW_CONTEXTS)
+                    .collect()
+            },
+            NARROW_CONTEXT_ROUNDS,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// In behavioral mode, writes the cursor's reads with cursor handles (`cursor_handle`:
     /// `let obj: Object = E;` for `stack_obj = E;`, a handle of the cursor after a move that
     /// names nothing, a tree's `#[stack_obj] obj: Object` parameter), kept where the object
@@ -643,7 +668,11 @@ impl Model {
             // reads a final `match` whose arms all leave it).
             self.never_loops(chained, recompiled)
         };
-        let tailed = self.common_tails(chained.clone(), recompiled);
+        // The hoists alone: the joins of a chain that writes a branch twice wait for
+        // [`Self::final_common_tails`], after the typed pass-through calls, which read an
+        // `extern` fn's calls as written (a join may drop a call's copy, leaving the others
+        // ununiform).
+        let tailed = self.common_tails(chained.clone(), recompiled, false);
         if tailed == chained {
             tailed
         } else {
@@ -685,7 +714,8 @@ impl Model {
             }
             let before = text.clone();
             // A hoist may leave a join (`collapsible_if`, `collapsible_else_if`) its tree
-            // reports anew: the next rounds settle it, so it does not refuse the hoist.
+            // reports anew, and a join may leave another (two `else`s or arms now alike): the
+            // next rounds settle it, so it does not refuse the rewrite.
             (text, recompiled, checks) = self.behavioral_fixes_gated(
                 text,
                 (recompiled, checks),
@@ -695,6 +725,8 @@ impl Model {
                 &[
                     sims_antics_lint::COLLAPSIBLE_IF,
                     sims_antics_lint::COLLAPSIBLE_ELSE_IF,
+                    sims_antics_lint::COLLAPSIBLE_DUPLICATE_ELSE,
+                    sims_antics_lint::COLLAPSIBLE_SAME_ARMS,
                 ],
             );
             if text == before {
@@ -708,7 +740,7 @@ impl Model {
 
     /// [`Self::common_tails`] on `text`, then [`Self::never_loops`] where it changed it.
     fn final_tails_bytes(&self, text: String, recompiled: &RecompiledFile) -> String {
-        let tailed = self.common_tails(text.clone(), recompiled);
+        let tailed = self.common_tails(text.clone(), recompiled, true);
         if tailed == text {
             tailed
         } else {
@@ -721,8 +753,16 @@ impl Model {
     /// it, as lint `hoist_common_tail` asks (its byte-checked fix), kept where the object
     /// builds `recompiled`'s bytes: outermost first, a chain in a branch on the next round.
     /// The same rounds join what a hoist leaves: an `if` holding only an `if`
-    /// (`collapsible_if`) or an `else` holding only one (`collapsible_else_if`).
-    pub(super) fn common_tails(&self, text: String, recompiled: &RecompiledFile) -> String {
+    /// (`collapsible_if`) or an `else` holding only one (`collapsible_else_if`); and a chain
+    /// that writes a branch twice (v3.3 Wave 7E-2): an `if` holding only an `if`, both ending in
+    /// the same `else` (`collapsible_duplicate_else`, `&&`), or adjacent arms with the same
+    /// branch (`collapsible_same_arms`, `||`), where `joins` asks (the final rounds alone).
+    pub(super) fn common_tails(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        joins: bool,
+    ) -> String {
         // A chain nested in a branch is hoisted the round after its parent, and the `if` a
         // hoist leaves joined the round after that: at most a round per chain and per join,
         // and a round that keeps nothing is the last.
@@ -731,18 +771,29 @@ impl Model {
             text,
             recompiled,
             |t| {
-                sims_antics_lint::lint_v2_common_tails(t, "decompiled.antics")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|d| {
-                        [
-                            sims_antics_lint::HOIST_COMMON_TAIL,
-                            sims_antics_lint::COLLAPSIBLE_IF,
-                            sims_antics_lint::COLLAPSIBLE_ELSE_IF,
-                        ]
-                        .contains(&d.rule)
-                    })
-                    .collect()
+                // The hoists alone build no trial for a join.
+                if joins {
+                    sims_antics_lint::lint_v2_common_tails(t, "decompiled.antics")
+                } else {
+                    sims_antics_lint::lint_v2_common_tail_hoists(t, "decompiled.antics")
+                }
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| {
+                    [
+                        sims_antics_lint::HOIST_COMMON_TAIL,
+                        sims_antics_lint::COLLAPSIBLE_IF,
+                        sims_antics_lint::COLLAPSIBLE_ELSE_IF,
+                    ]
+                    .contains(&d.rule)
+                        || joins
+                            && [
+                                sims_antics_lint::COLLAPSIBLE_DUPLICATE_ELSE,
+                                sims_antics_lint::COLLAPSIBLE_SAME_ARMS,
+                            ]
+                            .contains(&d.rule)
+                })
+                .collect()
             },
             rounds,
             POLISH_FINAL_GATED_BUILDS,
@@ -1448,12 +1499,17 @@ pub(super) fn with_needed_mut(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// The most rounds [`Model::narrow_contexts`] narrows in: a callee, then its callers, up the
+/// call graph.
+const NARROW_CONTEXT_ROUNDS: usize = 4;
+
 /// The most rounds [`Model::final_common_tails`] proves behavioral candidates in: a hoist,
 /// the join it exposes, and the hoist the join exposes in turn.
 const BEHAVIORAL_TAIL_ROUNDS: usize = 4;
 
-/// The `hoist_common_tail`, `collapsible_if` and `collapsible_else_if` rewrites of `text`
-/// as the lint proposes them, untried ([`sims_antics_lint::lint_v2_common_tail_candidates`]),
+/// The `hoist_common_tail`, `collapsible_if`, `collapsible_else_if`,
+/// `collapsible_duplicate_else` and `collapsible_same_arms` rewrites of `text` as the lint
+/// proposes them, untried ([`sims_antics_lint::lint_v2_common_tail_candidates`]),
 /// none overlapping another.
 pub(super) fn common_tail_candidates(text: &str) -> Vec<sims_antics_lint::LintFix> {
     let diags = sims_antics_lint::lint_v2_common_tail_candidates(text, "decompiled.antics")
