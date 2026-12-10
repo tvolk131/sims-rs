@@ -348,7 +348,7 @@ fn failing_call<'e>(calls: &[&'e V2Expr], at: Option<Span>) -> &'e V2Expr {
 /// The object facts a statement's lowering records outside the lowerer (interned strings,
 /// inherit calls, the condition negations and attribute indices it notes), which a build that
 /// fails must not leave behind.
-struct EnvFacts {
+pub(in crate::v2::lower) struct EnvFacts {
     dialog_strings: Rc<DialogStringTable>,
     inherit_calls: Rc<InheritCallFacts>,
     self_attr_indices: BTreeSet<i64>,
@@ -357,7 +357,7 @@ struct EnvFacts {
 }
 
 impl EnvFacts {
-    fn take(env: &ObjectEnv<'_>) -> Self {
+    pub(in crate::v2::lower) fn take(env: &ObjectEnv<'_>) -> Self {
         Self {
             dialog_strings: env.dialog_strings.borrow().clone(),
             inherit_calls: env.inherit_calls.borrow().clone(),
@@ -367,7 +367,7 @@ impl EnvFacts {
         }
     }
 
-    fn restore(self, env: &ObjectEnv<'_>) {
+    pub(in crate::v2::lower) fn restore(self, env: &ObjectEnv<'_>) {
         *env.dialog_strings.borrow_mut() = self.dialog_strings;
         *env.inherit_calls.borrow_mut() = self.inherit_calls;
         *env.self_attr_indices.borrow_mut() = self.self_attr_indices;

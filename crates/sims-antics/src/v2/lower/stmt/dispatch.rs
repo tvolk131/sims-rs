@@ -660,22 +660,44 @@ impl<'a> TreeLowerer<'a> {
                     // exit swaps the test's exits rather than inverting it, so the body starts
                     // after the test came out as the source wrote it.
                     let mut continue_ignores = false;
-                    let cond_res = match self.try_lower_simple_air_cond(cond) {
-                        Ok(Some(test)) => {
-                            continue_ignores = self.expr_starts_with_infallible_test(cond);
-                            self.open_if(test.swap_exits());
-                            Ok(())
-                        }
-                        Ok(None) => {
-                            let cond_loc = self.fresh("wcond");
-                            self.emit_let(&cond_loc, mir::Opnd::Int(0));
-                            let r = self.emit_bool_into_local(cond, &cond_loc);
-                            self.open_if(mir::Cond::cmp(&cond_loc, "==", mir::Opnd::Int(0)));
-                            r
-                        }
-                        Err(e) => Err(e),
+                    // A tree of `&&` / `||` / `!` over simple tests jumps out on its own exits,
+                    // its first test at the top of every pass.
+                    let tree_body_quiet = cancel_flag.is_none()
+                        && self.stmts_ignore_last_result(
+                            body,
+                            self.expr_starts_with_infallible_test(cond),
+                        );
+                    let tree_exit =
+                        self.try_lower_logic_tree_exit(cond, tree_body_quiet, after_loop);
+                    let cond_res = if let Err(e) = tree_exit {
+                        Err(e)
+                    } else if let Ok(Some((stack_self, cursor_moved, ignores))) = tree_exit {
+                        continue_ignores = self.expr_starts_with_infallible_test(cond);
+                        self.note_exit_negations(cond, &ignores, tree_body_quiet, after_loop);
+                        self.stack_obj_may_be_self = stack_self;
+                        self.cursor_moved_here = cursor_moved;
+                        Ok(())
+                    } else {
+                        let cond_res = match self.try_lower_simple_air_cond(cond) {
+                            Ok(Some(test)) => {
+                                continue_ignores = self.expr_starts_with_infallible_test(cond);
+                                self.open_if(test.swap_exits());
+                                Ok(())
+                            }
+                            Ok(None) => {
+                                let cond_loc = self.fresh("wcond");
+                                self.emit_let(&cond_loc, mir::Opnd::Int(0));
+                                let r = self.emit_bool_into_local(cond, &cond_loc);
+                                self.open_if(mir::Cond::cmp(&cond_loc, "==", mir::Opnd::Int(0)));
+                                r
+                            }
+                            Err(e) => Err(e),
+                        };
+                        self.emit(mir::Inst::brk(None));
+                        self.close();
+                        cond_res
                     };
-                    // When the condition evaluates to false, the `break` below exits the loop
+                    // When the condition evaluates to false, the `break` exits the loop
                     // carrying the cursor state produced by evaluating `cond` (even if `body`
                     // always diverges).
                     let cond_exit_stack_self = self.stack_obj_may_be_self;
@@ -683,8 +705,6 @@ impl<'a> TreeLowerer<'a> {
                     if let Some(frame) = self.cleanup_scopes.last_mut() {
                         frame.continue_ignores_last_result = continue_ignores;
                     }
-                    self.emit(mir::Inst::brk(None));
-                    self.close();
                     self.next_ignores_last_result = continue_ignores;
                     let body_res = cond_res.and_then(|()| self.lower_stmts(body));
                     self.next_ignores_last_result = after_loop;
@@ -1276,6 +1296,11 @@ impl<'a> TreeLowerer<'a> {
                     ArmBody::Stmts(then_body),
                     ArmBody::Stmts(else_body),
                     None,
+                )? || self.try_lower_logic_tree_if(
+                    cond,
+                    ArmBody::Stmts(then_body),
+                    ArmBody::Stmts(else_body),
+                    None,
                 )? {
                     return Ok(());
                 }
@@ -1286,7 +1311,8 @@ impl<'a> TreeLowerer<'a> {
                         op: V2BinOp::And | V2BinOp::Or,
                         ..
                     }
-                ) {
+                ) || is_logic_tree(cond)
+                {
                     self.note_negations_loud(cond);
                 }
 

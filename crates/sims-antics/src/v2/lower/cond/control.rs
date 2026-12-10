@@ -316,7 +316,9 @@ impl<'a> TreeLowerer<'a> {
                 self.check_match_arm(then_b, Some(&mut result))?;
                 self.lower_match_arm(else_b, Some(&mut result))?;
             }
-        } else if !self.try_lower_short_circuit_if(cond, then_b, else_b, Some(&mut result))? {
+        } else if !self.try_lower_short_circuit_if(cond, then_b, else_b, Some(&mut result))?
+            && !self.try_lower_logic_tree_if(cond, then_b, else_b, Some(&mut result))?
+        {
             let cond_text = if let Some(simple) = self.try_lower_simple_air_cond(cond)? {
                 simple
             } else {
@@ -513,7 +515,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// Commits a transactional trial clone, rebasing any `stmt_marks` recorded during the trial
     /// from the trial's 0-based emitter buffer onto `self.em`'s prefix offset.
-    fn commit_trial(&mut self, mut trial: Self, marks_len: usize) {
+    pub(super) fn commit_trial(&mut self, mut trial: Self, marks_len: usize) {
         let prefix_len = self.em.mark();
         for (mark, _) in &mut trial.stmt_marks[marks_len..] {
             *mark += prefix_len;

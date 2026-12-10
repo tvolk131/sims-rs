@@ -75,6 +75,7 @@ pub use self::ast_facts::{raw_defines_label, raw_jumps_by_number, stmts_mutate_o
 pub(crate) use self::builders::anim_step_cond;
 use self::builders::require_mut_ref;
 pub use self::builders::{BuilderChain, extract_builder_chain, is_builder_noun};
+use self::cond::is_logic_tree;
 use self::env::*;
 pub use self::incremental::{IncrementalBuildErr, IncrementalOutcome, IncrementalV2Base};
 /// The engine-word tables lowering names fields by, which the lint's typed-field tables are
