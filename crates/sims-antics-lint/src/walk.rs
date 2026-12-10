@@ -401,6 +401,8 @@ impl FileLinter<'_> {
                 self.collapsible_chain(s);
             }
             self.collapsible_if(s);
+            self.collapsible_duplicate_else(s);
+            self.collapsible_same_arms(s);
             // An `else`'s only chain is its parent's `else if` (or `collapsible_else_if`
             // makes it one): what follows it is not what follows its branches.
             if !(elif && i == 0) {

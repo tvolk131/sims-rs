@@ -203,6 +203,236 @@ impl FileLinter<'_> {
         self.stmt = saved;
     }
 
+    /// `narrow_contexts` (v3.3 Wave 7E-2): each `&mut` a signature declares that its body no
+    /// longer needs, written `&`. The lift declares its contexts ([`Self::explicit_contexts`])
+    /// before the passes that drop raw writes (cursor handles, temp bindings, engine names), so
+    /// a context it declared `&mut` may now be only read. Lowering's needs say which: a
+    /// context parameter (`me: &mut Actor`, `sim: &mut Sim`, `lot: &mut Lot`, ..) whose unit
+    /// writes no such context, its callees' signatures counted, becomes `&`. A narrowed callee
+    /// lets its callers narrow on the next round.
+    ///
+    /// The receiver has no such need: `&mut self` becomes `&self` only where the body names
+    /// no `self`, `stack_obj` or raw block, calls none of the object's helpers that mutate it
+    /// (`destroy_self`, `set_graphic`, `set_dynamic_sprite`), calls no tree of the object
+    /// taking `&mut self` (save one narrowed with it) or a `me: &mut Actor`, and, in a tree
+    /// with no `sim` / `me` of its own (it runs as the object), writes no runner; a lifecycle
+    /// hook (`init`, `run`, ..) runs as the object and narrows on the same terms. The build
+    /// decides the rest: the contexts and the receiver are two proposals, each kept where the
+    /// object builds the same bytes (contexts and receivers cost no byte, so a kept one only
+    /// compiles). Proposed only in the lift's own mode.
+    pub(super) fn narrow_contexts(&mut self, members: &[ObjectMember]) {
+        use sims_antics::v2::ast::SelfReceiver;
+        if !self.narrow_contexts || self.context_needs.is_empty() {
+            return;
+        }
+        let needs: BTreeMap<(usize, usize), CapSet> =
+            self.context_needs.iter().map(|n| (n.at, n.write)).collect();
+        let trees: Vec<&TreeMemberDecl> = members
+            .iter()
+            .filter_map(|m| match m {
+                ObjectMember::Tree(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let sigs: Vec<Option<Signature>> = trees
+            .iter()
+            .map(|t| self.signature(t.span, &t.ident))
+            .collect();
+        // The trees whose calls may write the object or the runner (which may be the object).
+        let writers: BTreeSet<&str> = trees
+            .iter()
+            .filter(|t| {
+                // A declared `me: &Actor` / `&mut Actor` says; the older inherited runner
+                // without one may write it.
+                t.receiver == SelfReceiver::MutRef
+                    || t.ctx
+                        .get(Capability::Actor)
+                        .map_or(t.inherit_context, |c| c.mutable)
+            })
+            .map(|t| t.ident.as_str())
+            .collect();
+        let names = |sig: &Signature| -> BTreeSet<&str> {
+            self.tokens[sig.close..sig.end]
+                .iter()
+                .filter_map(|t| match &t.kind {
+                    K::Ident(w) => Some(w.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        const SELF_WORDS: [&str; 7] = [
+            "self",
+            "Self",
+            "stack_obj",
+            "raw",
+            "destroy_self",
+            "set_graphic",
+            "set_dynamic_sprite",
+        ];
+        // A tree with no `sim` / `me` of its own runs as the object: a write to the runner
+        // (any primitive's, as lowering's needs record) writes `self`.
+        let runs_as_self =
+            |t: &TreeMemberDecl| t.sim_binding.is_none() && t.ctx.get(Capability::Actor).is_none();
+        let mut receivers: BTreeSet<&str> = trees
+            .iter()
+            .zip(&sigs)
+            .filter(|(t, sig)| {
+                let write = needs.get(&(t.span.line, t.span.column));
+                t.receiver == SelfReceiver::MutRef
+                    && write.is_some_and(|w| !(runs_as_self(t) && w.has(Capability::Actor)))
+                    && sig.as_ref().is_some_and(|sig| {
+                        names(sig).iter().all(|w| !SELF_WORDS.contains(w))
+                            && !self.tokens[sig.close..sig.end]
+                                .iter()
+                                .any(|t| matches!(t.kind, K::RawBlock(_)))
+                    })
+            })
+            .map(|(t, _)| t.ident.as_str())
+            .collect();
+        // To a fixed point: no call of a writer that is not narrowed too.
+        loop {
+            let keep: BTreeSet<&str> = receivers
+                .iter()
+                .copied()
+                .filter(|name| {
+                    let k = trees.iter().position(|t| t.ident == *name);
+                    k.and_then(|k| sigs[k].as_ref()).is_some_and(|sig| {
+                        names(sig)
+                            .iter()
+                            .all(|w| !writers.contains(w) || receivers.contains(w))
+                    })
+                })
+                .collect();
+            if keep.len() == receivers.len() {
+                break;
+            }
+            receivers = keep;
+        }
+        for (t, sig) in trees.iter().zip(&sigs) {
+            let Some(sig) = sig else {
+                continue;
+            };
+            let write = needs.get(&(t.span.line, t.span.column)).copied();
+            // The receiver on its own: a refused one never holds back the contexts.
+            self.propose_narrowing(sig, self.narrowed_params(sig, write));
+            if receivers.contains(t.ident.as_str())
+                && let Some(edit) = self.narrowed_receiver(sig)
+            {
+                self.propose_narrowing(sig, vec![edit]);
+            }
+        }
+        for m in members {
+            let ObjectMember::ImplObject(imp) = m else {
+                continue;
+            };
+            for b in &imp.hooks {
+                let name = match b.kind {
+                    sims_antics::v2::ast::LifecycleKind::Init => "init",
+                    sims_antics::v2::ast::LifecycleKind::Run => "run",
+                    sims_antics::v2::ast::LifecycleKind::Load => "load",
+                    sims_antics::v2::ast::LifecycleKind::Reset => "reset",
+                    sims_antics::v2::ast::LifecycleKind::Cleanup => "cleanup",
+                };
+                let Some(sig) = self.signature(b.span, name) else {
+                    continue;
+                };
+                let write = needs.get(&(b.span.line, b.span.column)).copied();
+                let edits = self.narrowed_params(&sig, write);
+                self.propose_narrowing(&sig, edits);
+                // A hook runs as the object, and no tree calls it: its receiver narrows as a
+                // tree's that runs as the object does, once the trees' receivers are settled.
+                let receiver = write.is_some_and(|w| !w.has(Capability::Actor))
+                    && names(&sig).iter().all(|w| {
+                        !SELF_WORDS.contains(w) && (!writers.contains(w) || receivers.contains(w))
+                    })
+                    && !self.tokens[sig.close..sig.end]
+                        .iter()
+                        .any(|t| matches!(t.kind, K::RawBlock(_)));
+                if receiver && let Some(edit) = self.narrowed_receiver(&sig) {
+                    self.propose_narrowing(&sig, vec![edit]);
+                }
+            }
+        }
+    }
+
+    /// The edits writing `&` for each `name: &mut Context` parameter of `sig` whose context
+    /// `write` (its unit's, as lowering found it) leaves out. None without a need.
+    fn narrowed_params(&self, sig: &Signature, write: Option<CapSet>) -> Vec<TextEdit> {
+        let Some(write) = write else {
+            return Vec::new();
+        };
+        let mut edits = Vec::new();
+        for &(a, b) in &sig.segments {
+            // `name: &mut Type`.
+            let toks = &self.tokens[a..=b];
+            let [K::Ident(_), K::Colon, K::Amp, K::Ident(m), K::Ident(ty)] =
+                toks.iter().map(|t| &t.kind).collect::<Vec<_>>()[..]
+            else {
+                continue;
+            };
+            if m != "mut" {
+                continue;
+            }
+            let cap = match ty.as_str() {
+                "Sim" => Capability::Actor,
+                ty => match Capability::ALL.into_iter().find(|c| c.type_name() == ty) {
+                    Some(c) => c,
+                    None => continue,
+                },
+            };
+            if write.has(cap) {
+                continue;
+            }
+            if let Some(edit) = self.drop_mut(a + 3) {
+                edits.push(edit);
+            }
+        }
+        edits
+    }
+
+    /// The edit writing `&self` for the `&mut self` receiver of `sig`.
+    fn narrowed_receiver(&self, sig: &Signature) -> Option<TextEdit> {
+        let &(a, b) = sig.segments.first()?;
+        let kinds: Vec<&K> = self.tokens[a..=b].iter().map(|t| &t.kind).collect();
+        match kinds[..] {
+            [K::Amp, K::Ident(m), K::Ident(s)] if m == "mut" && s == "self" => self.drop_mut(a + 1),
+            _ => None,
+        }
+    }
+
+    /// The edit deleting the `mut` at token `at` and the space after it.
+    fn drop_mut(&self, at: usize) -> Option<TextEdit> {
+        let start = self.offset(self.tokens[at].span)?;
+        let end = self.offset(self.tokens[at + 1].span)?;
+        (self.source.get(start..end)?.trim() == "mut").then(|| TextEdit {
+            start,
+            end,
+            replacement: String::new(),
+        })
+    }
+
+    /// Proposes `edits`, the narrowing of `sig`, as one `narrow_contexts` finding.
+    fn propose_narrowing(&mut self, sig: &Signature, edits: Vec<TextEdit>) {
+        if edits.is_empty() {
+            return;
+        }
+        let saved = self.stmt.take();
+        self.propose(
+            NARROW_CONTEXTS,
+            self.tokens[sig.fn_at].span,
+            format!(
+                "{} `&mut` in this signature the body does not need",
+                edits.len()
+            ),
+            "write `&`: the body writes none of it (`&self`, `me: &Actor`, `lot: &Lot`, ..)"
+                .to_owned(),
+            String::new(),
+            edits,
+            None,
+        );
+        self.stmt = saved;
+    }
+
     /// The signature rewrite of tree `t` (see [`Self::explicit_contexts`]), or `None` where its
     /// signature does not sit as the formatter writes it or already declares a context.
     fn tree_contexts(&self, t: &TreeMemberDecl, read: CapSet, write: CapSet) -> Option<Rewrite> {

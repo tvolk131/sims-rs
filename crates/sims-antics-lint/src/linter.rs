@@ -540,6 +540,7 @@ impl FileLinter<'_> {
         }
         if !template {
             self.explicit_contexts(members);
+            self.narrow_contexts(members);
             if self.quarantine {
                 self.quarantine_raw_registers(members);
             }

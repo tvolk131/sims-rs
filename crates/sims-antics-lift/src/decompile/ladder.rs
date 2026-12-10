@@ -755,6 +755,13 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Each `&mut self` and `&mut` context a signature no longer needs, as `&` (v3.3 Wave
+    // 7E-2): last, after every pass that drops a raw write (the contexts were declared before
+    // them).
+    let text = model.narrow_contexts(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
     // final build asks (the same bytes).
     let text = polish::with_needed_mut(&text).unwrap_or(text);

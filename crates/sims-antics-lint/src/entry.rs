@@ -7,6 +7,10 @@ use super::*;
 pub(super) enum LintMode {
     /// All lint rules and all byte-checked proof stages.
     Full,
+    /// [`Self::Full`] for the lift's gates and late fixes: the joins of a branch written twice
+    /// (`collapsible_duplicate_else`, `collapsible_same_arms`) are not built, since the lift
+    /// counts no join in a gate and writes them in its common-tail rounds alone.
+    LiftFull,
     /// Only `UNTYPED_ENGINE_FIELD` byte proofs (isolated `field_budget`/`joint_budget`).
     EngineFieldsOnly,
     /// Only the `verified` byte proofs of the [`LIFT_SPELLING_RULES`] (isolated
@@ -27,6 +31,9 @@ pub(super) enum LintMode {
     /// [`Self::SpellingsOnly`] for `hoist_common_tail` alone: the lift's tail chains (a
     /// `match` [`Self::MatchChains`] wrote among them) with their shared last statement once.
     CommonTails,
+    /// [`Self::CommonTails`] without the joins of a branch written twice: the hoists of the
+    /// lift's earlier rounds, before the typed pass-through calls.
+    CommonTailHoists,
     /// [`Self::SpellingsOnly`] for `prefer_positional_param` alone: the lift's last rewrite,
     /// after the `mut` of every binding is settled.
     PositionalParams,
@@ -34,6 +41,10 @@ pub(super) enum LintMode {
     /// contexts, after [`Self::PositionalParams`]. The only mode lowering's context needs
     /// reach the linter in, so no other mode proposes the rule.
     ExplicitContexts,
+    /// [`Self::SpellingsOnly`] for `narrow_contexts` alone: the lift's last pass over the
+    /// signatures, each `&mut` the body no longer needs written `&` (v3.3 Wave 7E-2). Gets
+    /// lowering's context needs, as [`Self::ExplicitContexts`] does.
+    NarrowContexts,
     /// [`Self::SpellingsOnly`] for `manual_anim_loop` alone: the lift's loops over an
     /// animation's events, after the passes that move a `let`.
     AnimLoops,
@@ -79,9 +90,10 @@ pub(super) enum LintMode {
     /// [`Self::AstOnly`]'s walk, returning only the rewrites a behavioral lift may verify and
     /// apply (`prefer_std_rng`): changes that build different bytes, never reported by `lint`.
     BehavioralIdioms,
-    /// [`Self::AstOnly`]'s walk, returning `hoist_common_tail`'s and `collapsible_if`'s
-    /// proposals untried and `collapsible_else_if`'s findings: the candidates a behavioral
-    /// lift proves by tree where they build other bytes.
+    /// [`Self::AstOnly`]'s walk, returning the proposals of `hoist_common_tail`,
+    /// `collapsible_if`, `collapsible_duplicate_else` and `collapsible_same_arms` untried and
+    /// `collapsible_else_if`'s findings: the candidates a behavioral lift proves by tree where
+    /// they build other bytes.
     CommonTailCandidates,
 }
 
@@ -148,6 +160,17 @@ pub fn lint_v2_positional_params(source: &str, filename: &str) -> Result<Vec<Lin
 /// calls. No other entry point proposes the rule: the forms it rewrites are lift-internal.
 pub fn lint_v2_explicit_contexts(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_one(source, filename, LintMode::ExplicitContexts)
+}
+
+/// `narrow_contexts`' byte-checked proposals for one file (v3.3 Wave 7E-2): each `&mut self`
+/// receiver and `&mut` context a lifted signature declares that its body no longer needs,
+/// written `&`. Like [`lint_v2_explicit_contexts`], no other entry point proposes the rule.
+///
+/// # Errors
+///
+/// When the file does not parse or tokenize.
+pub fn lint_v2_narrow_contexts(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_one(source, filename, LintMode::NarrowContexts)
 }
 
 /// `quarantine_raw_registers`'s byte-checked proposals of one file (the lift's quarantine
@@ -223,6 +246,21 @@ pub fn lint_v2_common_tails(source: &str, filename: &str) -> Result<Vec<LintDiag
     lint_one(source, filename, LintMode::CommonTails)
 }
 
+/// [`lint_v2_common_tails`] without the joins of a branch written twice
+/// ([`COLLAPSIBLE_DUPLICATE_ELSE`], [`COLLAPSIBLE_SAME_ARMS`]), which it builds no trial for:
+/// the lift's hoists before its typed pass-through calls.
+pub fn lint_v2_common_tail_hoists(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_one(source, filename, LintMode::CommonTailHoists)
+}
+
+/// [`crate::lint_v2_source`] as the lift's gates and late fixes read it: the joins of a branch
+/// written twice ([`COLLAPSIBLE_DUPLICATE_ELSE`], [`COLLAPSIBLE_SAME_ARMS`]) get no trial
+/// build and are not reported. Every other finding stands as in the full lint (the joins are
+/// built after all of them there).
+pub fn lint_v2_source_for_lift(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_one(source, filename, LintMode::LiftFull)
+}
+
 /// `collapsible_guard_chain`'s and `prefer_if_let`'s byte-checked proposals and the other
 /// rules' diagnostics of one file, as [`lint_v2_spellings`] finds them: the lift tries them
 /// once more after its last pass, which may make the shapes they read.
@@ -264,11 +302,12 @@ pub fn lint_v2_ast_only(source: &str, filename: &str) -> Result<Vec<LintDiagnost
     lint_one(source, filename, LintMode::AstOnly)
 }
 
-/// The `hoist_common_tail` and `collapsible_if` rewrites of one file as proposed, without the
-/// build that decides whether `lint` reports them, and its `collapsible_else_if` findings
-/// (v3.3 Wave 7D-2): the candidates a behavioral lift keeps where the tree they rewrite is
-/// proven to behave as before (a hoist merging two copies of a statement builds other
-/// bytes). No lowering or compiling.
+/// The `hoist_common_tail`, `collapsible_if`, `collapsible_duplicate_else` and
+/// `collapsible_same_arms` rewrites of one file as proposed, without the build that decides
+/// whether `lint` reports them, and its `collapsible_else_if` findings (v3.3 Waves 7D-2 and
+/// 7E-2): the candidates a behavioral lift keeps where the tree they rewrite is proven to
+/// behave as before (a hoist or a join merging two copies of a statement builds other bytes).
+/// No lowering or compiling.
 ///
 /// # Errors
 ///
@@ -535,7 +574,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             self_attr_indices,
             quiet_negations,
             // The lift's mode alone: no other mode proposes `explicit_contexts`.
-            context_needs: if mode == LintMode::ExplicitContexts {
+            context_needs: if matches!(mode, LintMode::ExplicitContexts | LintMode::NarrowContexts)
+            {
                 context_needs
             } else {
                 Vec::new()
@@ -543,6 +583,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             quarantine: mode == LintMode::Quarantine,
             cursor_handles: mode == LintMode::CursorHandles,
             cursor_walks: mode == LintMode::CursorWalks,
+            narrow_contexts: mode == LintMode::NarrowContexts,
             cursor_targets: mode == LintMode::CursorTargets,
             temp_args: mode == LintMode::TempArgs,
             temp_bindings: mode == LintMode::TempBindings,
@@ -645,7 +686,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 .chain(
                     pending
                         .iter()
-                        .filter(|p| [HOIST_COMMON_TAIL, COLLAPSIBLE_IF].contains(&p.diag.rule))
+                        .filter(|p| COMMON_TAIL_RULES.contains(&p.diag.rule))
                         .map(|p| p.diag.clone()),
                 )
                 .collect(),
@@ -711,8 +752,10 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::NeverLoops
                 | LintMode::MatchChains
                 | LintMode::CommonTails
+                | LintMode::CommonTailHoists
                 | LintMode::PositionalParams
                 | LintMode::ExplicitContexts
+                | LintMode::NarrowContexts
                 | LintMode::AnimLoops
                 | LintMode::IterAnys
                 | LintMode::VoidFns
@@ -733,9 +776,11 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::RangeLoops => &[MANUAL_RANGE_LOOP],
                         LintMode::NeverLoops => &[NEVER_LOOP],
                         LintMode::MatchChains => &[COLLAPSIBLE_IF_CHAIN],
-                        LintMode::CommonTails => &[HOIST_COMMON_TAIL, COLLAPSIBLE_IF],
+                        LintMode::CommonTails => COMMON_TAIL_RULES,
+                        LintMode::CommonTailHoists => &[HOIST_COMMON_TAIL, COLLAPSIBLE_IF],
                         LintMode::PositionalParams => &[PREFER_POSITIONAL_PARAM],
                         LintMode::ExplicitContexts => &[EXPLICIT_CONTEXTS],
+                        LintMode::NarrowContexts => &[NARROW_CONTEXTS],
                         LintMode::AnimLoops => &[MANUAL_ANIM_LOOP],
                         LintMode::IterAnys => &[MANUAL_ANY],
                         LintMode::VoidFns => &[PREFER_VOID_FN],
@@ -783,7 +828,18 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         .collect();
                     diags.extend(stale_allows(&directives, &seen, &input.name));
                 }
-                LintMode::Full => {
+                LintMode::Full | LintMode::LiftFull => {
+                    let pending: Vec<Pending> = if mode == LintMode::LiftFull {
+                        pending
+                            .into_iter()
+                            .filter(|p| {
+                                ![COLLAPSIBLE_DUPLICATE_ELSE, COLLAPSIBLE_SAME_ARMS]
+                                    .contains(&p.diag.rule)
+                            })
+                            .collect()
+                    } else {
+                        pending
+                    };
                     let shown: Vec<UnwrapTrial> = unwrap_trials
                         .into_iter()
                         .filter(|t| !directives.allows(UNUSED_LABEL, t.at.line))

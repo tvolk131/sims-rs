@@ -271,17 +271,24 @@ impl FileLinter<'_> {
     /// Whether `s` and its single inner statement form an eligible `if a { if b { .. } }` pair
     /// (no `else`, no comments/attributes between headers or closing braces, homogeneous `&&`
     /// conditions). Used both to walk contiguous eligible chains and to suppress duplicate
-    /// warnings on inner levels of a 3+-deep nest.
+    /// warnings on inner levels of a 3+-deep nest. Either level may be an `if let`, a link of
+    /// the Rust 2024 `let` chain the pair joins to ([`Self::let_link`]).
     fn collapsible_if_step<'a>(
         &self,
         s: &'a V2Stmt,
     ) -> Option<(Span, IfBounds, &'a V2Stmt, IfBounds)> {
-        let V2Stmt::If {
+        let (V2Stmt::If {
             span: outer_span,
-            cond: outer_cond,
             then_body,
             else_body: outer_else,
-        } = s
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            span: outer_span,
+            then_body,
+            else_body: outer_else,
+            ..
+        }) = s
         else {
             return None;
         };
@@ -289,19 +296,20 @@ impl FileLinter<'_> {
             return None;
         }
         let inner = &then_body[0];
-        let V2Stmt::If {
+        let (V2Stmt::If {
             span: inner_span,
-            cond: inner_cond,
             else_body: inner_else,
             ..
-        } = inner
+        }
+        | V2Stmt::IfLetSome {
+            span: inner_span,
+            else_body: inner_else,
+            ..
+        }) = inner
         else {
             return None;
         };
-        if !inner_else.is_empty()
-            || !is_flat_logic_cond(outer_cond, V2BinOp::And)
-            || !is_flat_logic_cond(inner_cond, V2BinOp::And)
-        {
+        if !inner_else.is_empty() || !self.chain_link(s) || !self.chain_link(inner) {
             return None;
         }
         let outer_bounds = self.plain_if_bounds(*outer_span)?;
@@ -331,9 +339,41 @@ impl FileLinter<'_> {
         Some((*outer_span, outer_bounds, inner, inner_bounds))
     }
 
+    /// Whether the `if` `s` may be a level [`Self::collapsible_if`] joins: a test of `&&`s
+    /// alone, or an `if let` that may be a `let` chain link ([`Self::let_link`]).
+    fn chain_link(&self, s: &V2Stmt) -> bool {
+        match s {
+            V2Stmt::If { cond, .. } => is_flat_logic_cond(cond, V2BinOp::And),
+            V2Stmt::IfLetSome { span, .. } => {
+                let Some(at) = self.token_at(*span) else {
+                    return false;
+                };
+                let toks = self.tokens;
+                let mut depth = 0usize;
+                let open = (at + 1..toks.len()).find(|&k| match toks[k].kind {
+                    TokenKind::LParen | TokenKind::LBracket => {
+                        depth += 1;
+                        false
+                    }
+                    TokenKind::RParen | TokenKind::RBracket => {
+                        depth = depth.saturating_sub(1);
+                        false
+                    }
+                    TokenKind::LBrace => depth == 0,
+                    _ => false,
+                });
+                open.is_some_and(|open| self.let_link(s, at, open))
+            }
+            _ => false,
+        }
+    }
+
     /// `collapsible_if`: `if a { if b { X } }` (or a deeper contiguous nest) with no `else`,
     /// no intervening comments or attributes, and homogeneous `&&`-flattenable conditions that
-    /// compile to the exact same bytes. Inner levels of a chain are proposed independently and
+    /// compile to the exact same bytes. An `if let` level joins as a Rust 2024 `let` chain link:
+    /// `if a { if let Some(v) = f() { X } }` is `if a && let Some(v) = f() { X }`, and
+    /// `if let Some(v) = f() { if b { X } }` is `if let Some(v) = f() && b { X }` (the parser
+    /// spells a chain without `else` as the nest itself). Inner levels of a chain are proposed independently and
     /// suppressed in `keep_pending` only when a covering outer `collapsible_if` passes
     /// `same_bytes` verification.
     pub(super) fn collapsible_if(&mut self, s: &V2Stmt) {
@@ -359,7 +399,9 @@ impl FileLinter<'_> {
             COLLAPSIBLE_IF,
             outer_span,
             "this `if` block holds only another `if`".to_owned(),
-            "combine both conditions with `&&`: `if a && b { .. }`".to_owned(),
+            "combine both conditions with `&&`: `if a && b { .. }` (an `if let` joins as a `let` \
+             chain link, `if a && let Some(v) = f() { .. }`)"
+                .to_owned(),
             format!("if {combined} {{ .. }}"),
             vec![
                 TextEdit {
