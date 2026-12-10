@@ -37,6 +37,10 @@
 //!   before it would put the handle's object where the head reads the object the source moved
 //!   the cursor to. Any other statement that reads the moved cursor and would need a restore
 //!   before it is refused.
+//! - a restore goes before the whole statement holding a use, so the front end also walks the
+//!   statements in source order (v3.3 Wave 7D-1): it refuses a read of the cursor between a
+//!   restore and the use it is for (in a step that assigns a mutable handle first, or after a
+//!   step that uses the handle on some paths only).
 //!
 //! A save of an immutable handle holds the same object for the handle's whole scope, so a later
 //! restore may read any save that dominates it: placement reuses a save rather than taking
@@ -177,7 +181,8 @@ impl Node {
     /// whole of a step; a region's head) reads the cursor itself. A step that also assigns or
     /// steps a mutable handle may read the cursor only after it does (`o = 0; ..
     /// SetToNext::..step(&mut o) .. stack_obj ..`), where it holds the handle's new object,
-    /// which allocation cannot tell apart: it keeps the Stage 2B placement there.
+    /// which allocation cannot tell apart: it keeps the Stage 2B placement there, and the front
+    /// end's ordered walk refuses a read before the assignment (v3.3 Wave 7D-1).
     fn reads_cursor_first(&self) -> bool {
         match &self.kind {
             Kind::Step { .. } => self.fx.reads_cursor && !self.fx.redefines,
