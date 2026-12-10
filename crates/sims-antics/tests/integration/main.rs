@@ -40,3 +40,4 @@ mod v3_3_wave7c3_stack_obj_followups;
 mod v3_3_wave7d1_restored_cursor_reads;
 mod v3_3_wave7e1_let_chains;
 mod v3_3_wave7g1_first;
+mod v3_3_wave7h1_mixed_bool;

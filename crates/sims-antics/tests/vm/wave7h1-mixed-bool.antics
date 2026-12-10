@@ -1,0 +1,184 @@
+// Wave 7H-1 VM specs (synthetic): mixed `&&` / `||` / `!` conditions lower as test-node jumps
+// with no `__cond` local. Each `#[test] fn` walks a truth table and checks the outcome against
+// arithmetic (no `&&` / `||`), and counts the calls of `hit` (a counted test) to check the
+// short circuit: a test runs only when the tests before it left the outcome open.
+// Run with `sims-antics test crates/sims-antics/tests/vm/wave7h1-mixed-bool.antics`.
+#[derive(Default)]
+struct Probe {
+    a: i16,
+    b: i16,
+    d: i16,
+    n: i16,
+    calls: i16,
+}
+
+impl Object for Probe {
+    const NAME: &str = "Probe";
+    const GUID: u32 = 0x7F40_0716;
+}
+
+impl Probe {
+    /// A test with an effect: counts its runs, true when `d > 0`.
+    #[bhav(id = 4500)]
+    fn hit(&mut self) -> bool {
+        self.calls += 1;
+        self.d > 0
+    }
+
+    /// `a && (b || hit)`, no `else`: the nested-`if` shape.
+    #[bhav(id = 4501)]
+    fn and_or(&mut self) -> bool {
+        if self.a > 0 && (self.b > 0 || self.hit()) {
+            return true;
+        }
+        false
+    }
+
+    /// `(a && b) || hit`, with an `else`.
+    #[bhav(id = 4502)]
+    fn or_and(&mut self) -> bool {
+        if (self.a > 0 && self.b > 0) || self.hit() {
+            self.n = 1;
+        } else {
+            self.n = 2;
+        }
+        self.n == 1
+    }
+
+    /// `!(a && b) || hit`, its first two tests written negated.
+    #[bhav(id = 4503)]
+    fn not_and_or(&mut self) -> bool {
+        if !(!(self.a == 0) && self.b != 0) || self.hit() {
+            return true;
+        }
+        false
+    }
+
+    /// `!(a || b) && hit`, as an `if` expression.
+    #[bhav(id = 4504)]
+    fn not_or_and(&mut self) -> bool {
+        let v = if !(self.a > 0 || self.b > 0) && self.hit() { 7 } else { 3 };
+        v == 7
+    }
+
+    /// `while n < 3 && (b || hit)`: counts its passes in `n`.
+    #[bhav(id = 4505)]
+    fn while_tree(&mut self) {
+        self.n = 0;
+        while self.n < 3 && (self.b > 0 || self.hit()) {
+            self.n += 1;
+        }
+    }
+
+    /// `if a && (b || hit) { break; }` inside a loop that would run 3 passes.
+    #[bhav(id = 4506)]
+    fn break_tree(&mut self) {
+        self.n = 0;
+        while self.n < 3 {
+            self.n += 1;
+            if self.a > 0 && (self.b > 0 || self.hit()) {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn and_or_table(&mut self) {
+        for a in 0..2 {
+            for b in 0..2 {
+                for d in 0..2 {
+                    self.a = a;
+                    self.b = b;
+                    self.d = d;
+                    self.calls = 0;
+                    assert_eq!(self.and_or(), a * (b + d) > 0);
+                    assert_eq!(self.calls, a * (1 - b));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn or_and_table(&mut self) {
+        for a in 0..2 {
+            for b in 0..2 {
+                for d in 0..2 {
+                    self.a = a;
+                    self.b = b;
+                    self.d = d;
+                    self.calls = 0;
+                    assert_eq!(self.or_and(), a * b + d > 0);
+                    assert_eq!(self.calls, 1 - a * b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn not_and_or_table(&mut self) {
+        for a in 0..2 {
+            for b in 0..2 {
+                for d in 0..2 {
+                    self.a = a;
+                    self.b = b;
+                    self.d = d;
+                    self.calls = 0;
+                    assert_eq!(self.not_and_or(), 1 - a * b + d > 0);
+                    assert_eq!(self.calls, a * b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn not_or_and_table(&mut self) {
+        for a in 0..2 {
+            for b in 0..2 {
+                for d in 0..2 {
+                    self.a = a;
+                    self.b = b;
+                    self.d = d;
+                    self.calls = 0;
+                    assert_eq!(self.not_or_and(), (1 - a) * (1 - b) * d > 0);
+                    assert_eq!(self.calls, (1 - a) * (1 - b));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn while_tree_table(&mut self) {
+        for b in 0..2 {
+            for d in 0..2 {
+                self.b = b;
+                self.d = d;
+                self.calls = 0;
+                self.while_tree();
+                // Three passes when either holds, else none. While `b` does not hold, `hit`
+                // runs on every test that `n < 3` lets through: once, or three times.
+                assert_eq!(self.n, 3 * (1 - (1 - b) * (1 - d)));
+                assert_eq!(self.calls, (1 - b) * (1 + 2 * d));
+            }
+        }
+    }
+
+    #[test]
+    fn break_tree_table(&mut self) {
+        for a in 0..2 {
+            for b in 0..2 {
+                for d in 0..2 {
+                    self.a = a;
+                    self.b = b;
+                    self.d = d;
+                    self.calls = 0;
+                    self.break_tree();
+                    // The first pass breaks when the tree holds; else three passes.
+                    let holds = a * (b + d);
+                    let held = if holds > 0 { 1 } else { 0 };
+                    assert_eq!(self.n, 3 - 2 * held);
+                    assert_eq!(self.calls, a * (1 - b) * self.n);
+                }
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ use super::*;
 mod analysis;
 mod combinators;
 mod const_branch;
-pub(in crate::v2::lower) use const_branch::CONST_BRANCH_BUDGET;
+pub(in crate::v2::lower) use const_branch::{CONST_BRANCH_BUDGET, EnvFacts};
 mod dispatch;
 mod expr_stmt;
 mod guard;

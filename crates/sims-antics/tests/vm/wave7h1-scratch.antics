@@ -1,0 +1,38 @@
+// Wave 7H-1 VM spec: an object that may read global 34 keeps the `__cond` lowering of a mixed
+// `&&` / `||` condition. Each `__cond` store is an Expression, which sets the scratch pointer
+// global 34 reads; jumping from the walk's call straight into the arm would leave the pointer
+// where Set To Next left it, and the read would fault. Synthetic. Run with
+// `sims-antics test crates/sims-antics/tests/vm/wave7h1-scratch.antics`.
+
+#[derive(Default)]
+struct Pointer {
+    value: i16,
+}
+
+impl Object for Pointer {
+    const NAME: &str = "Pointer";
+    const GUID: u32 = 0x7F40_0717;
+}
+
+impl Pointer {
+    #[bhav(id = 4301)]
+    fn step(&mut self, lot: &Lot) -> bool {
+        unsafe {
+            SetToNext::all().step(&mut stack_obj);
+        }
+        true
+    }
+
+    #[bhav(id = 4300)]
+    fn probe(&mut self, world: &World, lot: &Lot) -> bool {
+        if (self.value == 1 && self.value == 2) || self.step(lot) {
+            UiEffect::relationship(global[34]).run();
+        }
+        true
+    }
+
+    #[test]
+    fn the_arm_reads_global_34_after_the_stores(&mut self, world: &World, lot: &Lot) {
+        assert!(self.probe(world, lot));
+    }
+}

@@ -7,7 +7,10 @@ mod air_cond;
 mod control;
 mod edges;
 mod last_result;
+mod logic_tree;
 mod operands;
+
+pub(super) use logic_tree::is_logic_tree;
 
 /// The result a one-node test `test` leaves on the edge it takes for `value`: its polarity, as
 /// `!` swaps the exits. `None` for a test that is not one node.
