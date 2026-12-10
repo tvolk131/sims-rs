@@ -2,7 +2,7 @@
 
 use super::cli::parse_launch_args;
 use super::pacing::{INTERACTIVE_HOLD, PASSIVE_FPS_INTERVAL, refresh_interval_from_millihertz};
-use super::redraw::blit_canvas_rect;
+use super::present::{blit_canvas, blit_canvas_rect};
 use super::window::{INITIAL_WINDOW_SIZE, MIN_WINDOW_SIZE};
 use super::*;
 use std::ffi::OsString;
@@ -12,6 +12,7 @@ mod cursor;
 mod hotkeys;
 mod pacing_and_cli;
 mod pointer_drag;
+mod presenting;
 mod rehover;
 mod window_and_blit;
 
@@ -57,9 +58,7 @@ fn test_app(session: Session) -> App {
         last_pointer_layer: None,
         shown_cursor: ShellCursor::Default,
         window: None,
-        surface: Rc::new(RefCell::new(None)),
-        surface_size: Rc::new(Cell::new(None)),
-        last_present_sig: Rc::new(Cell::new(None)),
+        presenter: Rc::new(RefCell::new(None)),
         title_throttle: TitleThrottle::default(),
         redraw_pacer: RedrawPacer::new(None),
         scale: Rc::new(Cell::new(1)),

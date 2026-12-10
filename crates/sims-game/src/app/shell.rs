@@ -69,15 +69,12 @@ impl App {
 
     fn build_loading_presenter(&self) -> Option<LoadingPresenter> {
         let window = self.window.clone()?;
-        let surface = Rc::clone(&self.surface);
-        let surface_size = Rc::clone(&self.surface_size);
-        let last_present_sig = Rc::clone(&self.last_present_sig);
+        let presenter = Rc::clone(&self.presenter);
         let scale_cell = Rc::clone(&self.scale);
         let sound = Rc::clone(&self.sound);
         MAIN_THREAD_LOADING_PRESENTER.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(
                 move |pixels: &[u32], size: [i32; 2], audio: Vec<Input>| {
-                    last_present_sig.set(None);
                     {
                         let snd = sound.borrow();
                         for input in audio {
@@ -85,37 +82,20 @@ impl App {
                         }
                     }
                     let win_size = window.inner_size();
-                    let (Some(w), Some(h)) = (
-                        NonZeroU32::new(win_size.width),
-                        NonZeroU32::new(win_size.height),
-                    ) else {
+                    if win_size.width == 0 || win_size.height == 0 {
                         return;
-                    };
-                    let mut surf_guard = surface.borrow_mut();
-                    let Some(surf) = surf_guard.as_mut() else {
-                        return;
-                    };
-                    if surface_size.get() != Some((w, h)) {
-                        if surf.resize(w, h).is_err() {
-                            surface_size.set(None);
-                            return;
-                        }
-                        surface_size.set(Some((w, h)));
                     }
-                    let Ok(mut buffer) = surf.buffer_mut() else {
-                        surface_size.set(None);
+                    let mut guard = presenter.borrow_mut();
+                    let Some(presenter) = guard.as_mut() else {
                         return;
                     };
                     let cw = usize::try_from(size[0]).unwrap_or(0);
                     let ch = usize::try_from(size[1]).unwrap_or(0);
                     let mut tmp_canvas = Canvas::new(cw, ch, [0, 0, 0]);
                     tmp_canvas.color = pixels.to_vec();
-                    let (bw, bh) = (win_size.width as usize, win_size.height as usize);
                     let scale = scale_cell.get().max(1) as usize;
-                    blit_canvas(&tmp_canvas, &mut buffer, bw, bh, scale);
-                    if buffer.present().is_err() {
-                        surface_size.set(None);
-                    }
+                    // No signature: the next redraw presents its canvas whole.
+                    let _ = presenter.present(&window, &tmp_canvas, scale, None, None);
                 },
             ));
         });

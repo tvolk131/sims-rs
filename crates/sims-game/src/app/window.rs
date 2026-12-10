@@ -2,13 +2,8 @@
 
 use super::*;
 
-type SharedSurface = Rc<RefCell<Option<Surface<Rc<Window>, Rc<Window>>>>>;
-
-type SharedSurfaceSize = Rc<Cell<Option<(NonZeroU32, NonZeroU32)>>>;
-
-pub(super) type PresentSig = (usize, usize, usize, usize, usize, ScreenKind);
-
-type SharedPresentSig = Rc<Cell<Option<PresentSig>>>;
+/// The window's presenter, shared with the loading screen's.
+pub(super) type SharedPresenter = Rc<RefCell<Option<Presenter>>>;
 
 pub(super) struct App {
     pub(super) session: Session,
@@ -21,9 +16,7 @@ pub(super) struct App {
     /// new window starts with the arrow.
     pub(super) shown_cursor: ShellCursor,
     pub(super) window: Option<Rc<Window>>,
-    pub(super) surface: SharedSurface,
-    pub(super) surface_size: SharedSurfaceSize,
-    pub(super) last_present_sig: SharedPresentSig,
+    pub(super) presenter: SharedPresenter,
     pub(super) title_throttle: TitleThrottle,
     pub(super) redraw_pacer: RedrawPacer,
     pub(super) scale: Rc<Cell<u32>>,

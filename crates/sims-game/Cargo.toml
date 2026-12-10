@@ -33,6 +33,26 @@ cpal = { version = "0.18.2", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.23.2"
 cpal = "0.18.2"
+# The Metal presenter (`src/app/present/metal.rs`), at the versions winit
+# already locks, so it adds no crate.
+objc2 = "0.5.2"
+objc2-foundation = { version = "0.2.2", features = ["NSError", "NSGeometry", "NSString", "NSThread"] }
+objc2-metal = { version = "0.2.2", features = [
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+] }
+objc2-quartz-core = { version = "0.2.2", features = ["CALayer", "CAMetalLayer", "CATransaction", "objc2-metal"] }
 
 [dev-dependencies]
 sha2.workspace = true
@@ -49,5 +69,12 @@ harness = false
 [features]
 sound = ["dep:cpal"]
 
-[lints]
-workspace = true
+# The workspace lints, except that `unsafe` is denied rather than forbidden:
+# the macOS Metal presenter (`src/app/present/metal.rs`) allows it for its
+# Objective-C calls, and a test keeps every other file free of it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
