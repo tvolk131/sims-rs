@@ -7,7 +7,7 @@
 //! Metal device, or with `SIMS_PRESENTER=softbuffer`, it scales the canvas
 //! on the CPU into a `softbuffer` surface. Both give every window pixel the
 //! canvas pixel `((x / scale).min(w - 1), (y / scale).min(h - 1))`
-//! ([`source_pixel`]), with the colour bytes unchanged.
+//! (`source_pixel`), with the colour bytes unchanged.
 
 use super::*;
 use sims_render::canvas::Rect as CanvasRect;

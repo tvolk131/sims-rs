@@ -3,7 +3,7 @@
 //! The canvas goes unscaled into a `BGRA8Unorm` texture that is kept between
 //! frames, whole when its size changes and otherwise only its damaged
 //! rectangles. Each frame one triangle covering the drawable reads, for every
-//! window pixel, the canvas pixel [`super::source_pixel`] names, with alpha
+//! window pixel, the canvas pixel `super::source_pixel` names, with alpha
 //! set to one. A canvas pixel `0x00RRGGBB` lies in memory as the bytes
 //! `B, G, R, 0` on a little-endian Mac, which is `BGRA8Unorm`'s layout, and
 //! the shader passes the colour through unchanged, so the drawable gets the
