@@ -348,6 +348,9 @@ pub struct CursorParams {
     /// `x.<name>()` may then run instead of the bitflags test
     /// ([`crate::v2::temp_bindings::UserFlagTestGuard`]).
     user_flag_test: bool,
+    /// The names among `Rel` and `std::rel`'s try helpers the file may give a meaning of its
+    /// own, one bit each ([`may_rebind_rel`], [`crate::v2::temp_bindings::UserRelGuard`]).
+    user_rel: u8,
 }
 
 /// Notes `value` for `key`: a key noted twice with slots at different places has none.
@@ -545,6 +548,16 @@ impl CursorParams {
         self.moving_fns.targets = std::sync::Arc::new(trees.chain(externs).collect());
     }
 
+    /// A scope whose calls may resolve to helpers another file declares (an object made from
+    /// an imported template, a `pub` template): no name a guard of `temp_bindings` checks is
+    /// taken as the builtin (`random`, the bitflags tests, `Rel` and `std::rel`'s try
+    /// helpers).
+    fn trust_no_builtin_name(&mut self) {
+        self.user_draw = true;
+        self.user_flag_test = true;
+        self.user_rel = crate::v2::temp_bindings::ALL_REL_NAMES;
+    }
+
     /// `self` and `other` merged (a top-level helper's calls may resolve in either scope).
     fn merge(&mut self, other: &Self) {
         for (k, v) in &other.trees {
@@ -557,6 +570,7 @@ impl CursorParams {
         self.note_shadows(other.moving_fns.names());
         self.user_draw |= other.user_draw;
         self.user_flag_test |= other.user_flag_test;
+        self.user_rel |= other.user_rel;
     }
 }
 
@@ -610,13 +624,11 @@ fn file_params(
         ..CursorParams::default()
     };
     top.note_fns(&file_fns(file));
-    top.user_draw = declares_callable(file, |n| n == "random");
+    let guards = FileGuards::of(file);
+    top.user_draw = guards.draw;
     let flag_test = |n: &str| crate::v2::temp_bindings::UNRESERVED_FLAG_TESTS.contains(&n);
-    top.user_flag_test = declares_callable(file, flag_test)
-        || imported.iter().any(|n| flag_test(n))
-        || file.items.iter().any(
-            |item| matches!(item, V2Item::ExternMod(e) if e.fns.iter().any(|f| flag_test(&f.name))),
-        );
+    top.user_flag_test = guards.flag_test || imported.iter().any(|n| flag_test(n));
+    top.user_rel = guards.rel;
     for item in &file.items {
         if let V2Item::ExternMod(e) = item {
             top.note_extern(e);
@@ -644,6 +656,9 @@ fn file_params(
                             if let Some(blocks) = externs.templates.get(n) {
                                 scope.note_extern_blocks(blocks);
                             }
+                            // Its helpers are the object's too, under names this file does
+                            // not show.
+                            scope.trust_no_builtin_name();
                         }
                     }
                 }
@@ -651,6 +666,11 @@ fn file_params(
             }
             V2Item::Template(t) => {
                 scope.note_members(&t.members);
+                // An object of another file made from it may declare a helper of any name,
+                // which its trees then call.
+                if t.is_pub {
+                    scope.trust_no_builtin_name();
+                }
                 // A template's trees call the trees of the objects made from it too: one
                 // body serves every such object, so they must agree on a name's slot.
                 for item in &file.items {
@@ -947,6 +967,100 @@ fn declares_callable(file: &V2File, named: impl Fn(&str) -> bool) -> bool {
         })
 }
 
+/// What the guards of `temp_bindings` read off `file` alone, without its imports' modules:
+/// whether it declares or imports a callable named `random`
+/// ([`crate::v2::temp_bindings::UserDrawGuard`]) or named as a bitflags test
+/// ([`crate::v2::temp_bindings::UserFlagTestGuard`]), and the names among `Rel` and the
+/// `std::rel` try helpers it may give a meaning of its own ([`may_rebind_rel`]). An
+/// incremental build whose preamble changes any of them builds in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileGuards {
+    draw: bool,
+    flag_test: bool,
+    rel: u8,
+}
+
+impl FileGuards {
+    pub(crate) fn of(file: &V2File) -> Self {
+        let flag_test = |n: &str| crate::v2::temp_bindings::UNRESERVED_FLAG_TESTS.contains(&n);
+        Self {
+            draw: declares_callable(file, |n| n == "random"),
+            flag_test: declares_callable(file, flag_test)
+                || file.items.iter().any(|item| {
+                    matches!(item, V2Item::ExternMod(e) if e.fns.iter().any(|f| flag_test(&f.name)))
+                }),
+            rel: may_rebind_rel(file),
+        }
+    }
+}
+
+/// The names among `Rel` (the builder noun) and `std::rel`'s
+/// [`REL_TRY_HELPERS`](crate::v2::analysis::definite_init::REL_TRY_HELPERS) that `file` may
+/// give a meaning of its own, one bit each
+/// ([`crate::v2::temp_bindings::rel_name_bit`]), which `temp_bindings` then reads as any other
+/// call ([`crate::v2::temp_bindings::UserRelGuard`]):
+///
+/// - an item, or an object's or template's member, of that name (a type, `extern mod`,
+///   constant, helper or tree);
+/// - an import binding `Rel`, or binding a try helper's name to anything but that `std::rel`
+///   helper;
+/// - a glob of a module outside `std`, which may bind any name an explicit import does not:
+///   `use std::rel::try_daily;` binds `try_daily` beside one (a glob never shadows an
+///   import, and an import of a name a glob bound is refused).
+///
+/// A local binding needs no check: a variable named `Rel` makes `Rel::to_me()` no builder,
+/// and lowering refuses the statement (a variable is never called, so none stands in for a
+/// try helper). Helpers another file declares that a scope's calls may reach (an imported
+/// template's, or those of the objects of another file made from a `pub` template) are the
+/// scope's business ([`CursorParams::trust_no_builtin_name`]).
+fn may_rebind_rel(file: &V2File) -> u8 {
+    use crate::v2::temp_bindings::{ALL_REL_NAMES, rel_name_bit};
+    let mut user = 0;
+    let mut pinned = 0;
+    let mut glob = false;
+    for u in &file.uses {
+        let std = u.module_path.first().is_some_and(|m| m == "std");
+        let std_rel = u.module_path == ["std", "rel"];
+        for i in &u.items {
+            let bound = i.alias.as_deref().unwrap_or(&i.name);
+            if i.name == "*" {
+                glob |= !std;
+            } else if std_rel && i.name == bound && bound != "Rel" {
+                pinned |= rel_name_bit(bound);
+            } else {
+                user |= rel_name_bit(bound);
+            }
+        }
+    }
+    if glob {
+        user |= ALL_REL_NAMES & !pinned;
+    }
+    let member_bit = |m: &ObjectMember| match m {
+        ObjectMember::Const(c) => rel_name_bit(&c.name),
+        ObjectMember::Enum(e) => rel_name_bit(&e.name),
+        ObjectMember::Bitflags(b) => rel_name_bit(&b.name),
+        ObjectMember::Fn(f) => rel_name_bit(&f.name),
+        ObjectMember::ExternMod(e) => rel_name_bit(&e.name),
+        ObjectMember::ExternBcon(e) => rel_name_bit(&e.name),
+        ObjectMember::Tree(t) => rel_name_bit(&t.ident),
+        _ => 0,
+    };
+    let members = |ms: &[ObjectMember]| ms.iter().fold(0, |acc, m| acc | member_bit(m));
+    for item in &file.items {
+        user |= match item {
+            V2Item::Const(c) => rel_name_bit(&c.name),
+            V2Item::Fn(f) => rel_name_bit(&f.name),
+            V2Item::Template(t) => rel_name_bit(&t.name) | members(&t.members),
+            V2Item::Object(o) => rel_name_bit(&o.name) | members(&o.members),
+            V2Item::Enum(e) => rel_name_bit(&e.name),
+            V2Item::Bitflags(b) => rel_name_bit(&b.name),
+            V2Item::ExternMod(e) => rel_name_bit(&e.name),
+            V2Item::ExternBcon(e) => rel_name_bit(&e.name),
+        };
+    }
+    user
+}
+
 fn member_fns(members: &[ObjectMember]) -> impl Iterator<Item = &crate::v2::ast::FnDecl> {
     members.iter().filter_map(|m| match m {
         ObjectMember::Fn(f) => Some(f),
@@ -1015,6 +1129,7 @@ pub(crate) fn desugar_members(members: &mut [ObjectMember], params: &CursorParam
 fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> Result<()> {
     let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
     let _flags = crate::v2::temp_bindings::UserFlagTestGuard::set(params.user_flag_test);
+    let _rel = crate::v2::temp_bindings::UserRelGuard::set(params.user_rel);
     for m in members {
         match m {
             ObjectMember::Tree(t) => {
@@ -1071,6 +1186,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
 fn desugar_fn(f: &mut crate::v2::ast::FnDecl, params: &CursorParams) -> Result<()> {
     let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
     let _flags = crate::v2::temp_bindings::UserFlagTestGuard::set(params.user_flag_test);
+    let _rel = crate::v2::temp_bindings::UserRelGuard::set(params.user_rel);
     crate::v2::temp_args::refuse_named_temps(&f.name, f.span, "an inline helper")?;
     for d in f.params.iter().filter_map(|p| p.default.as_ref()) {
         crate::v2::temp_args::refuse_staged_in(d, "a parameter default")?;

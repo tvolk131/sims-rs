@@ -30,7 +30,15 @@
 //! * a read the statement's own calls may run before: a node's nested calls run before it
 //!   reads its operands, so the name is refused beside a call (`name + f()`), after the call
 //!   on the left of `&&` / `||` or in an `if` / `match` expression's test, and in a staged list
-//!   argument (`[a, name]`); a call's own arguments, and the left of `&&` / `||`, read first;
+//!   argument (`[a, name]`); a call's own arguments, and the left of `&&` / `||`, read first.
+//!   The right of `&&` runs only where its left held, and the right of `||` only where it
+//!   failed: where the left surely stored the name on that edge, with nothing after the store
+//!   that may write the temps (`try_daily(&mut name) && name > 80`, `!try_daily(&mut name) ||
+//!   name > 10`), the right reads that store, a declared binding's included. A `Rel` chain's
+//!   constructor and modifiers run nothing (it lowers to one Relationship node, which reads
+//!   their operands as it reads the terminal's), so `Rel::to_me().set(name)` reads the name
+//!   before anything of its statement runs. Both hold only where `Rel` and the try helpers
+//!   are the built-in ones (`UserRelGuard`);
 //! * a read in a statement that stages a word over the register first (`temps(..)` with
 //!   another value at place `N`, or `.add_index(n)` for `temp[0]`). The name itself at its
 //!   own place in `temps(..)` stores nothing ([`super::temp_args`]), so the words staged on
@@ -65,6 +73,9 @@ thread_local! {
     /// The file being desugared declares or imports a callable named as one of
     /// [`UNRESERVED_FLAG_TESTS`], which then may be a call: [`UserFlagTestGuard`].
     static USER_FLAG_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The names of [`REL_NAMES`] the file being desugared may give a meaning of its own, one
+    /// bit each: [`UserRelGuard`].
+    static USER_REL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// Marks the file being desugared as one whose `random(..)` may be a callable of its own (a
@@ -104,6 +115,86 @@ impl Drop for UserFlagTestGuard {
     fn drop(&mut self) {
         USER_FLAG_TEST.with(|c| c.set(self.0));
     }
+}
+
+/// The names whose built-in meaning the checks here trust only where the file being desugared
+/// gives them none of its own ([`UserRelGuard`]): the builder noun `Rel` and `std::rel`'s
+/// [`REL_TRY_HELPERS`](crate::v2::analysis::definite_init::REL_TRY_HELPERS).
+pub(crate) const REL_NAMES: [&str; 5] = [
+    "Rel",
+    "try_daily",
+    "try_lifetime",
+    "try_daily_to_me",
+    "try_lifetime_to_me",
+];
+
+/// Every bit of [`REL_NAMES`]: no name of them is trusted.
+pub(crate) const ALL_REL_NAMES: u8 = (1 << REL_NAMES.len()) - 1;
+
+/// The bit of `name` among [`REL_NAMES`] (`0` for any other name).
+pub(crate) fn rel_name_bit(name: &str) -> u8 {
+    REL_NAMES
+        .iter()
+        .position(|n| *n == name)
+        .map_or(0, |i| 1 << i)
+}
+
+/// Marks the names of [`REL_NAMES`] the file being desugared may give a meaning of its own
+/// (`cursor::may_rebind_rel`: an item, member or import of that name, a glob of a module
+/// outside `std` that an explicit `std::rel` import does not pin, or a scope whose calls may
+/// resolve to members another file declares). While it lives, `Rel::..` with its bit is no
+/// builder chain, and a try helper with its bit no `std::rel` helper, to the checks here: each
+/// is a call like any other.
+pub(crate) struct UserRelGuard(u8);
+
+impl UserRelGuard {
+    pub(crate) fn set(user: u8) -> Self {
+        Self(USER_REL.with(|c| c.replace(user)))
+    }
+}
+
+impl Drop for UserRelGuard {
+    fn drop(&mut self) {
+        USER_REL.with(|c| c.set(self.0));
+    }
+}
+
+/// Whether `name` (one of [`REL_NAMES`]) means the built-in one ([`UserRelGuard`]).
+fn builtin_rel(name: &str) -> bool {
+    USER_REL.with(std::cell::Cell::get) & rel_name_bit(name) == 0
+}
+
+/// The compile-time operands of the `Rel` builder chain `e` (its constructor's and modifiers'
+/// arguments), if `e` is one with the built-in meaning ([`builtin_rel`]), spelled with the
+/// builder's own constructor, modifiers and terminal (`lower::builders::rel`).
+///
+/// The chain lowers to one Relationship node: its constructor and modifiers run nothing. They
+/// name `stack_obj`, a local holding the other object, and constant column and flag numbers,
+/// which the node reads as operands. Only the terminal method is a node, and so the only part
+/// of the chain that runs. Any other method makes it no such chain.
+fn rel_chain_operands(e: &V2Expr) -> Option<Vec<&V2Expr>> {
+    let chain = crate::v2::lower::extract_builder_chain(e)?;
+    let builder = chain.noun == "Rel"
+        && builtin_rel("Rel")
+        && matches!(chain.ctor, "from_me" | "to_me" | "between")
+        && chain
+            .modifiers
+            .iter()
+            .all(|(m, ..)| matches!(*m, "column" | "neighborhood" | "legacy" | "flags" | "local"))
+        && matches!(chain.terminal, "get" | "try_get" | "set" | "try_set");
+    builder.then(|| {
+        chain
+            .ctor_args
+            .iter()
+            .chain(
+                chain
+                    .modifiers
+                    .iter()
+                    .flat_map(|(_, args, _, _)| args.iter()),
+            )
+            .map(|a| &a.value)
+            .collect()
+    })
 }
 
 /// Whether `callee` is the builtin draw `random`: spelled so, in a file that declares no
@@ -155,7 +246,8 @@ fn dest_kind(e: &V2Expr) -> Dest {
                 }
             }
             V2Expr::Ident(_, f)
-                if crate::v2::analysis::definite_init::REL_TRY_HELPERS.contains(&f.as_str()) =>
+                if crate::v2::analysis::definite_init::REL_TRY_HELPERS.contains(&f.as_str())
+                    && builtin_rel(f) =>
             {
                 Dest::OnTrue
             }
@@ -177,6 +269,7 @@ fn dest_kind(e: &V2Expr) -> Dest {
                 _ => return Dest::InOut,
             };
             match (noun, method.as_str()) {
+                ("Rel", _) if !builtin_rel("Rel") => Dest::InOut,
                 ("Rel", "try_get") => Dest::OnTrue,
                 ("Anim", "step") => Dest::OnFalse,
                 ("Anim", "play") | ("CreateObject", _) => Dest::Maybe,
@@ -649,6 +742,11 @@ struct Effect {
     /// Inside a part that may not run (the right of `&&` / `||`, an arm of an `if` / `match`
     /// expression): a destination written there is not surely written.
     maybe: u32,
+    /// Inside the right of `&&` / `||` that runs right after a store of the name
+    /// ([`Self::stored_expr`]): a `&mut name` passed to a call that may read it is late
+    /// there, as everywhere after a call. An inline helper takes the register cell itself, so
+    /// its body reads the name only after its own writes may have run.
+    after_store: bool,
 }
 
 /// Whether `e` is a bitflags test (`flags.contains(F)`, `.intersects(F)`, `.is_empty()`,
@@ -712,6 +810,23 @@ impl Effect {
         self.maybe -= 1;
     }
 
+    /// `e`, a part of the expression that may not run and that runs only right after a store
+    /// of the name (the right of `try_daily(&mut name) && ..`): its reads read that store, not
+    /// what the register held before the statement, so they are no [`Self::read`] and are not
+    /// late for the calls run before the store. Its own calls still make its own later reads
+    /// late, and a call before the statement's node (`late`) still makes them all late.
+    fn stored_expr(&mut self, e: &V2Expr, name: &str, late: bool) {
+        let mut fx = Self {
+            maybe: self.maybe + 1,
+            after_store: true,
+            ..Self::default()
+        };
+        fx.expr(e, name, late);
+        self.late = self.late.or(fx.late);
+        self.clobber = self.clobber.or(fx.clobber);
+        self.leaves |= fx.leaves;
+    }
+
     fn expr(&mut self, e: &V2Expr, name: &str, late: bool) {
         match e {
             V2Expr::Ident(at, n) if n == name => {
@@ -722,12 +837,19 @@ impl Effect {
             }
             V2Expr::Binary {
                 lhs,
-                op: V2BinOp::And | V2BinOp::Or,
+                op: op @ (V2BinOp::And | V2BinOp::Or),
                 rhs,
                 ..
             } => {
                 self.expr(lhs, name, late);
-                self.maybe_expr(rhs, name, late || calls_in(lhs, name));
+                // The right runs only on the left's edge that goes on to it (true for `&&`,
+                // false for `||`): where the left surely stored the name on that edge, with
+                // nothing run after the store, the right reads that store.
+                if written_edge(lhs, name) == Some(*op == V2BinOp::And) {
+                    self.stored_expr(rhs, name, late);
+                } else {
+                    self.maybe_expr(rhs, name, late || calls_in(lhs, name));
+                }
                 // The right runs after the left's store.
                 self.stored &= !calls_in(rhs, name);
             }
@@ -760,9 +882,11 @@ impl Effect {
                     self.clobber = self.clobber.or(Some(*span));
                 }
                 let dest = dest_kind(e);
-                let callee =
-                    (!matches!(callee.as_ref(), V2Expr::Ident(..))).then_some(callee.as_ref());
-                self.args(callee, args, name, late, dest);
+                let callee: Vec<&V2Expr> = (!matches!(callee.as_ref(), V2Expr::Ident(..)))
+                    .then_some(callee.as_ref())
+                    .into_iter()
+                    .collect();
+                self.args(&callee, args, name, late, dest);
             }
             V2Expr::MethodCall { .. } if is_flag_test(e) => self.node(&subexprs(e), name, late),
             V2Expr::MethodCall {
@@ -772,7 +896,10 @@ impl Effect {
                 ..
             } => {
                 self.clobber = self.clobber.or(Some(*span));
-                self.args(Some(receiver), args, name, late, dest_kind(e));
+                // A `Rel` chain's constructor and modifiers run nothing: the node reads their
+                // operands, as it reads the terminal's.
+                let heads = rel_chain_operands(e).unwrap_or_else(|| vec![receiver.as_ref()]);
+                self.args(&heads, args, name, late, dest_kind(e));
             }
             V2Expr::Index { span, .. } if stages_sprite_index(e, name) => {
                 // The staged index is written before the node reads the flag.
@@ -796,26 +923,24 @@ impl Effect {
         }
     }
 
-    /// A call's receiver or callee and arguments: a `&mut name` destination the call always
-    /// writes is a store ([`Dest`]: one it may read first is a read too, and one it writes on
-    /// one edge alone is the test's, [`written_edge`]), and a list (`[a, b]`, staged in the
-    /// temps before the call) reads late.
-    fn args(
-        &mut self,
-        head: Option<&V2Expr>,
-        args: &[CallArg],
-        name: &str,
-        late: bool,
-        dest: Dest,
-    ) {
-        let mut children: Vec<&V2Expr> = head.into_iter().collect();
+    /// A call's receiver or callee (`heads`: a `Rel` chain's operands in place of its
+    /// receiver) and arguments: a `&mut name` destination the call always writes is a store
+    /// ([`Dest`]: one it may read first is a read too, and one it writes on one edge alone is
+    /// the test's, [`written_edge`]), and a list (`[a, b]`, staged in the temps before the
+    /// call) reads late.
+    fn args(&mut self, heads: &[&V2Expr], args: &[CallArg], name: &str, late: bool, dest: Dest) {
+        let mut children: Vec<&V2Expr> = heads.to_vec();
         let mut stores = false;
         for a in args {
             if let V2Expr::MutRef { inner, .. } = a.value.without_unsafe()
                 && matches!(inner.as_ref(), V2Expr::Ident(_, n) if n == name)
             {
                 if dest == Dest::InOut {
-                    children.push(inner);
+                    if self.after_store {
+                        self.expr(inner, name, true);
+                    } else {
+                        children.push(inner);
+                    }
                 }
                 stores |= matches!(dest, Dest::Out | Dest::InOut) && self.maybe == 0;
             } else if matches!(a.value, V2Expr::Array(..) | V2Expr::Tuple(..)) {

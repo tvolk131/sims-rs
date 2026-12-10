@@ -42,3 +42,4 @@ mod v3_3_wave7e1_let_chains;
 mod v3_3_wave7g1_first;
 mod v3_3_wave7h1_mixed_bool;
 mod v3_3_wave7i1_raw_killers_and_words;
+mod v3_3_wave7j1_temp_binding_rel;

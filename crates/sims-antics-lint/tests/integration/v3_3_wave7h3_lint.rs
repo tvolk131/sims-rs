@@ -112,18 +112,27 @@ fn a_register_a_test_stores_and_its_own_body_reads_is_named() {
         out.contains("        let mut value: i16;\n        if try_daily(&mut value) {\n"),
         "{out}"
     );
-    // The compiler does not take the name read on the right of `&&` after the store on its
-    // left, so that test keeps its register.
+    // The name read on the right of `&&` after the store on its left reads that store (Wave
+    // 7J-1), so that test names its register too.
     let src = act(
         "        unsafe {\n            if try_daily(&mut temp[0]) && temp[0] > 2 {\n                self.level = temp[0];\n            }\n        }\n        true\n",
     );
+    let diags: Vec<_> = lint_v2_temp_bindings(&src, SOURCE_NAME)
+        .expect("lints")
+        .into_iter()
+        .filter(|d| d.rule == TEMP_BINDING)
+        .collect();
+    let fixes: Vec<_> = diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+    assert!(!fixes.is_empty(), "{src}");
+    let picked = sims_antics_lint::select_non_overlapping_fixes(&fixes);
+    let out = apply_fix_plan(&src, &picked).expect("apply").source;
     assert!(
-        lint_v2_temp_bindings(&src, SOURCE_NAME)
-            .expect("lints")
-            .iter()
-            .all(|d| d.rule != TEMP_BINDING),
-        "{src}"
+        out.contains(
+            "if try_daily(&mut value) && value > 2 {\n                self.level = value;"
+        ),
+        "{out}"
     );
+    assert_eq!(compile_bytes(&out), compile_bytes(&src), "{out}");
     // Nor is one with a branch opening on a test of it: the lift joins the two tests.
     for src in [
         "        unsafe {\n            if try_daily(&mut temp[0]) {\n                if temp[0] > 80 {\n                    self.level = 1;\n                }\n            }\n        }\n        true\n",
