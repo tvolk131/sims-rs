@@ -299,11 +299,60 @@ impl Translator<'_> {
                 "release_interface_events()".to_owned()
             }
             // The pad covers only bytes the VM reads no differently.
-            PrimitiveCall::Padded { call, .. } if self.extra() => {
-                return self.builtin(call).or_else(|| self.pilot_builtin(p));
+            PrimitiveCall::Padded { call, pad } if self.extra() => {
+                return self
+                    .padded_find_location(call, pad)
+                    .or_else(|| self.builtin(call))
+                    .or_else(|| self.pilot_builtin(p));
             }
             _ => self.pilot_builtin(p)?,
         })
+    }
+
+    /// A padded `FindLocation` with its unread operand bytes written back as `.pad(i, v)`
+    /// (v3.3 Wave 7I-2), where the tree keeps its pads ([`Self::pads`]): byte 1 without a
+    /// `NearLocal` flag (flag bit 0), and bytes 3 to 7. `None` for any other pad, which the
+    /// plain call leaves out.
+    fn padded_find_location(
+        &self,
+        call: &PrimitiveCall,
+        pad: &sims_antics::ast::OperandPad,
+    ) -> Option<String> {
+        let (
+            PrimitiveCall::FindLocation {
+                mode,
+                flags,
+                local: LocalRef::Index(local),
+            },
+            sims_antics::ast::OperandPad::Bytes(bytes),
+        ) = (call, pad)
+        else {
+            return None;
+        };
+        if !self.pads() {
+            return None;
+        }
+        let near = flags & 1 != 0;
+        let mut pads = bytes.clone();
+        if !near && *local != 0 {
+            pads.push((1, *local));
+        }
+        pads.sort_unstable();
+        let unread = |i: u8| (i == 1 && !near) || (3..=7).contains(&i);
+        if pads.windows(2).any(|w| w[0].0 == w[1].0) || !pads.iter().all(|&(i, _)| unread(i)) {
+            return None;
+        }
+        let mut chain = format!("FindLocation::new({mode})");
+        if *flags != 0 {
+            chain.push_str(&format!(".flags({flags})"));
+        }
+        if near {
+            chain.push_str(&format!(".local({})", self.local_name(u16::from(*local))?));
+        }
+        for (i, v) in pads {
+            chain.push_str(&format!(".pad({i}, {v})"));
+        }
+        Some(format!("{chain}.run()"))
     }
 
     fn pilot_builtin(&self, p: &PrimitiveCall) -> Option<String> {
@@ -379,8 +428,13 @@ impl Translator<'_> {
                 if *flags != 0 {
                     chain.push_str(&format!(".flags({flags})"));
                 }
-                if flags & 1 != 0 || *local != 0 {
+                // Operand byte 1 is the local a `NearLocal` search (flag bit 0) reads; without
+                // that flag the VM reads nothing there, so a nonzero byte is `.pad(1, v)` (the
+                // pads a behavioral tree may leave out, [`Self::pads`]), never a local.
+                if flags & 1 != 0 {
                     chain.push_str(&format!(".local({})", self.local_name(u16::from(*local))?));
+                } else if *local != 0 && self.pads() {
+                    chain.push_str(&format!(".pad(1, {local})"));
                 }
                 format!("{chain}.run()")
             }

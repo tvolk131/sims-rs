@@ -140,6 +140,17 @@ impl Translator<'_> {
                     let handle = self.definition_handle()?;
                     return Some(format!("{not}{handle}.has_function[{index}]"));
                 }
+                // The `> 0` test reads the cell as the word it is: `x.has_function[N] as i16 >
+                // 0` builds the same node (v3.3 Wave 7I-1 §3; Wave 7I-2).
+                if let OperandRef::Direct(Operand { scope: 35, index }) = lhs
+                    && (0..=255).contains(index)
+                    && is_operand(rhs, 7, 0)
+                    && *op == CompareOp::Gt
+                    && self.wave2()
+                {
+                    let handle = self.definition_handle()?;
+                    return Some(format!("{handle}.has_function[{index}] as i16 > 0"));
+                }
                 // v2 folds a comparison of two literals away, and the original's node runs
                 // (see [`Plan::keep_literal_compares`]).
                 if let (OperandRef::Direct(l), OperandRef::Direct(r)) = (lhs, rhs)
@@ -538,8 +549,15 @@ impl Translator<'_> {
                 self.direction(dst, *flags, from.as_ref())
             }
             PrimitiveCall::RemoveObject { target, flags } => {
-                let mine = if self.sim { 1 } else { 0 };
-                if *target != mine {
+                // `destroy_self` removes the tree's own object, which in a Sim tree is the
+                // stack object only while `stack_obj` stays put: a Sim tree that moves it
+                // removes whatever the cursor holds, by its handle (v3.3 Wave 7I-2).
+                let mine = match (self.sim, self.stack_moves) {
+                    (true, true) => None,
+                    (true, false) => Some(1),
+                    (false, _) => Some(0),
+                };
+                if Some(*target) != mine {
                     return self.remove_object(*target, *flags);
                 }
                 Some(if *flags == 0 {
