@@ -38,3 +38,4 @@ mod v3_3_wave7b1_compiler_ergonomics;
 mod v3_3_wave7c1_unsafe_killers;
 mod v3_3_wave7c3_stack_obj_followups;
 mod v3_3_wave7d1_restored_cursor_reads;
+mod v3_3_wave7e1_let_chains;

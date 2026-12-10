@@ -21,7 +21,8 @@
 //! - the runner (`me`, `my`, a tree's or handler's Sim) is read through its cells and written by
 //!   a store to one, by a read that may resolve its data word 25 (`in_use`, which wakes it), by `&mut` of one, by any primitive, library tree or other object's
 //!   method (the engine runs those on the runner, so only pure tests (`has_bit`, `is_type`,
-//!   ..) and the primitives of `READ_ONLY_PRIMITIVES` keep it read-only), and by letting it
+//!   ..), the primitives of `READ_ONLY_PRIMITIVES` and a `SetToNext` step (which writes only its
+//!   cursor) keep it read-only), and by letting it
 //!   escape as a value (`let h = sim;`, a store, a return, an argument other than the runner
 //!   place of a tree call): the copy may be written through.
 //! - a `raw { .. }` block writes the runner, and reads its `.air` tokens (so spacing, comments
@@ -340,6 +341,18 @@ struct Walker<'a, 'e> {
 impl<'a> Walker<'a, '_> {
     fn free(&self, name: &str) -> bool {
         !self.bound.contains(name)
+    }
+
+    /// Whether `noun` names something other than the built-in builder noun, as lowering's
+    /// `builder_noun_is_shadowed` decides: a local, an enum, a bitflags type, an object schema
+    /// or an extern module in scope.
+    fn builder_noun_is_shadowed(&self, noun: &str) -> bool {
+        let (m, local) = (self.module.as_str(), self.in_object_scope);
+        !self.free(noun)
+            || self.env.lookup_enum(m, noun, local).is_some()
+            || self.env.lookup_bitflags(m, noun, local).is_some()
+            || self.env.lookup_object_schema(m, noun, local).is_some()
+            || self.env.lookup_extern_mod(m, noun, local).is_some()
     }
 
     fn stmts(&mut self, list: &[V2Stmt]) {
@@ -1020,7 +1033,18 @@ impl<'a> Walker<'a, '_> {
                 "SetToNext" => self.out.needs.note(Capability::Lot, false, span),
                 _ => {}
             }
-            self.runner_write(span);
+            // Set To Next (`sims-vm` `primitives/set_to_next.rs`) writes only its cursor: the
+            // place `.step(&mut c)` names (walked below as a written place) or the stack
+            // object (`.step()`), the frame's, as the `for` form's
+            // (`ForEachIter::SetToNext`) is. It also binds the runner's scratch destination
+            // pointer, which is not one of the runner's cells (`READ_ONLY_PRIMITIVES`), and
+            // mode 4 fills the lot's per-type instance list it reads. Every other noun runs a
+            // primitive that may change its runner.
+            // A local, type or extern module named `SetToNext` makes the chain an ordinary
+            // call, as lowering reads it (`builder_noun_is_shadowed`).
+            if chain.noun != "SetToNext" || self.builder_noun_is_shadowed(chain.noun) {
+                self.runner_write(span);
+            }
             self.args(chain.ctor_args);
             for (_, a, _, _) in &chain.modifiers {
                 self.args(a);

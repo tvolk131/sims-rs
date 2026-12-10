@@ -1152,6 +1152,23 @@ pub enum V2BinOp {
 /// turns the list into the method call's positional arguments, one per element.
 pub const FLAG_LIST_METHODS: &[&str] = &["set_all", "clear_all", "contains_all", "contains_any"];
 
+/// The start of the label of the block a Rust 2024 `let` chain with an `else` is spelled
+/// with (`if l1 && let Some(v) = f() { .. } else { .. }`, see `parser::branches`): it starts
+/// with a digit, so no label a source writes (`'name`) is one.
+pub const LET_CHAIN_LABEL_PREFIX: &str = "0let_chain";
+
+/// The label of the block spelling the `let` chain of the `if` at `span`.
+#[must_use]
+pub fn let_chain_label(span: Span) -> String {
+    format!("{LET_CHAIN_LABEL_PREFIX}_{}_{}", span.line, span.column)
+}
+
+/// Whether `label` names the block of a `let` chain ([`let_chain_label`]).
+#[must_use]
+pub fn is_let_chain_label(label: &str) -> bool {
+    label.starts_with(LET_CHAIN_LABEL_PREFIX)
+}
+
 /// Unary operators in `.antics` v2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V2UnaryOp {

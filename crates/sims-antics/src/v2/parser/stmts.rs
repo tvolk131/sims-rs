@@ -66,7 +66,9 @@ impl Parser {
                 }
                 Ok(s) => {
                     ends_in_stmt = true;
-                    items.push(BlockItem::Stmt(s));
+                    let mut stmts = Vec::new();
+                    super::branches::push_stmt(&mut stmts, s);
+                    items.extend(stmts.into_iter().map(BlockItem::Stmt));
                 }
                 Err(e) => break Err(e),
             }
@@ -793,7 +795,7 @@ fn let_stmt(
 }
 
 /// Whether `body` binds a name for the rest of its list or runs a guard's glue at its end.
-fn declares(body: &[V2Stmt]) -> bool {
+pub(super) fn declares(body: &[V2Stmt]) -> bool {
     body.iter().any(|s| {
         matches!(
             s,

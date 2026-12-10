@@ -1,6 +1,7 @@
 //! `if`, `match`, value branches, `panic!`, bare exits and match patterns.
 
 use super::*;
+use crate::v2::ast::let_chain_label;
 
 /// The `if` [`Parser::parse_if_stmt`] read: an `if let Some(g) = place.try_lock(..)` guard,
 /// a [`V2Stmt::IfLetSome`], or a plain [`V2Stmt::If`]. Out of line so the guard's
@@ -45,33 +46,184 @@ fn if_stmt(
     })
 }
 
+/// One `&&` link of an `if` condition read as a Rust 2024 `let` chain
+/// ([`Parser::parse_if_links`]).
+enum IfLink {
+    /// A boolean condition. `bare_or`: its top operator is a `||` written without
+    /// parentheses, which Rust 2024 refuses next to a `let` link.
+    Cond {
+        span: Span,
+        cond: V2Expr,
+        bare_or: bool,
+    },
+    /// `let Some(name [: T]) = init` (or a tuple pattern).
+    LetSome {
+        span: Span,
+        name: String,
+        tuple: Option<Vec<String>>,
+        ty: Option<V2Type>,
+        init: V2Expr,
+    },
+}
+
+pub(super) const LET_CHAIN_OR: &str = "'||' cannot join the links of a 'let' chain: Rust 2024 joins them with '&&' only (parenthesize a '||' test: 'if (a || b) && let Some(v) = f() { .. }')";
+
+const LET_CHAIN_TRY_LOCK: &str = "a 'try_lock' guard cannot be a link of a 'let' chain: take it in its own 'if let Some(g) = place.try_lock() { .. }' and test the rest inside";
+
+/// `if l1 && l2 && .. { then_body } else { else_body }` with at least one `let` link, spelled
+/// with the statements it means, so every analysis and the lowering read it as they read
+/// nested `if`s:
+/// - without `else`: `if l1 { if l2 { .. { then_body } } }`, each link a nested [`V2Stmt::If`]
+///   or [`V2Stmt::IfLetSome`] (a boolean link's own `&&`s split into one `if` each);
+/// - with `else`: the same nest inside a labelled block that the `then` arm leaves,
+///   `'chain: { if l1 { if l2 { then_body; break 'chain; } } else_body }`, so every failing
+///   link falls through to the one `else` body, as `if a && b { .. } else { .. }` does.
+///
+/// A `let` link's binding is in scope in the links after it and in `then_body`, not in
+/// `else_body`, as in Rust. The labelled block's name ([`let_chain_label`]) is no label a
+/// source can spell.
+fn let_chain(
+    span: Span,
+    links: Vec<IfLink>,
+    then_body: Vec<V2Stmt>,
+    else_body: Vec<V2Stmt>,
+) -> Result<V2Stmt> {
+    for link in &links {
+        match link {
+            IfLink::Cond {
+                span,
+                bare_or: true,
+                ..
+            } => return Err(Error::at(*span, LET_CHAIN_OR)),
+            IfLink::LetSome { span, init, .. } if stmts::try_lock_call(init)?.is_some() => {
+                return Err(Error::at(*span, LET_CHAIN_TRY_LOCK));
+            }
+            _ => {}
+        }
+    }
+    let label = (!else_body.is_empty()).then(|| let_chain_label(span));
+    let mut body = then_body;
+    let mut else_body = else_body;
+    // The `then` arm leaves the block by the chain's `break`. When it leaves on its own, the
+    // `break` ends the `else` arm instead (where it changes no byte), so the label stays used
+    // whenever control reaches the block's end. A `break` after a statement that always
+    // leaves would be dead code.
+    if let Some(label) = &label {
+        let brk = V2Stmt::Break {
+            span,
+            label: Some(label.clone()),
+        };
+        if !leaves(&body) {
+            body.push(brk);
+        } else if !leaves(&else_body) {
+            else_body.push(brk);
+        }
+    }
+    let mut nest: Vec<V2Stmt> = Vec::new();
+    for link in links {
+        match link {
+            IfLink::Cond { span, cond, .. } => {
+                let mut leaves = Vec::new();
+                and_leaves(cond, &mut leaves);
+                for (i, cond) in leaves.into_iter().enumerate() {
+                    nest.push(V2Stmt::If {
+                        span: if i == 0 { span } else { cond.span() },
+                        cond,
+                        then_body: Vec::new(),
+                        else_body: Vec::new(),
+                    });
+                }
+            }
+            IfLink::LetSome {
+                span,
+                name,
+                tuple,
+                ty,
+                init,
+            } => nest.push(V2Stmt::IfLetSome {
+                span,
+                name,
+                tuple,
+                ty,
+                init,
+                then_body: Vec::new(),
+                else_body: Vec::new(),
+            }),
+        }
+    }
+    // Without `else`, the outermost `if` is the statement itself and keeps the `if`'s span.
+    if label.is_none()
+        && let Some(V2Stmt::If { span: first, .. } | V2Stmt::IfLetSome { span: first, .. }) =
+            nest.first_mut()
+    {
+        *first = span;
+    }
+    for mut stmt in nest.into_iter().rev() {
+        if let V2Stmt::If { then_body, .. } | V2Stmt::IfLetSome { then_body, .. } = &mut stmt {
+            *then_body = body;
+        }
+        body = vec![stmt];
+    }
+    let Some(label) = label else {
+        return Ok(body.pop().expect("a let chain has links"));
+    };
+    body.extend(else_body);
+    Ok(V2Stmt::Block {
+        span,
+        label,
+        body,
+        is_unsafe: false,
+    })
+}
+
+/// Whether control never goes on past `list`: one of its statements always leaves.
+fn leaves(list: &[V2Stmt]) -> bool {
+    list.iter().any(crate::v2::analysis::flow::stmt_leaves)
+}
+
+/// Pushes `stmt` to `out`, spelling a `let` chain's block whose label no jump names (both arms
+/// leave on their own) as its statements when they declare nothing whose scope it ends: the
+/// same nodes, with no label the lint would see unused.
+pub(super) fn push_stmt(out: &mut Vec<V2Stmt>, stmt: V2Stmt) {
+    match stmt {
+        V2Stmt::Block {
+            label,
+            body,
+            is_unsafe: false,
+            ..
+        } if crate::v2::ast::is_let_chain_label(&label)
+            && !crate::v2::analysis::flow::jumps_to(&body, &label)
+            && !super::stmts::declares(&body) =>
+        {
+            out.extend(body);
+        }
+        other => out.push(other),
+    }
+}
+
+/// The operands of `cond`'s top-level `&&`s, left to right (`cond` itself without one).
+fn and_leaves(cond: V2Expr, out: &mut Vec<V2Expr>) {
+    match cond {
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::And,
+            rhs,
+            ..
+        } => {
+            and_leaves(*lhs, out);
+            and_leaves(*rhs, out);
+        }
+        other => out.push(other),
+    }
+}
+
 impl Parser {
     pub(super) fn parse_if_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'if'
-        // `if let Some(name [: Type]) = expr { .. } [else ..]`. A pattern follows `let`; a
-        // variable named `let` (`if let { .. }`, `if let == 1 { .. }`) is still a condition.
-        let let_some = if self.is_ident("let")
-            && matches!(
-                self.peek_at(1).kind,
-                TokenKind::Ident(_) | TokenKind::LParen
-            ) {
-            self.bump(); // 'let'
-
-            if !self.eat_ident("Some") {
-                return Err(Error::at(
-                    self.span(),
-                    "'if let' takes only the pattern 'Some(name)' ('if let Some(v) = f() { .. }')",
-                ));
-            }
-            self.expect(&TokenKind::LParen, "'('")?;
-            let (name, tuple, ty) = self.parse_some_binding()?;
-            self.expect(&TokenKind::RParen, "')'")?;
-            self.expect(&TokenKind::Assign, "'='")?;
-            Some((name, tuple, ty))
-        } else {
-            None
-        };
-        let cond = self.parse_expr_before_block()?;
+        let outer = self.let_chain_depth.replace(self.depth);
+        let links = self.parse_if_links();
+        self.let_chain_depth = outer;
+        let mut links = links?;
         let then_body = self.parse_block()?;
         let else_body = if self.eat_ident("else") {
             if self.is_ident("if") {
@@ -79,14 +231,132 @@ impl Parser {
                 self.enter_nesting(elif_span)?;
                 let elif = self.parse_if_stmt(elif_span);
                 self.leave_nesting();
-                vec![elif?]
+                let mut body = Vec::new();
+                push_stmt(&mut body, elif?);
+                body
             } else {
                 self.parse_block()?
             }
         } else {
             Vec::new()
         };
-        if_stmt(span, let_some, cond, then_body, else_body)
+        if links.len() > 1 {
+            return let_chain(span, links, then_body, else_body);
+        }
+        match links.pop().expect("an 'if' has a condition") {
+            IfLink::Cond { cond, .. } => if_stmt(span, None, cond, then_body, else_body),
+            IfLink::LetSome {
+                name,
+                tuple,
+                ty,
+                init,
+                ..
+            } => if_stmt(span, Some((name, tuple, ty)), init, then_body, else_body),
+        }
+    }
+
+    /// Whether the tokens from `offset` on open a `let Some(..)` pattern: `let` followed by a
+    /// name or `(`. A variable named `let` (`if let { .. }`, `if let == 1 { .. }`) is still a
+    /// condition.
+    pub(super) fn at_let_pattern_from(&self, offset: usize) -> bool {
+        matches!(&self.peek_at(offset).kind, TokenKind::Ident(k) if k == "let")
+            && matches!(
+                self.peek_at(offset + 1).kind,
+                TokenKind::Ident(_) | TokenKind::LParen
+            )
+    }
+
+    /// Whether the tokens from `offset` on are `let Some (`, the only pattern a `let` link
+    /// takes. A boolean link ends before `&& let Some(`, which no expression spells; a variable
+    /// or helper named `let` after `&&` (`a && let as i16 > 0`, `a && let()`) is still read as
+    /// part of the expression.
+    pub(super) fn at_let_some_from(&self, offset: usize) -> bool {
+        matches!(&self.peek_at(offset).kind, TokenKind::Ident(k) if k == "let")
+            && matches!(&self.peek_at(offset + 1).kind, TokenKind::Ident(k) if k == "Some")
+            && self.peek_at(offset + 2).kind == TokenKind::LParen
+    }
+
+    /// An `if` condition: one boolean expression, one `let Some(name [: Type]) = expr`, or a
+    /// Rust 2024 `let` chain of them joined by `&&` (left to right, short-circuit). A `let`
+    /// link's scrutinee ends before `&&` and `||`, as in Rust, and a boolean link ends before
+    /// `&& let`.
+    fn parse_if_links(&mut self) -> Result<Vec<IfLink>> {
+        let mut links = Vec::new();
+        loop {
+            let span = self.span();
+            // The first link reads `let` + a name or `(` as a pattern, as `if let` always has
+            // (so a wrong one is named); a later link, only `let Some(`.
+            let at_let = if links.is_empty() {
+                self.at_let_pattern_from(0)
+            } else {
+                self.at_let_some_from(0)
+            };
+            if at_let {
+                self.bump(); // 'let'
+                if !self.eat_ident("Some") {
+                    return Err(Error::at(
+                        self.span(),
+                        "'if let' takes only the pattern 'Some(name)' ('if let Some(v) = f() { .. }')",
+                    ));
+                }
+                self.expect(&TokenKind::LParen, "'('")?;
+                let (name, tuple, ty) = self.parse_some_binding()?;
+                self.expect(&TokenKind::RParen, "')'")?;
+                self.expect(&TokenKind::Assign, "'='")?;
+                let init = self.parse_expr_before_block_from(3)?;
+                links.push(IfLink::LetSome {
+                    span,
+                    name,
+                    tuple,
+                    ty,
+                    init,
+                });
+            } else {
+                let start = self.pos;
+                let cond = self.parse_expr_before_block()?;
+                let bare_or = matches!(
+                    cond,
+                    V2Expr::Binary {
+                        op: V2BinOp::Or,
+                        ..
+                    }
+                ) && !self.parenthesized(start, self.pos);
+                links.push(IfLink::Cond {
+                    span,
+                    cond,
+                    bare_or,
+                });
+            }
+            if self.peek().kind == TokenKind::OrOr {
+                // Only a `let` scrutinee ends before `||`.
+                return Err(Error::at(self.span(), LET_CHAIN_OR));
+            }
+            if !self.eat(&TokenKind::AndAnd) {
+                return Ok(links);
+            }
+        }
+    }
+
+    /// Whether the tokens `start..end` are one parenthesized expression: a `(` at `start`
+    /// whose matching `)` is the token before `end`.
+    fn parenthesized(&self, start: usize, end: usize) -> bool {
+        if end <= start + 1 || self.tokens.get(start).map(|t| &t.kind) != Some(&TokenKind::LParen) {
+            return false;
+        }
+        let mut depth = 0usize;
+        for (i, tok) in self.tokens[start..end].iter().enumerate() {
+            match tok.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return start + i + 1 == end;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// A match arm's body without braces: a statement (`return x;`), or an expression or
@@ -217,7 +487,11 @@ impl Parser {
                 }
             } else {
                 match self.parse_arm_stmt() {
-                    Ok(s) => vec![s],
+                    Ok(s) => {
+                        let mut body = Vec::new();
+                        push_stmt(&mut body, s);
+                        body
+                    }
                     Err(e) => break Err(e),
                 }
             };

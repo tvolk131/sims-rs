@@ -1362,7 +1362,9 @@ impl<'a> TreeLowerer<'a> {
                 self.push_scope(ScopeFrame {
                     owner_glue_id: self.current_glue_id,
                     jump,
-                    is_label_block: !*is_unsafe,
+                    // A `let` chain's block is no source label: jumps of the loops around it
+                    // pass through it, as they pass the nested `if`s it spells.
+                    is_label_block: !*is_unsafe && !crate::v2::ast::is_let_chain_label(label),
                     break_ignores_last_result: self.next_ignores_last_result,
                     ..ScopeFrame::block()
                 });

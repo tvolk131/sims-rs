@@ -158,7 +158,15 @@ fn jumps_to_loop(body: &[V2Stmt], label: Option<&str>, nested: bool, breaks: boo
                         .as_deref()
                         .is_some_and(|e| jumps_to_loop(e, label, nested, breaks))
             }
-            V2Stmt::Block { body, .. } => jumps_to_loop(body, label, true, breaks),
+            // A `let` chain's block is no source label: unlabelled jumps pass through it.
+            V2Stmt::Block {
+                label: block, body, ..
+            } => jumps_to_loop(
+                body,
+                label,
+                nested || !crate::v2::ast::is_let_chain_label(block),
+                breaks,
+            ),
             other => {
                 crate::v2::specialize::stmt_bodies(other)
                     .into_iter()
@@ -227,8 +235,15 @@ fn retarget_jumps(
                     label: Some(lp.to_owned()),
                 };
             }
-            V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => {
+            V2Stmt::While { body, .. } => {
                 retarget_jumps(body, names, true, out);
+            }
+            // A `let` chain's block is no source label: unlabelled jumps pass through it.
+            V2Stmt::Block {
+                label: block, body, ..
+            } => {
+                let nested = nested || !crate::v2::ast::is_let_chain_label(block);
+                retarget_jumps(body, names, nested, out);
             }
             V2Stmt::ForEach {
                 body, else_body, ..
