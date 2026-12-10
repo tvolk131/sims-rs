@@ -1,6 +1,54 @@
 //! `collapsible_else_if`, `while_true`, guard and `if` chains, enum wildcards, dropped bool calls and loop exits.
 
+use super::same_branches::and_operand;
 use super::*;
+
+/// The most atomic tests a guarded mixed `collapsible_if` join writes: one holding a
+/// parenthesized `||` group (v3.3 Wave 7H-3). A join of `&&`s alone has no cap.
+pub(super) const MAX_MIXED_JOIN_TESTS: usize = 5;
+
+/// What the test `e` of one `collapsible_if` level adds to the join: its atomic tests and its
+/// `||` groups, each a flat `||` of simple tests that the join writes parenthesized (a group
+/// inside a group, `a && (b || (c && d))`, is never written). `None` for a test no join
+/// takes: a `||` holding a `&&`, a negated compound, a test holding a block, `if`, `match`
+/// or closure.
+pub(super) fn join_terms(e: &V2Expr) -> Option<(usize, usize)> {
+    match e {
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::And,
+            rhs,
+            ..
+        } => {
+            let (a, g) = join_terms(lhs)?;
+            let (b, h) = join_terms(rhs)?;
+            Some((a + b, g + h))
+        }
+        V2Expr::Binary {
+            op: V2BinOp::Or, ..
+        } => is_flat_logic_cond(e, V2BinOp::Or).then(|| (or_tests(e), 1)),
+        _ => is_simple_logic_leaf(e).then_some((1, 0)),
+    }
+}
+
+/// The tests of the flat `||` chain `e`.
+fn or_tests(e: &V2Expr) -> usize {
+    match e {
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::Or,
+            rhs,
+            ..
+        } => or_tests(lhs) + or_tests(rhs),
+        _ => 1,
+    }
+}
+
+/// Whether a join of `tests` atomic tests and `groups` parenthesized `||` groups reads
+/// plainly: `&&`s alone, or one group among at most [`MAX_MIXED_JOIN_TESTS`] tests.
+pub(super) fn join_reads_plainly(tests: usize, groups: usize) -> bool {
+    groups == 0 || (groups == 1 && tests <= MAX_MIXED_JOIN_TESTS)
+}
 
 impl FileLinter<'_> {
     /// `collapsible_else_if`: `else { if .. }`, an `else` block holding one `if` and
@@ -340,10 +388,13 @@ impl FileLinter<'_> {
     }
 
     /// Whether the `if` `s` may be a level [`Self::collapsible_if`] joins: a test of `&&`s
-    /// alone, or an `if let` that may be a `let` chain link ([`Self::let_link`]).
+    /// alone, or an `if let` that may be a `let` chain link ([`Self::let_link`]). Outside the
+    /// lift's early modes (`mixed_ifs`), also a test holding a `||` group ([`join_terms`]).
     fn chain_link(&self, s: &V2Stmt) -> bool {
         match s {
-            V2Stmt::If { cond, .. } => is_flat_logic_cond(cond, V2BinOp::And),
+            V2Stmt::If { cond, .. } => {
+                join_terms(cond).is_some_and(|(_, groups)| groups == 0 || self.mixed_ifs)
+            }
             V2Stmt::IfLetSome { span, .. } => {
                 let Some(at) = self.token_at(*span) else {
                     return false;
@@ -373,8 +424,13 @@ impl FileLinter<'_> {
     /// compile to the exact same bytes. An `if let` level joins as a Rust 2024 `let` chain link:
     /// `if a { if let Some(v) = f() { X } }` is `if a && let Some(v) = f() { X }`, and
     /// `if let Some(v) = f() { if b { X } }` is `if let Some(v) = f() && b { X }` (the parser
-    /// spells a chain without `else` as the nest itself). Inner levels of a chain are proposed independently and
-    /// suppressed in `keep_pending` only when a covering outer `collapsible_if` passes
+    /// spells a chain without `else` as the nest itself). Outside the lift's early modes, a
+    /// level whose test is (or holds) a flat `||` group joins too, the group parenthesized
+    /// (v3.3 Wave 7H-3): `if a { if b || c { X } }` is `if a && (b || c) { X }` and
+    /// `if a || b { if c { X } }` is `if (a || b) && c { X }`. Such a join writes one group
+    /// at most, among at most [`MAX_MIXED_JOIN_TESTS`] tests ([`join_reads_plainly`]); a
+    /// deeper level past that stays nested. Inner levels of a chain are proposed independently
+    /// and suppressed in `keep_pending` only when a covering outer `collapsible_if` passes
     /// `same_bytes` verification.
     pub(super) fn collapsible_if(&mut self, s: &V2Stmt) {
         let Some((outer_span, outer_bounds, mut cur, mut last_bounds)) =
@@ -382,13 +438,29 @@ impl FileLinter<'_> {
         else {
             return;
         };
-        let (outer_if, outer_cond_start, outer_open, outer_close) = outer_bounds;
-        let mut conds = vec![
-            self.source[outer_cond_start..outer_open].trim(),
-            self.source[last_bounds.1..last_bounds.2].trim(),
-        ];
+        let (outer_if, _, _, outer_close) = outer_bounds;
+        let (Some(first), Some(second)) = (
+            self.join_operand(s, outer_bounds),
+            self.join_operand(cur, last_bounds),
+        ) else {
+            return;
+        };
+        let (mut tests, mut groups) = (first.1 + second.1, first.2 + second.2);
+        if !join_reads_plainly(tests, groups) {
+            return;
+        }
+        let mut conds = vec![first.0, second.0];
+        // A deeper level joins while the whole test still reads plainly; the levels past it
+        // stay nested in the joined `if`.
         while let Some((_, _, next, next_bounds)) = self.collapsible_if_step(cur) {
-            conds.push(self.source[next_bounds.1..next_bounds.2].trim());
+            let Some((text, t, g)) = self.join_operand(next, next_bounds) else {
+                break;
+            };
+            if !join_reads_plainly(tests + t, groups + g) {
+                break;
+            }
+            (tests, groups) = (tests + t, groups + g);
+            conds.push(text);
             cur = next;
             last_bounds = next_bounds;
         }
@@ -399,8 +471,9 @@ impl FileLinter<'_> {
             COLLAPSIBLE_IF,
             outer_span,
             "this `if` block holds only another `if`".to_owned(),
-            "combine both conditions with `&&`: `if a && b { .. }` (an `if let` joins as a `let` \
-             chain link, `if a && let Some(v) = f() { .. }`)"
+            "combine both conditions with `&&`: `if a && b { .. }` (a `||` test joins \
+             parenthesized, `if a && (b || c) { .. }`; an `if let` joins as a `let` chain link, \
+             `if a && let Some(v) = f() { .. }`)"
                 .to_owned(),
             format!("if {combined} {{ .. }}"),
             vec![
@@ -418,6 +491,21 @@ impl FileLinter<'_> {
             None,
         );
         self.secondary = false;
+    }
+
+    /// The text the `if` level `s` (bounds `bounds`) writes in a `collapsible_if` join, with
+    /// its atomic tests and `||` groups ([`join_terms`]): a test whose top level is `||`
+    /// parenthesized ([`and_operand`]); an `if let`'s `let Some(..) = f()` link, one test.
+    fn join_operand(&self, s: &V2Stmt, bounds: IfBounds) -> Option<(String, usize, usize)> {
+        let (_, cond_start, open, _) = bounds;
+        let text = self.source.get(cond_start..open)?.trim();
+        match s {
+            V2Stmt::If { cond, .. } => {
+                let (tests, groups) = join_terms(cond)?;
+                Some((and_operand(text, cond), tests, groups))
+            }
+            _ => Some((text.to_owned(), 1, 0)),
+        }
     }
 
     pub(super) fn enum_wildcard(&mut self, pats: &[&MatchPattern]) {

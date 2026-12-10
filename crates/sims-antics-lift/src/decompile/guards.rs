@@ -24,11 +24,22 @@ fn guard_jump_of(s: &sims_antics::v2::ast::V2Stmt) -> Option<GuardJump> {
     }
 }
 
-fn expr_has_top_level_binop(
-    e: &sims_antics::v2::ast::V2Expr,
-    target: sims_antics::v2::ast::V2BinOp,
-) -> bool {
-    matches!(e, sims_antics::v2::ast::V2Expr::Binary { op, .. } if *op == target)
+/// Whether the logic of `e` (its `&&` / `||` tree, not the operands of a call or a
+/// comparison) holds `target` anywhere: a guard chain joins tests of `||` alone and a nest
+/// joins tests of `&&` alone, so a test mixing the two is left to the lint's late joins
+/// (v3.3 Wave 7H-3), which parenthesize one `||` group at most.
+fn logic_holds(e: &sims_antics::v2::ast::V2Expr, target: sims_antics::v2::ast::V2BinOp) -> bool {
+    use sims_antics::v2::ast::{V2BinOp, V2Expr};
+    match e {
+        V2Expr::Binary { op, .. } if *op == target => true,
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::And | V2BinOp::Or,
+            rhs,
+            ..
+        } => logic_holds(lhs, target) || logic_holds(rhs, target),
+        _ => false,
+    }
 }
 
 pub(super) fn slice_has_comment(s: &str) -> bool {
@@ -190,9 +201,7 @@ pub(super) fn guard_chain_spellings(text: &str, returns_only: bool) -> Vec<Rewri
                 else {
                     return None;
                 };
-                if !else_body.is_empty()
-                    || then_body.len() != 1
-                    || expr_has_top_level_binop(cond, V2BinOp::And)
+                if !else_body.is_empty() || then_body.len() != 1 || logic_holds(cond, V2BinOp::And)
                 {
                     return None;
                 }
@@ -272,7 +281,10 @@ pub(super) fn guard_chain_spellings(text: &str, returns_only: bool) -> Vec<Rewri
 }
 
 /// Outermost nested single-statement `if a { if b { X } }` (with no `else` on either `if`, no
-/// `if let`, and no intervening comments or attributes) rewritten to `if a && b { X }`.
+/// `if let`, no `||` in either test, and no intervening comments or attributes) rewritten to
+/// `if a && b { X }`. A test holding `||` joins in the late rounds alone (lint
+/// `collapsible_if`, v3.3 Wave 7H-3): this pass runs before the temp, cursor and `first()`
+/// passes, whose sites an early join may take.
 /// Chains already in `refused` are skipped so inner nests can still be tried on a later pass.
 pub(super) fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
     use sims_antics::v2::ast::{ObjectMember, V2BinOp, V2Item, V2Stmt};
@@ -306,7 +318,7 @@ pub(super) fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec
                 else_body,
             } = s
                 && else_body.is_empty()
-                && !expr_has_top_level_binop(cond, V2BinOp::Or)
+                && !logic_holds(cond, V2BinOp::Or)
                 && let Some((outer_start, mut cur_cond_start, mut cur_open, outer_close)) =
                     plain_if_bounds(tokens, offsets, pairs, *span)
                 && !refused.contains(&text[outer_start..outer_close + 1])
@@ -336,7 +348,7 @@ pub(super) fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec
                     else {
                         break;
                     };
-                    if !inner_else.is_empty() || expr_has_top_level_binop(inner_cond, V2BinOp::Or) {
+                    if !inner_else.is_empty() || logic_holds(inner_cond, V2BinOp::Or) {
                         break;
                     }
                     let Some((inner_start, inner_cond_start, inner_open, inner_close)) =

@@ -271,7 +271,9 @@ fn the_lift_writes_a_call_whose_exits_meet_as_let_discard() {
 }
 
 /// An argument word the tree only writes before reading, which no caller passes: the
-/// behavioral lift names it a scratch local, and the strict lift keeps it a `#[param]` word.
+/// behavioral lift demotes it to a scratch local (which v3.3 Wave 7H-3's live ranges then
+/// write in place, as it is read once right after its store), and the strict lift keeps it a
+/// `#[param]` word.
 const SCRATCH_WORD: &str = "    #[bhav(id = 4300, args = 2)]\n    fn helper(&mut self) -> bool {\n        raw {\n            @n0: expr(param[1] := my.attr[0]) -> true: @n1, false: @n1;\n            @n1: expr(my.attr[1] := param[1]) -> true: true, false: true;\n        }\n        return true;\n    }\n\n    #[bhav(id = 4301)]\n    fn work(&mut self) {\n        let _ = self.helper();\n    }";
 
 #[test]
@@ -281,8 +283,9 @@ fn the_behavioral_lift_demotes_a_scratch_argument_word() {
     assert!(!tree(&strict, 4300).contains("scratch_"), "{strict}");
     let behavioral = lift(&src, true);
     let helper = tree(&behavioral, 4300);
-    // the frame keeps its shape
-    assert_contains_all(helper, &["scratch_1", "args = 2"]);
+    // the frame keeps its shape, and the word is no parameter
+    assert_contains_all(helper, &["args = 2", "self.attr_1 = self.attr_0;"]);
+    assert!(!helper.contains("param"), "{behavioral}");
 }
 
 /// A pure test both of whose exits reach the same node, after a node nothing reaches (which

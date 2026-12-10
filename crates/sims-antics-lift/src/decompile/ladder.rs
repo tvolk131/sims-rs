@@ -790,7 +790,25 @@ pub(super) fn finish_finalize_lift(
     // joined (v3.3 Wave 7D-2): byte-checked in both modes, then (behavioral) each tree's proof
     // keeping what builds other bytes. After the passes that may make the shape, before the
     // `let` folds (a hoist may leave `let x; if c { x = a; } else { x = b; }`).
+    let before_tails = text.clone();
     let (text, recompiled, checks) = model.final_common_tails(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A join of these rounds (a guarded `||` test, v3.3 Wave 7H-3) may leave a search loop's
+    // body one `if` returning `true`, which reads as the tree's `.any(..)`.
+    let text = if text == before_tails {
+        text
+    } else {
+        model.iter_anys(text, &recompiled)
+    };
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Behavioral: a binding read once where the next statement first evaluates anything
+    // moved into that read, or its live range split and folded as `let x = if ..`
+    // (v3.3 Wave 7H-3): before the `let` folds.
+    let (text, recompiled, checks) = model.live_ranges(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

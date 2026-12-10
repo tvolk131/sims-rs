@@ -322,7 +322,7 @@ impl<'a> Source<'a> {
     }
 
     /// The index of the `}` closing the `if` chain / `match` statement `stmt`.
-    fn branch_end(&self, stmt: &V2Stmt) -> Option<usize> {
+    pub(super) fn branch_end(&self, stmt: &V2Stmt) -> Option<usize> {
         let mut k = self.at(branch_span(stmt)?)?;
         loop {
             let open = self.block_open(k + 1)?;

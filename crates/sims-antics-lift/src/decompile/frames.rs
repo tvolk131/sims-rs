@@ -688,6 +688,61 @@ pub(super) fn unpin_tree_locals(
     None
 }
 
+/// The whole test of the `if` / `while` at token `kw`, `!(a || b ..)` / `!(a && b ..)` (its
+/// `{` at `open`), written by De Morgan where that spells fewer `!`: `!(!a || !(b == c))` is
+/// `a && b == c` (v3.3 Wave 7H-3). Like a flipped comparison, it tests the same operands in
+/// the same order and takes the same branches; only the last branch result may differ.
+fn negated_chain(
+    text: &str,
+    tokens: &[sims_antics::v2::lexer::Token],
+    offsets: &TokenOffsets,
+    kw: usize,
+    open: usize,
+    tree: u16,
+) -> Option<Flip> {
+    use sims_antics::v2::lexer::TokenKind as K;
+    if !matches!(tokens.get(kw + 1)?.kind, K::Bang)
+        || !matches!(tokens.get(kw + 2)?.kind, K::LParen)
+        || !matches!(tokens.get(open - 1)?.kind, K::RParen)
+    {
+        return None;
+    }
+    // The `(` after the `!` closes right before the `{`.
+    let mut depth = 0i32;
+    for (k, t) in tokens.iter().enumerate().take(open).skip(kw + 2) {
+        match t.kind {
+            K::LParen | K::LBracket => depth += 1,
+            K::RParen | K::RBracket => {
+                depth -= 1;
+                if depth == 0 && k != open - 1 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let start = offsets.of_span(tokens[kw + 1].span)?;
+    let end = offsets.of_span(tokens[open - 1].span)? + 1;
+    let whole = text.get(start..end)?;
+    let inner = whole.get(2..whole.len() - 1)?;
+    // ASCII only (the splitter walks bytes) and no comment.
+    if inner.contains('\n')
+        || !inner.is_ascii()
+        || inner.contains("//")
+        || inner.contains("/*")
+        || !(branch_polish::split_top(inner, "||")?.len() > 1
+            || branch_polish::split_top(inner, "&&")?.len() > 1)
+    {
+        return None;
+    }
+    let neg = branch_polish::negated(inner)?;
+    (branch_polish::bang_count(&neg)? < branch_polish::bang_count(whole)?).then_some(Flip {
+        range: start..end,
+        text: neg,
+        tree,
+    })
+}
+
 pub(super) fn negated_comparisons(text: &str) -> Vec<Flip> {
     use sims_antics::v2::lexer::{TokenKind as K, tokenize};
     let Ok(tokens) = tokenize(text) else {
@@ -732,6 +787,10 @@ pub(super) fn negated_comparisons(text: &str) -> Vec<Flip> {
         let Some(header_end) = header_end else {
             continue;
         };
+        if let Some(flip) = negated_chain(text, &tokens, &offsets, i, header_end, tree) {
+            out.push(flip);
+            continue;
+        }
         let mut j = i + 1;
         while j + 2 < header_end {
             let prev_ok =

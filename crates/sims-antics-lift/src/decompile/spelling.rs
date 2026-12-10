@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// The most compile rounds [`Model::flip_negations`] takes (initial joint try plus per-tree
-/// bisection of any tree that had an observable negation).
+/// The most proof rounds [`Model::flip_negations`] takes (initial joint try plus per-tree
+/// bisection of any tree that had an observable negation); a build that fails costs none, within
+/// twice as many builds.
 pub(super) const NEGATION_BUILDS: usize = 12;
 
 /// The most builds [`Model::polish`] may take to find the tree names that keep the bytes.
