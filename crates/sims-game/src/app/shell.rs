@@ -95,7 +95,7 @@ impl App {
                     tmp_canvas.color = pixels.to_vec();
                     let scale = scale_cell.get().max(1) as usize;
                     // No signature: the next redraw presents its canvas whole.
-                    let _ = presenter.present(&window, &tmp_canvas, scale, None, None);
+                    let _ = presenter.present(&window, win_size, &tmp_canvas, scale, None, None);
                 },
             ));
         });

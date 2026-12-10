@@ -100,7 +100,7 @@ impl App {
         );
         let damage = self.session.peek_present_damage();
         if presenter
-            .present(&window, canvas, scale, Some(sig), damage)
+            .present(&window, size, canvas, scale, Some(sig), damage)
             .is_err()
         {
             self.dirty = true;

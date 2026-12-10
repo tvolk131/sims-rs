@@ -41,26 +41,37 @@ size, screen) equals the last frame that reached the window.
   kept equal to the view layer's bounds, the same contents scale). Device, queue, shader
   and pipeline are created before the layer is attached, so a failure leaves the window
   untouched and falls back to `softbuffer`.
-  - The canvas is uploaded unscaled into a persistent `BGRA8Unorm` texture, using shared
-    storage on unified memory and managed storage otherwise. The whole canvas is uploaded
-    when the texture is new; afterwards only the damaged rectangles are, clamped to the
-    canvas (`damage_region`, the clamp `blit_canvas_rect` now also uses).
+  - The canvas is uploaded unscaled into a persistent `BGRA8Unorm` texture. It uses
+    shared storage on Apple-family GPUs and managed storage elsewhere, because an Intel GPU
+    with unified memory still cannot share a texture. Set-up makes a 1 × 1 canvas texture
+    before the layer is attached, so a device that cannot make one falls back to
+    `softbuffer`. The whole canvas is uploaded when the texture is new or after any failed
+    frame; afterwards only the damaged rectangles are, clamped to the canvas
+    (`damage_region`, the clamp `blit_canvas_rect` now also uses). The upload pointer is
+    taken from the canvas slice from the region's first pixel to the end, so it covers
+    every pixel Metal reads.
   - One triangle covering the drawable runs a fragment shader that reads canvas pixel
     `(min(x / scale, w − 1), min(y / scale, h − 1))` with `texture.read` (no sampler, no
     filtering) and returns it with alpha 1. This is `blit_canvas`'s mapping. With no
     canvas the drawable is cleared to black, as `blit_canvas` fills it.
-  - Before the texture is written, the previous frame's command buffer is waited for, so
-    the GPU is never reading a texture the CPU is changing. Each frame runs inside an
-    autorelease pool. A `nil` drawable is a failed present, and the redraw pacer retries
-    it as before.
+  - Each frame's command buffer is waited for right after it is committed, because the
+    GPU's part is one triangle. So the texture is never written while the GPU reads it,
+    and a buffer that ends in error fails that present. The redraw pacer then retries,
+    instead of leaving an idle window showing the frame before. A `nil` drawable is a
+    failed present in the same way. Each frame runs inside an autorelease pool.
+  - The redraw reads the window's physical size once and passes it to both backends, so
+    the canvas, the damage signature and the presented size always agree during a live
+    resize.
   - `displaySyncEnabled` is off. The redraw pacer already paces frames, and `softbuffer`'s
     present never waited for the display either. Present rate was measured unchanged at
     19.7 presents/s steady on both paths.
   - While winit reports the window occluded, frames update the texture but do not ask for
     a drawable, which can block for up to a second. When the window is shown again the
-    presenter is invalidated and a whole frame is requested.
-  - `Drop` waits for the last command buffer, removes the layer, and releases the colour
-    space.
+    presenter is invalidated and a whole frame is requested. This applies only to Metal:
+    `softbuffer` ignores occlusion as before, since X11 also reports it and exposure
+    redraws already repaint there.
+  - `Drop` removes the layer, then releases the colour space. No command buffer is still
+    pending, since each frame's was waited for.
 
 ## 3. Pixel exactness
 
@@ -114,6 +125,17 @@ time, over all threads unless a row names one.
 | `App::tick_with_autosave` | 15.6 / 11.8 / 7.5 ms | 9.2 / 8.2 ms |
 | `sound` thread | 218.9 / 247.2 / 202.9 ms | 259.0 / 198.7 ms |
 | … of it `mp3::decode_packets` | 164.6 / 189.1 / 163.7 ms | 196.8 / 161.4 ms |
+
+After the review fixes (a wait per frame, §2), the old and new Metal builds were
+interleaved on a heavily loaded machine (load average 60–100). The two sat within noise of
+each other:
+
+| | Metal before the fixes | final |
+|---|---|---|
+| Share of one core (r5 / r6) | 7.5% / 5.5% | 7.7% / 5.9% |
+| `Presenter::present` | 70.4 / 46.2 ms | 127.3 / 63.8 ms |
+| `Game::render` | 145.4 / 149.8 ms | 175.4 / 161.2 ms |
+| `sound` thread | 341.5 / 249.3 ms | 352.8 / 253.8 ms |
 
 What is left of presenting is mostly the 1× upload: 3 MB per frame, because the live lot
 reports no damage rectangles at Normal speed, so every frame is a whole upload. The rest

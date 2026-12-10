@@ -20,11 +20,11 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{msg_send, msg_send_id};
 use objc2_foundation::{CGPoint, CGSize, MainThreadMarker, NSString};
 use objc2_metal::{
-    MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSize, MTLStorageMode, MTLStoreAction,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLGPUFamily, MTLLibrary, MTLLoadAction,
+    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction, kCAGravityTopLeft};
 use sims_render::canvas::Rect as CanvasRect;
@@ -112,12 +112,17 @@ fn drawable_canvas(canvas: &sims_render::Canvas) -> bool {
         && canvas.color.len() >= canvas.width.saturating_mul(canvas.height)
 }
 
+/// Why [`Gpu::new`] failed when the system has no Metal device at all.
+pub(in crate::app) const NO_DEVICE: &str = "no Metal device";
+
 /// The device, its queue and the compiled pipeline.
 pub(in crate::app) struct Gpu {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    /// Shared on unified memory (no copy for the GPU), managed otherwise.
+    /// The canvas texture's storage: shared on Apple GPUs, the only ones
+    /// whose textures may be shared on macOS; managed otherwise (Intel and
+    /// discrete GPUs).
     storage: MTLStorageMode,
 }
 
@@ -126,8 +131,8 @@ impl Gpu {
     pub(in crate::app) fn new() -> Result<Self, String> {
         // SAFETY: `MTLCreateSystemDefaultDevice` returns a +1 reference (or
         // null), which `from_raw` takes over.
-        let device = unsafe { Retained::from_raw(MTLCreateSystemDefaultDevice()) }
-            .ok_or("no Metal device")?;
+        let device =
+            unsafe { Retained::from_raw(MTLCreateSystemDefaultDevice()) }.ok_or(NO_DEVICE)?;
         let queue = device.newCommandQueue().ok_or("no command queue")?;
         let library = device
             .newLibraryWithSource_options_error(&NSString::from_str(SHADER), None)
@@ -147,17 +152,23 @@ impl Gpu {
         let pipeline = device
             .newRenderPipelineStateWithDescriptor_error(&descriptor)
             .map_err(|e| format!("pipeline: {}", e.localizedDescription()))?;
-        let storage = if device.hasUnifiedMemory() {
+        let storage = if device.supportsFamily(MTLGPUFamily::Apple1) {
             MTLStorageMode::Shared
         } else {
             MTLStorageMode::Managed
         };
-        Ok(Self {
+        let gpu = Self {
             device,
             queue,
             pipeline,
             storage,
-        })
+        };
+        // A canvas texture is made only once the layer is in the window, so
+        // check here, while falling back to `softbuffer` is still possible,
+        // that one can be.
+        gpu.canvas_texture(1, 1)
+            .ok_or("cannot make a canvas texture")?;
+        Ok(gpu)
     }
 
     fn texture(
@@ -252,9 +263,16 @@ impl Gpu {
         Some(commands)
     }
 
+    /// Whether [`Gpu::render_offscreen`] can read a target back: only with
+    /// shared storage, which needs no blit to bring the pixels to the CPU.
+    #[cfg(test)]
+    pub(in crate::app) fn can_read_back(&self) -> bool {
+        self.storage == MTLStorageMode::Shared
+    }
+
     /// Draws `canvas` at `scale` into a `width × height` offscreen target and
-    /// reads it back as `0xAARRGGBB` pixels, for tests; `None` without
-    /// unified memory, where the target could not be read directly.
+    /// reads it back as `0xAARRGGBB` pixels, for tests, or says what failed.
+    /// Needs [`Gpu::can_read_back`].
     #[cfg(test)]
     pub(in crate::app) fn render_offscreen(
         &self,
@@ -262,33 +280,41 @@ impl Gpu {
         width: usize,
         height: usize,
         scale: usize,
-    ) -> Option<Vec<u32>> {
-        if self.storage != MTLStorageMode::Shared {
-            return None;
+    ) -> Result<Vec<u32>, &'static str> {
+        if !self.can_read_back() {
+            return Err("no shared storage to read the target back");
         }
         autoreleasepool(|_| {
-            let target = self.texture(
-                width,
-                height,
-                MTLTextureUsage::RenderTarget,
-                MTLStorageMode::Shared,
-            )?;
-            let commands = self.draw(&target, canvas, scale)?;
+            let target = self
+                .texture(
+                    width,
+                    height,
+                    MTLTextureUsage::RenderTarget,
+                    MTLStorageMode::Shared,
+                )
+                .ok_or("no offscreen target")?;
+            let commands = self
+                .draw(&target, canvas, scale)
+                .ok_or("no draw commands")?;
             commands.commit();
             // SAFETY: the buffer was committed, so waiting on it returns.
             unsafe { commands.waitUntilCompleted() };
+            if commands.status() != MTLCommandBufferStatus::Completed {
+                return Err("the draw failed");
+            }
             let mut pixels = vec![0u32; width * height];
-            // SAFETY: `pixels` holds `height` rows of `width` 4-byte pixels,
-            // the whole shared-storage target the GPU has finished with.
+            // SAFETY: `pixels` holds `height` rows of `width` 4-byte pixels
+            // (the pointer is the whole slice's), the whole shared-storage
+            // target the GPU has finished with.
             unsafe {
                 target.getBytes_bytesPerRow_fromRegion_mipmapLevel(
-                    NonNull::from(&mut pixels[0]).cast::<c_void>(),
+                    NonNull::from(pixels.as_mut_slice()).cast::<c_void>(),
                     width * size_of::<u32>(),
                     region((0, 0, width, height)),
                     0,
                 );
             }
-            Some(pixels)
+            Ok(pixels)
         })
     }
 }
@@ -319,12 +345,14 @@ impl CanvasTexture {
             "region outside the canvas"
         );
         assert!(drawable_canvas(canvas), "canvas has too few pixels");
-        let start = &canvas.color[y * canvas.width + x];
+        // The rest of the canvas from the region's first pixel: the pointer
+        // must be derived from all the pixels Metal reads, not from one.
+        let start = &canvas.color[y * canvas.width + x..];
         // SAFETY: `(x, y, w, h)` lies within the `canvas.width ×
         // canvas.height` canvas, and `canvas.color` holds all its pixels (the
         // asserts above), so Metal reads `h` rows of `w` pixels,
-        // `canvas.width` pixels apart, all inside `canvas.color`. The texture
-        // is that size, so the region lies within it too.
+        // `canvas.width` pixels apart, all inside `start`. The texture is
+        // that size, so the region lies within it too.
         unsafe {
             self.texture
                 .replaceRegion_mipmapLevel_withBytes_bytesPerRow(
@@ -362,8 +390,6 @@ pub(super) struct MetalPresenter {
     /// Whether the texture holds the last canvas uploaded, so damaged
     /// rectangles may be copied into it alone.
     texture_current: bool,
-    /// The last frame's commands, waited for before the texture is written.
-    in_flight: Option<Retained<Commands>>,
     /// The drawable size last set on the layer.
     drawable_size: Option<(u32, u32)>,
     occluded: bool,
@@ -422,7 +448,6 @@ impl MetalPresenter {
             color_space,
             texture: None,
             texture_current: false,
-            in_flight: None,
             drawable_size: None,
             occluded: false,
         };
@@ -467,33 +492,33 @@ impl MetalPresenter {
         CATransaction::commit();
     }
 
+    /// Presents `canvas` at `scale` into a window of physical `size`.
     pub(super) fn present(
         &mut self,
-        window: &Window,
+        size: winit::dpi::PhysicalSize<u32>,
         canvas: &sims_render::Canvas,
         scale: usize,
         damage: Option<&[CanvasRect]>,
     ) -> Result<(), PresentFailed> {
-        autoreleasepool(|_| self.present_in_pool(window, canvas, scale, damage))
+        let presented = autoreleasepool(|_| self.present_in_pool(size, canvas, scale, damage));
+        if presented.is_err() {
+            // Whatever reached the texture, the next frame rewrites it whole.
+            self.texture_current = false;
+        }
+        presented
     }
 
     fn present_in_pool(
         &mut self,
-        window: &Window,
+        size: winit::dpi::PhysicalSize<u32>,
         canvas: &sims_render::Canvas,
         scale: usize,
         damage: Option<&[CanvasRect]>,
     ) -> Result<(), PresentFailed> {
-        let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
             return Err(PresentFailed);
         }
         self.sync_layer(Some((size.width, size.height)));
-        // The GPU may still be reading the texture for the last frame.
-        if let Some(commands) = self.in_flight.take() {
-            // SAFETY: the buffer was committed, so waiting on it returns.
-            unsafe { commands.waitUntilCompleted() };
-        }
         let drawn = drawable_canvas(canvas);
         if drawn {
             self.upload(canvas, damage)?;
@@ -515,7 +540,15 @@ impl MetalPresenter {
         let drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         commands.presentDrawable(drawable);
         commands.commit();
-        self.in_flight = Some(commands);
+        // Waiting here (the GPU's part is one triangle) means the texture is
+        // free to write when the next frame comes, and a frame the GPU could
+        // not draw fails now, so the redraw retries it, rather than leaving
+        // an idle window showing the frame before.
+        // SAFETY: the buffer was committed, so waiting on it returns.
+        unsafe { commands.waitUntilCompleted() };
+        if commands.status() != MTLCommandBufferStatus::Completed {
+            return Err(PresentFailed);
+        }
         Ok(())
     }
 
@@ -552,10 +585,8 @@ impl MetalPresenter {
 
 impl Drop for MetalPresenter {
     fn drop(&mut self) {
-        if let Some(commands) = self.in_flight.take() {
-            // SAFETY: the buffer was committed, so waiting on it returns.
-            unsafe { commands.waitUntilCompleted() };
-        }
+        // Every frame's commands were waited for in `present`, so no GPU
+        // work still refers to the layer or the texture.
         self.layer.removeFromSuperlayer();
         if !self.color_space.0.is_null() {
             // SAFETY: the layer is told to drop the colour space, and then

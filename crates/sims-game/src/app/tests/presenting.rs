@@ -231,14 +231,21 @@ fn only_the_metal_presenter_leaves_safe_rust() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_pipeline_matches_blit_canvas_bit_for_bit() {
-    use crate::app::present::metal::Gpu;
+    use crate::app::present::metal::{Gpu, NO_DEVICE};
     let gpu = match Gpu::new() {
         Ok(gpu) => gpu,
-        Err(e) => {
-            eprintln!("skipped: {e}");
+        // Only a Mac with no GPU at all (a headless runner) skips; a shader,
+        // pipeline or texture that fails on a real device fails the test.
+        Err(e) if e == NO_DEVICE => {
+            eprintln!("skipped: {NO_DEVICE}");
             return;
         }
+        Err(e) => panic!("Metal set-up failed: {e}"),
     };
+    if !gpu.can_read_back() {
+        eprintln!("skipped: this GPU has no shared storage to read the target back");
+        return;
+    }
     let base = patterned_canvas(37, 23);
     let mut updated = patterned_canvas(37, 23);
     let rects: &[[i32; 4]] = &[
@@ -269,10 +276,9 @@ fn metal_pipeline_matches_blit_canvas_bit_for_bit() {
             (37 * scale - 1, 23 * scale - 1),
             (5, 4),
         ] {
-            let Some(got) = gpu.render_offscreen(Some(&texture), bw, bh, scale) else {
-                eprintln!("skipped: no unified memory to read the target back");
-                return;
-            };
+            let got = gpu
+                .render_offscreen(Some(&texture), bw, bh, scale)
+                .unwrap_or_else(|e| panic!("scale={scale} target={bw}x{bh}: {e}"));
             let mut want = vec![0; bw * bh];
             blit_canvas(&updated, &mut want, bw, bh, scale);
             for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
@@ -288,6 +294,8 @@ fn metal_pipeline_matches_blit_canvas_bit_for_bit() {
         }
     }
     assert_eq!(checked, 12);
-    let black = gpu.render_offscreen(None, 6, 4, 2).expect("read back");
+    let black = gpu
+        .render_offscreen(None, 6, 4, 2)
+        .unwrap_or_else(|e| panic!("no canvas: {e}"));
     assert!(black.iter().all(|&p| p == 0xFF00_0000), "{black:x?}");
 }

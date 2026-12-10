@@ -110,10 +110,12 @@ impl ApplicationHandler for App {
                 self.refresh_monitor_rate();
             }
             WindowEvent::Occluded(occluded) => {
-                if let Some(presenter) = self.presenter.borrow_mut().as_mut() {
-                    presenter.set_occluded(occluded);
-                }
-                if !occluded {
+                let whole_frame = self
+                    .presenter
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|presenter| presenter.set_occluded(occluded));
+                if whole_frame {
                     self.redraw_pacer.request_immediate();
                     self.changed(true, false);
                 }

@@ -91,25 +91,37 @@ impl Presenter {
     }
 
     /// Tells the presenter whether the window is hidden behind others or
-    /// minimised. Metal does not ask for a drawable while it is, as that can
-    /// wait for up to a second; `softbuffer` presents as before.
-    pub(super) fn set_occluded(&mut self, occluded: bool) {
+    /// minimised, and returns whether the window now needs a whole frame.
+    /// Metal does not ask for a drawable while hidden, as that can wait for
+    /// up to a second, so when shown again it needs one; `softbuffer`
+    /// presents as before and ignores this (the platform's exposure redraws
+    /// repaint it).
+    pub(super) fn set_occluded(&mut self, occluded: bool) -> bool {
         match &mut self.backend {
-            Backend::Soft(_) => {}
+            Backend::Soft(_) => {
+                let _ = occluded;
+                false
+            }
             #[cfg(target_os = "macos")]
-            Backend::Metal(metal) => metal.set_occluded(occluded),
-        }
-        if !occluded {
-            self.invalidate();
+            Backend::Metal(metal) => {
+                metal.set_occluded(occluded);
+                if !occluded {
+                    self.invalidate();
+                }
+                !occluded
+            }
         }
     }
 
-    /// Presents `canvas` scaled up by `scale` into `window`. With `sig`
-    /// equal to the last frame's and `damage` given, only the damaged
-    /// canvas rectangles are copied; otherwise the whole canvas is.
+    /// Presents `canvas` scaled up by `scale` into `window`, whose physical
+    /// size is `size` (the size the canvas and `sig` were made for, read
+    /// once by the caller). With `sig` equal to the last frame's and
+    /// `damage` given, only the damaged canvas rectangles are copied;
+    /// otherwise the whole canvas is.
     pub(super) fn present(
         &mut self,
         window: &Window,
+        size: winit::dpi::PhysicalSize<u32>,
         canvas: &sims_render::Canvas,
         scale: usize,
         sig: Option<PresentSig>,
@@ -117,9 +129,9 @@ impl Presenter {
     ) -> Result<(), PresentFailed> {
         let damage = usable_damage(self.last_sig, sig, damage);
         let presented = match &mut self.backend {
-            Backend::Soft(soft) => soft.present(window, canvas, scale, damage),
+            Backend::Soft(soft) => soft.present(window, size, canvas, scale, damage),
             #[cfg(target_os = "macos")]
-            Backend::Metal(metal) => metal.present(window, canvas, scale, damage),
+            Backend::Metal(metal) => metal.present(size, canvas, scale, damage),
         };
         self.last_sig = if presented.is_ok() { sig } else { None };
         presented
@@ -138,11 +150,11 @@ impl SoftPresenter {
     fn present(
         &mut self,
         window: &Window,
+        size: winit::dpi::PhysicalSize<u32>,
         canvas: &sims_render::Canvas,
         scale: usize,
         mut damage: Option<&[CanvasRect]>,
     ) -> Result<(), PresentFailed> {
-        let size = window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return Err(PresentFailed);
         };
