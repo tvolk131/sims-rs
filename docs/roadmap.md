@@ -12942,7 +12942,8 @@ through their public interfaces only; the simulation never depends on it.
       object `data[1]` and person `[65]` (§2.2); the dead-operand forms
       of four primitives (§3.3); value forms of `std::rel`'s `try_*`
       helpers, `Anim::..().play(&mut x)`, `SetToNext` `while let` / `if
-      let`, and assignments to other places (§4.2).
+      let` (Batch 73: the one-step find landed as `..first()`, #939),
+      and assignments to other places (§4.2).
   - **`.antics` v3.3 Wave 7C-1: compiler `unsafe` killers (#928,
     `71d7bc91b`,
     `docs/decisions/20261209-antics-v3-3-wave7c1-unsafe-killers.md`):**
@@ -13127,8 +13128,357 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
     and the open-pack save slot key `open-pack:v8:` are unchanged across
     the batch.
+- **Done (Batch 73 — Roadmap Batch 72, a Metal Presenter on macOS, Streamed MP3 Patches and `.antics` v3.3 Waves 7E-1, 7E-2, 7G-1, 7F and 7G-2: `let` Chains, Duplicated `else`s and Same Arms, Narrowed Contexts, Arithmetic Folds and `SetToNext::..first()`, #934–#941):**
+  - **Roadmap Batch 72 (#934, `e4a9177e2`; no ADR):** the Batch 72 entry
+    above.
+  - **Batch-wide bounds:** the `.antics` compiler waves (#935, #939)
+    change no output: the IFF, WAV, PACK and `.air` bytes of all 2,382
+    files of the corpus they were measured on (v98-7d, v99-7e) and of
+    the open pack (81 / 81 PACK hashes) stay main's, and `check-corpus`
+    keeps 0 failures. The lift waves (#936, #940, #941) each relift all
+    1,191 objects (v98-7d → v99-7e → v100-7f → v101-7g2). Each keeps
+    behavioral at 26,206 / 26,206 proven (2,394 identical and 23,812
+    equivalent from v99-7e on; 0 inconclusive, omitted or different)
+    and strict at 26,195 proven (24,278 identical, 1,917 equivalent, 10
+    inconclusive, 1 omitted, 0 different), `check-corpus` at 0 failures,
+    0 unformatted files, 0 lint errors and 0 `--fix` diffs, and the open
+    pack byte-identical with 604 / 604 tests and 0 `verify` violations.
+    The two engine PRs (#937, #938) change no simulation, `Canvas`,
+    rendering or screenshot ratchet, and every sample the HIT player
+    mixes is the one it mixed before (output digests identical).
+  - **`.antics` v3.3 Wave 7E-1: Rust 2024 `if let` chains; a
+    `SetToNext` step leaves its runner read-only (#935, `ce636c154`,
+    `docs/decisions/20261209-antics-v3-3-wave7e1-let-chains-and-capabilities.md`):**
+    - `if a && let Some(v) = f() && v > 2 { .. } else { .. }`: links run
+      left to right and stop at the first that fails; a `let` link's
+      binding is in scope in later links and the `then` body, not in the
+      `else`. Also after `else if`, and with the `let Some(name)` /
+      `let Some((a, b))` patterns `if let` takes.
+    - The parser desugars a chain, with no new AST node: nested `if`s
+      (a boolean link split at its own `&&`s, so no flag local), inside
+      a labelled block the `then` arm leaves when there is an `else`, so
+      a chain builds the bytes of the `&&` form. The `break` goes only
+      where control reaches it (no dead code); the block label
+      (`0let_chain_<line>_<column>`) cannot be spelled by a source, and
+      loop jumps, `.take(n)` / `.skip(n)` retargeting, value tails and
+      divergence pass through it.
+    - Refused: `||` at a chain's top level (a parenthesized `(a || b)`
+      link builds), a `try_lock` guard as a link, and a `let` inside
+      parentheses, under `!` or in a call argument. A variable named
+      `let` after `&&` / `||` is still part of the test (only
+      `let Some (` starts a link).
+    - The capability walk no longer counts a built-in
+      `SetToNext::..().step(..)` chain as a runner write (Set To Next
+      writes its cursor, the scratch pointer and, in mode 4, the lot's
+      instance list; the scratch pointer is not a runner cell, as
+      `READ_ONLY_PRIMITIVES` already held). A cursor in a runner cell
+      is still a write to that cell, every other builder noun and a
+      shadowing `SetToNext` (an extern module, say) still write the
+      runner, and the chain still needs `lot`. A probe found 522
+      behavioral and 453 strict `&mut Actor` / `&mut Sim` declarations
+      freed, all of them `SetToNext` steppers; the sources keep their
+      `&mut` until relifted (#936 did).
+    - Byte-identical on all 2,382 v98-7d files; one Sol round's four
+      findings fixed with tests (a shadowing `SetToNext` extern module
+      took the exemption and wrote runner person data; a `continue`
+      under `.take(n)` skipped the counter; a variable named `let`; a
+      dead `break`), plus an `unused_label` on chains whose arms both
+      leave.
+    - **Dropped:** a `V2Stmt::IfLetChain` node; a flag local for the
+      shared `else`; `||` between links; `try_lock` links; divergence
+      through every labelled block (kept to chain blocks); moving Random
+      Number and Get Direction To out of `READ_ONLY_PRIMITIVES`.
+  - **`.antics` v3.3 Wave 7E-2: duplicated `else`s to `&&`, identical
+    arms to `||`, `let` chain links and narrowed contexts (#936,
+    `879ba0451`,
+    `docs/decisions/20261209-antics-v3-3-wave7e2-dup-else-and-or-arms.md`):**
+    - New lint `collapsible_duplicate_else`: `if A { if B { T } else
+      { E } } else { E }` → `if A && B { T } else { E }` (a deeper nest
+      joins at once; an `if let` level joins as a `let` chain link,
+      refused where the `else` names a binding of an `if let` level).
+      New lint `collapsible_same_arms`: adjacent token-identical arms of
+      an `if` / `else if` chain join with `||` (a run of three or more at
+      once). Both refuse a typed pattern, `try_lock` guard or `&&` /
+      `||` scrutinee, a test that is already a chain or holds a block /
+      `if` / `match` / closure / `run_functional` call, a join over 100
+      characters, a guard scope, and a comment or raw-block comment in
+      the dropped text.
+    - `collapsible_if` takes an `if let` level as a chain link (`if a {
+      if let Some(v) = f() { X } }` → `if a && let Some(v) = f() { X }`,
+      and the reverse order).
+    - The joins are secondary proposals in a trial tier of their own,
+      after every other proposal (an early draft sharing the tier cost
+      one strict file 13 typed temp calls), not counted by
+      `gates_lift_rewrites`, and run only in the lift's
+      `final_common_tails` rounds (byte-checked in both modes, then up
+      to 4 behavioral rounds through `behavioral_fixes_gated`).
+    - A lift-only pass, `narrow_contexts` (never reported by `lint`),
+      rewrites a `&mut` context the unit's `context_needs` does not
+      write as `&`, and `&mut self` as `&self` where the body names no
+      `self` / `Self` / `stack_obj` / raw block, calls none of
+      `destroy_self`, `set_graphic` or `set_dynamic_sprite` or a tree
+      that may write the object, and (running as the object) writes no
+      runner. Two proposals (contexts, receiver), each byte-checked; 4
+      rounds, at most 16 gated builds each. Lifecycle hooks narrow on
+      the terms of a tree that runs as the object.
+    - v98-7d → v99-7e: duplicated `else`s 315 → 99 behavioral and 206 →
+      134 strict; identical adjacent arms 149 → 91 / 131 → 131 (strict
+      keeps no arm join: writing a branch once never builds the same
+      bytes); `let` chains 0 → 3 / 0 → 2; `&&` tests 5,200 → 5,333 /
+      3,718 → 3,821; `&mut self` 13,363 → 13,205 / 14,559 → 14,398;
+      `me: &mut Actor` 8,630 → 8,284 / 4,469 → 4,170; `: &mut Sim`
+      7,853 → 7,509 / 7,241 → 6,977; lines 847,231 → 845,009 / 964,835
+      → 964,147. `narrow_contexts` narrowed 158 + 161 receivers, 346 +
+      299 `me` and 344 + 264 `sim` declarations (behavioral + strict);
+      `lot`, `world`, neighborhood and advert counts did not move.
+    - Two Sol rounds (seven, then three findings) fixed with tests,
+      among them a receiver narrowed in a tree running as the object
+      that writes its runner, and the early hoist rounds building joins
+      only to drop them.
+    - **Left:** nests in loops whose branches `break` / `continue`
+      (lowered through a `__cond` temp; needs a compiler change); joins
+      over 100 characters; shapes inside raw blocks and `#[stack_obj]`
+      loops; a written chain with an `else` is not joined again, nor an
+      `else if` inside its block; strict's identical-arm joins.
+  - **`sims-game`: present through a `CAMetalLayer` on macOS (#937,
+    `60b6f4737`,
+    `docs/decisions/20261209-sims-game-macos-metal-presenter.md`):**
+    - Lot 5 at Normal speed in a 1024×768 window at 2× spent about 20%
+      of one core, two thirds of it in `softbuffer`'s macOS `present()`
+      (a fresh `CGImage` per frame, converted in-process with `vImage`);
+      `Game::render` and the tick are under 2%.
+    - One `Presenter` (`app/present.rs`), shared with the loading
+      screen, owns the damage bookkeeping. Off macOS, on a Mac with no
+      Metal device, or with `SIMS_PRESENTER=softbuffer`, it is the old
+      `softbuffer` path, moved unchanged. On macOS a `CAMetalLayer`
+      sublayer (set up as `softbuffer`'s layer is; any set-up failure
+      falls back before the layer is attached) uploads the canvas
+      unscaled into a persistent `BGRA8Unorm` texture (whole on a new
+      texture or after a failed frame, else only the damaged
+      rectangles), and one triangle's fragment shader reads
+      `blit_canvas`'s pixel mapping with no sampler. Each frame's command
+      buffer is waited for (from the review), so a failed buffer or a
+      `nil` drawable fails that present and the pacer retries;
+      `displaySyncEnabled` is off; an occluded window updates the texture
+      without asking for a drawable.
+    - Pixels: the real pipeline matches `blit_canvas` bit for bit
+      offscreen at 1×, 2× and 3×; the refactored `softbuffer` path is
+      identical to main's on screen. On screen, Metal matches
+      `softbuffer` on 92.8% of the static lot's pixels and differs by
+      one 8-bit step on 7.2% (the window server's colour matching on the
+      GPU vs `vImage`), plus 12 pixels of the rounded corner mask;
+      `SIMS_PRESENTER=softbuffer` keeps the old rounding.
+    - Measured: 18.6–20.5% of a core → 5.4–6.3% (main thread 1.9–2.1 s
+      → 0.35–0.36 s over 11.65 s; `memcpy` 404–428 → 29–32 ms); after
+      the review's per-frame wait, interleaved on a loaded machine,
+      within noise (5.9–7.7%). What is left is mostly the 3 MB
+      whole-canvas upload per frame: the live lot reports no damage
+      rectangles at Normal speed.
+    - `unsafe`: `sims-game` replaces `[lints] workspace = true` with the
+      same three lints, `unsafe_code` at `deny` instead of `forbid`;
+      only `app/present/metal.rs` allows it (every block with a `SAFETY`
+      comment), and `only_the_metal_presenter_leaves_safe_rust` fails on
+      any other use. Every other crate still inherits `forbid`. Four
+      macOS-only `objc2*` dependencies winit 0.30 already locks: four
+      `Cargo.lock` edges, no new package, licence list unchanged.
+  - **`sims-audio`: stream MP3 patches as they play; bounded
+    `Arc`-shared sample cache (#938, `ccb8597e1`,
+    `docs/decisions/20261209-sims-audio-cache-and-streaming.md`):**
+    - A station song's first note decoded and resampled the whole MP3
+      on the `sound` thread (140–190 ms in one 64-frame block, against
+      the output ring's about 186 ms), and the decoded song stayed in an
+      unbounded patch cache (30–50 MB each).
+    - `mp3::Stream` (public, with `Frame`) decodes a frame at a time
+      and keeps one `SampleBuffer`; `decode_packets` and `decode` keep
+      their signatures and output. An `.mp3` patch is kept as its file
+      plus its header frame count, and each voice's `Cursor` decodes
+      ahead only as far as the mix reads, resampling once in runs of
+      1,024 frames with `resample`'s exact formula (bit-exact against
+      the whole decode; the header count equals the decoded count for
+      all 141 install MP3s). Stores opt in through the provided
+      `Samples::load_sample`; an MP3 with no rate, channels or frames in
+      its header, or MP3 bytes at another path, still decodes up front.
+    - `SampleCache` (both the HIT patches' and the ambience's): an LRU
+      of `Arc`-shared samples under `CACHE_BYTES` = 64 MB for stores
+      whose loads repeat (`Samples::cache_bytes`; `None` by default
+      keeps every sample). The entry just inserted is never let go, so
+      one sample larger than the budget is kept alone (a soft bound);
+      notes hold their own `Arc`; a failed load is never let go, so its
+      fault is still reported once; destroying a voice track drops its
+      entry.
+    - Benchmark (`sample_bench`): live start + 10 s 146 → 11–12 ms,
+      slowest chunk 138 → 2.5 ms, peak cache over every event 78.6 MB
+      (399 MB unbounded), output digests identical. Live profile:
+      `sound` thread 232 → 68 ms and 275 → 83 ms, `Player::render_into`
+      189 → 7 ms and 223 → 12 ms; worst block about 3 ms.
+    - **Tradeoff (kept):** every voice streams on its own, so the
+      synthetic stress row (every event one second apart, about five
+      songs at once) is slower, 13.5 s → 22.4–24.7 s. The game plays one
+      music voice at a time.
+    - **Residuals (kept):** a file that fails to decode partway now
+      plays up to the failure (the fault is reported when a voice reaches
+      it), and one whose rate or channels change partway now ends there;
+      no install MP3 does either.
+    - **Dropped:** interpolating on every read (stress 22.8 s, replaced
+      by resampling once in runs); a separate cross-patch decoded cache;
+      cloning `Pcm` out of the cache; the mode-music and radio players
+      (`music.rs`), which already stream packet by packet.
+  - **`.antics` v3.3 Wave 7G-1: `SetToNext::..first() -> Option<Object>`
+    and `Some(mut o)` cursor handles (#939, `69dd5319f`,
+    `docs/decisions/20261209-antics-v3-3-wave7g1-option-object.md`):**
+    - `SetToNext::X(..).first()` is the first object the builder finds
+      from the start of the lot: the two nodes the cursor spelling
+      builds (`stack_obj = 0;` and the step, `.step()` by default,
+      `.step(&mut stack_obj)` under a statement `#[stack_obj]`, which
+      pins only its own statement's `first()` and is refused on a
+      statement without one).
+    - Forms: `if let Some(o) = F.first()` (also as a 7E-1 chain link),
+      `let Some(o) = F.first() else { .. };`, `let o = F.first()?;` /
+      `F.first()?;` (the error exit in a tree, `None` in an `Option`
+      helper, refused in any other helper) and `.is_some()` /
+      `.is_none()` as the first operand of a test, return, tail,
+      assignment or `let` value. Patterns: `Some(o)`, `Some(o:
+      Object)`, `Some(mut o)` (assignable and steppable; recorded as the
+      pattern type `&mut Object`, so no AST change) and `Some(_)`. The
+      binding is a cursor handle: saved and restored around a nested
+      `first()`, refused in a walk body. `first()` reads the lot and
+      writes no runner cell (7E-1's rule), so `&self` and `me: &Actor`
+      build.
+    - Refused: any other use of the `Option` (`let x = F.first();`,
+      `.unwrap()`), a later operand (the reset would run before
+      operands a short-circuit may skip; the message names a `let`
+      chain, which places the reset at its link), non-`Object` and
+      tuple patterns, arguments and type arguments, `assert!(F.first())`,
+      `Some(mut _)` and a write or step through an immutable handle.
+    - Byte-identical on all 2,382 v99-7e files; one Sol round's seven
+      findings fixed or kept with tests (`assert!` read as `?`, a guard
+      value, a dropped `.is_none();`, a variable named `mut`, the pin
+      reaching a match arm or a turbofish call; a later-operand test a
+      chain splits into its own `if` is kept).
+    - **Ditched:** `Option<Object>` locals (`let mut obj:
+      Option<Object> = None;`). Not zero-cost (the engine has no `None`
+      object word, and the sites keep their object in the cursor) and
+      not Rust-like (every `obj.attr` read and `.step(&mut obj)` would
+      need an unwrap). The survey of v99-7e's 606 behavioral `let mut
+      obj: Object = 0;` sites (564 strict): 174 + 15 walks, 194 one-step
+      sites and 82 stepped again (about 276 with a byte-exact `first()`
+      spelling), 137 with statements between the reset and the step,
+      and 4 read only through `stack_obj`.
+  - **`.antics` v3.3 Wave 7F: arithmetic folds, single-use bindings and
+    walk commutes (#940, `c5aa29e06`,
+    `docs/decisions/20261209-antics-v3-3-wave7f-arith-fold.md`):**
+    - Folds (both modes, byte-checked, 24 trial builds per round): a
+      `let mut x = a;` or `place = a;` followed by adjacent compound
+      assignments of the same target becomes one statement over atom
+      operands (a literal, a constant path, a place at a constant or
+      named index), parenthesized where Rust would read it otherwise or
+      where two different bitwise operators meet. Left: non-atom
+      operands, an operand naming the target, a field or element target
+      with a non-constant later operand, the cursor, comments, more
+      than 2 parentheses or 100 characters; and the folds the compiler
+      refuses to lower in place (`random(n)` bases, `#[temp(k)]`
+      bindings reading a foreign object's field, division or remainder
+      by a non-constant into a non-fresh destination, person, motive,
+      data, global and scope cells).
+    - Single-use bindings (behavioral): a `let x = <chain>;` (no slot,
+      no temp, at most 60 characters) used once by the very next
+      `Some(x)`, tail, `return`, or `place = x;`, with no later mention
+      (a raw block naming `x`, its frame word or any `local[N]`
+      counts), moves into that use, kept per tree where the proof holds
+      and the tree takes no more nodes or locals
+      (`behavioral_fixes_accepting`).
+    - Walk commutes (behavioral): constant initializations between a
+      `stack_obj = 0;` and its `while SetToNext::..step()` move above
+      the reset where `cursor_walk` then writes the loop as a walk
+      (labelled loops too). The cursor passes run with and, where any
+      commute was kept, without them, and the commutes stay only where
+      the file reaches the cursor through no more `unsafe` blocks and
+      raw `stack_obj` words (an early relift lost five files' handles,
+      one of them 32 `unsafe` blocks in one tree's callers).
+    - v99-7e → v100-7f: `let mut x = a; x op= b;` 1,544 → 706
+      behavioral and 537 → 409 strict; `x = a; x op= b;` 758 → 402 /
+      1,305 → 660; `let x = a op b;` 269 → 1,034 / 236 → 364;
+      `Some(<arith>)` 1 → 7 / 0 → 0; `let mut obj: Object = 0;` 574 →
+      566 (7G-2, counting any handle name, has 594) / 564 unchanged;
+      walks 803 → 876 / 660 unchanged; `unsafe {` 26,665 → 26,603 /
+      32,293 unchanged; lines 845,009 → 843,253 / 964,147 → 963,108.
+      Every other floor count held; per file no count fell and no `raw
+      {}`, `#[slot(N)]` or `unsafe` count rose, but one behavioral
+      file's commute named the cursor a handle (one more `unsafe`
+      block).
+    - One Sol round's three findings fixed with tests (a commute that
+      shifts later walks' offsets, a raw block reading the binding,
+      labelled loops never commuted).
+    - **Left:** the compiler-refused folds (needs the compiler to lower
+      them in place); an inlined binding must be used by the very next
+      statement; commutes move only constant initializations.
+  - **`.antics` v3.3 Wave 7G-2: lift `SetToNext` searches as
+    `..first() -> Option<Object>` (#941, `6ecb6f652`,
+    `docs/decisions/20261210-antics-v3-3-wave7g2-set-to-next-first.md`):**
+    - `first_finds` (before `final_common_tails`, `let_branch_inits` and
+      `arith_lets`) rewrites a reset (`let [mut] obj: Object = 0;`,
+      `obj = 0;`, or `stack_obj = 0;` bare or alone in `unsafe { }`)
+      followed by a statement whose first operand (under `!` or left of
+      `&&` / `||`) steps that handle, in up to three rounds, to the
+      first form that fits: `if let Some(obj) = S.first() [&& c]`
+      (the object read only in the test after the step or the block),
+      `let Some(obj) = S.first() else { leave };`, `let obj =
+      S.first()?;` (a `panic!()` or `return None` leave), or
+      `S.first().is_some()` / `.is_none()` when nothing reads the
+      object. `Some(mut obj)` where the handle is written or stepped
+      again, its `mut` settled after the rounds. A register reset takes
+      only the test forms.
+    - Refused: the object read after an `if let`'s block, in its
+      `else` or in a failed search's block; a binding under `||`; an
+      `if !step` block that does not leave (or has any `else` token); a
+      comment between reset and step or in replaced text. Walks stay
+      `for obj in SetToNext::..`.
+    - `#[stack_obj]` (every handle site steps with flag `0x80`):
+      behavioral tries each site without it and the verifier proves
+      574 of 648 sites equivalent; the other 74 and every strict site
+      keep the byte-identical pinned spelling. Behavioral also moves
+      the pure statements between reset and step above the reset (not
+      an `Object` handle's declaration, a write to a possible handle,
+      or a `let x: T;` the target assigns, which `let_branch_inits`
+      folds).
+    - Gates: pinned rounds keep the object's bytes, grow no gating
+      lint and lose no `narrow_contexts` proposal (the rule reads the
+      attribute's `stack_obj` as a use of the object; the first strict
+      relift lost one `&self` there); an `unsafe { }` a site empties is
+      unwrapped in the same candidate; the whole pass is undone in a
+      file whose raw cursor uses rise (7F's outcome gate).
+    - v100-7f → v101-7g2: `let mut obj: Object = 0;` 594 → 376
+      behavioral and 564 → 364 strict (`let obj: Object = 0;` 4 / 0
+      unchanged); raw `stack_obj = 0;` 828 → 676 / 859 → 753; `if let
+      Some(obj)` 66 / 23, `if let Some(mut obj)` 31 / 7, `let Some(obj)
+      .. else` 123 / 101, `.first().is_some()` 279 / 177,
+      `.first().is_none()` 149 / 189 (plain + pinned), `first()?` 0 (no
+      search leaves by `panic!()` or `return None`; every leave is
+      `return false` / `return`); `let` chains 3 → 9 / 2 → 9; `unsafe
+      {` 26,603 → 26,534 / 32,293 → 32,233; lines 843,253 → 842,541 /
+      963,108 → 962,970. Every other floor count held; per file no
+      count fell and no `raw {}`, `#[slot(N)]` or `unsafe` count rose.
+    - One Sol round's five findings fixed with tests (a quarantine's
+      `unused_unsafe`, comments in replaced text, writes through
+      parentheses, an empty `else {}`, a later non-reset `let` of the
+      name).
+    - **Left:** `#[stack_obj]` at the 74 behavioral sites and every
+      strict handle site (an attribute-free strict spelling needs the
+      front end to infer the destination); a `#[stack_obj] mut obj:
+      Object` parameter whose only writes were a reset and a step keeps
+      its `mut` (`needless_mut` settles `let`s only); searches whose
+      object is read after the `if` (need an `Option<Object>` local,
+      ditched by #939, or the handle the lift writes today); `!S.step(&mut
+      obj) || .. obj ..` tests; a call or field read between reset and
+      step; `if c && S.step(&mut obj)` (step not the first operand); the
+      `stack_obj = 0;` before `find_best_object` (not a `SetToNext`
+      search).
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
+    and the open-pack save slot key `open-pack:v8:` are unchanged across
+    the batch.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–72):**
+  - **Closed parity waves (Batches 46–73):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -13399,6 +13749,26 @@ through their public interfaces only; the simulation never depends on it.
       ordered `Skew` check, which refuses every cursor observer between
       a restore and its use). Per-tree `Rel` copy staging was probed and
       dropped (#933): all landed.
+    - **Batch 73:** a Metal presenter on macOS (#937: 18.6–20.5% →
+      5.4–6.3% of a core on lot 5, bit-exact against `blit_canvas`
+      offscreen, `unsafe` confined to `app/present/metal.rs`,
+      `SIMS_PRESENTER=softbuffer` as the fallback); MP3 patches streamed
+      per voice under a bounded, `Arc`-shared 64 MB sample cache (#938:
+      the `sound` thread's 140–190 ms first-note stall → about 3 ms
+      worst block, output digests identical); and `.antics` v3.3's next
+      readability waves, relifting all 1,191 objects v98-7d → v101-7g2
+      with behavioral parity held at 26,206 / 26,206 proven (strict at
+      26,195): Rust 2024 `if let` chains and a read-only `SetToNext`
+      step in the compiler (#935), duplicated-`else` and identical-arm
+      joins, chain links and narrowed contexts in the lift (#936;
+      duplicated `else`s 315 → 99 behavioral, `me: &mut Actor` 8,630 →
+      8,284), arithmetic folds, single-use bindings and walk commutes
+      (#940; `let mut x = a; x op= b;` 1,544 → 706), and
+      `SetToNext::..first() -> Option<Object>` with `Some(mut o)`
+      handles (#939) written by the lift (#941; `let mut obj: Object =
+      0;` handles 594 → 376, `#[stack_obj]` proven unneeded at 574 of
+      648 behavioral sites). `Option<Object>` locals were surveyed and
+      ditched (#939): all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -13606,8 +13976,9 @@ through their public interfaces only; the simulation never depends on it.
         0x20, `param[0]` in trees with no parameters, #927); value forms
         of `std::rel`'s `try_*` helpers (not zero-scratch, names taken,
         #927), `Anim::..().play(&mut x)` (an event sink, #927),
-        `SetToNext` `while let` / `if let` (the cursor state stays, #927)
-        and `Rel` reads assigned to other places (#927); moves for later
+        `SetToNext` `while let` / `if let` (the cursor state stays, #927;
+        the one-step find landed as `..first()`, Batch 73, #939) and
+        `Rel` reads assigned to other places (#927); moves for later
         `&&` / `||` operands and `while` conditions, and a first-operand
         rule for one site (#930); eliding `f(x)`'s self-store of a
         forwarded `#[temp(k)]` (changes bytes; `call_with_temps!` is the
@@ -13642,7 +14013,8 @@ through their public interfaces only; the simulation never depends on it.
         #933); one walk per statement in `mentions` / `reads_handle`,
         which still walk a `let`'s diverging blocks twice on deep nested
         `if` chains (#933); `SetToNext::..().first()` for the one-step
-        `if let`, and a zero-scratch `let Some(x) = h() else { .. }` on
+        `if let` (Batch 73, #939, written by the lift in #941, closed),
+        and a zero-scratch `let Some(x) = h() else { .. }` on
         an `Option` helper (#927).
       - **Lint:** resolve imports in `params_in_unresolved_source`, so the
         lint's cursor rules see an imported fn's slot (#930).
@@ -13650,6 +14022,60 @@ through their public interfaces only; the simulation never depends on it.
         bytes in both forms, and bare nested arms (#926); the pins the
         checker refuses (verifier limits: `$Local` tokens, frame moves,
         #929).
+    - **Queued from Batch 73's ADRs and PRs:**
+      - **Not to re-attempt (measured, unsound or not Rust-like):** a
+        `V2Stmt::IfLetChain` node or a flag local for a chain's shared
+        `else`, `||` between `let` chain links, `try_lock` guards as
+        links, and divergence through every labelled block (#935);
+        moving Random Number and Get Direction To out of
+        `READ_ONLY_PRIMITIVES` (#935); strict identical-arm joins (one
+        branch written once never builds the same bytes, #936);
+        `Option<Object>` locals (no `None` object word, and every read or
+        step would need an unwrap, #939) and `while let Some(o) =
+        ..first()` (a walk is `for o in SetToNext::..`, #939);
+        interpolating on every read in the MP3 cursor, a separate
+        cross-patch decoded cache and cloning `Pcm` out of the cache
+        (#938).
+      - **Engine:** the `sound` thread polls: `mix` sleeps `NAP` (5 ms)
+        while the output ring is full, and the start-up prefill polls
+        the same way; after #938 that sleep is most of the thread's
+        remaining time, so a wakeup from the device callback would
+        replace it (`crates/sims-game/src/output.rs`; from the
+        coordinator's brief, no ADR records it). A shared, decode-once
+        frame store for several songs at once (#938's stress tradeoff;
+        it costs the memory bound or a lock on the mix path); the
+        per-packet `SampleBuffer` of the mode-music and radio players
+        (`music.rs`, #938); and the 3 MB whole-canvas upload each Metal
+        frame, since the live lot reports no damage rectangles at
+        Normal speed (#937).
+      - **Lift:** the `let mut obj: Object = 0;` handles left (376
+        behavioral and 364 strict, plus 4 `let obj: Object = 0;`) and raw
+        `stack_obj = 0;` resets (676 / 753) as of v101-7g2: searches
+        whose object is read after the `if` or in its `else`,
+        `!S.step(&mut obj) || ..` tests, a call or field read between
+        reset and step, and a step that is not the first operand
+        (#941); `#[stack_obj]` at the 74 behavioral sites the proof
+        refuses and every strict handle site (an attribute-free strict
+        spelling needs the front end to infer the destination, #941);
+        the needless `mut` of a `#[stack_obj] mut obj: Object` parameter
+        whose only writes were a reset and a step (`needless_mut` settles
+        `let`s only, #941); `narrow_contexts` reading a statement
+        `#[stack_obj]`'s `stack_obj` as a use of the object, a false
+        `self` read that the pinned rounds' gate works around (#941);
+        nests in loops lowered through a `__cond` temp (needs the
+        compiler to lower a test with a jump), joins over 100
+        characters, shapes inside raw blocks and `#[stack_obj]` loops,
+        and an `else if` inside a written chain with an `else` (#936);
+        the folds the compiler refuses to lower in place, a single-use
+        binding used past the very next statement, and commutes of
+        non-constant initializations (#940).
+      - **Compiler and lint:** `while` `let` chains (#935; the corpus
+        needs none); a chain whose arms both leave and whose `else`
+        declares keeps a label `unused_label` reports (#935); other
+        read-only builder chains, each needing `sims-vm` to show its
+        primitive leaves the runner as it was (#935; only `SetToNext`
+        audited); a byte-verified lint proposal of `first()` for a
+        written reset and step (#939; the lift writes them since #941).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
