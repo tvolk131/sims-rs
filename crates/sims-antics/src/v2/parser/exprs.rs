@@ -4,8 +4,15 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_expr(&mut self) -> Result<V2Expr> {
+        self.parse_expr_from(1)
+    }
+
+    /// An expression whose binary operators bind at least as tightly as `min_prec`
+    /// ([`Self::peek_bin_op`]): `3` reads a `let` chain's scrutinee, which ends before `&&` and
+    /// `||` as in Rust 2024.
+    fn parse_expr_from(&mut self, min_prec: u8) -> Result<V2Expr> {
         let start = self.pos;
-        let expr = self.parse_bin_expr(1)?;
+        let expr = self.parse_bin_expr(min_prec)?;
         if let Some(syntax) = &mut self.syntax {
             syntax.ranges.push((expr.span(), start, self.pos - 1));
         }
@@ -15,22 +22,32 @@ impl Parser {
     /// In a header, `unsafe {` may still be a binding followed by the body. If parsing
     /// it as an expression doesn't leave a body opener, retry with that last name bare.
     pub(super) fn parse_expr_before_block(&mut self) -> Result<V2Expr> {
+        self.parse_expr_before_block_from(1)
+    }
+
+    /// [`Self::parse_expr_before_block`] for an expression whose operators bind at least as
+    /// tightly as `min_prec` ([`Self::parse_expr_from`]). Inside a `let` chain
+    /// ([`Self::let_chain_depth`]) the expression may also end at the `&&` / `||` after it.
+    pub(super) fn parse_expr_before_block_from(&mut self, min_prec: u8) -> Result<V2Expr> {
         let saved = (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
         let syntax = self.syntax_checkpoint();
         let outer = self.block_boundary.replace((self.depth, None));
-        let parsed = self.parse_expr();
+        let parsed = self.parse_expr_from(min_prec);
         let candidate = self.block_boundary.take().and_then(|(_, pos)| pos);
         self.block_boundary = outer;
+        let at_boundary = self.peek().kind == TokenKind::LBrace
+            || self.is_ident("cancel_on_abort")
+            || (self.let_chain_depth.is_some()
+                && matches!(self.peek().kind, TokenKind::AndAnd | TokenKind::OrOr));
         if let Some(pos) = candidate
-            && (parsed.is_err()
-                || (self.peek().kind != TokenKind::LBrace && !self.is_ident("cancel_on_abort")))
+            && (parsed.is_err() || !at_boundary)
         {
             (self.pos, self.depth, _, _) = saved;
             self.tails.truncate(saved.2);
             self.arm_tails.truncate(saved.3);
             self.restore_expr_syntax(syntax);
             let previous = self.bare_unsafe_at.replace(pos);
-            let result = self.parse_expr();
+            let result = self.parse_expr_from(min_prec);
             self.bare_unsafe_at = previous;
             return result;
         }
@@ -59,6 +76,16 @@ impl Parser {
         while let Some((op, prec)) = Self::peek_bin_op(&self.peek().kind) {
             if prec < min_prec || prec > max_prec {
                 break;
+            }
+            // `cond && let Some(v) = ..`: the `&&` joins the links of an `if`'s `let` chain.
+            if self.let_chain_depth == Some(self.depth) && self.at_let_pattern_from(1) {
+                match op {
+                    V2BinOp::And => break,
+                    V2BinOp::Or => {
+                        return Err(Error::at(self.span(), super::branches::LET_CHAIN_OR));
+                    }
+                    _ => {}
+                }
             }
             let span = self.bump().span;
             if prec != 3 {

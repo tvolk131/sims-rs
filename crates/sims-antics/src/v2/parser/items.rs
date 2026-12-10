@@ -206,6 +206,36 @@ impl Parser {
                 is_unsafe: true,
                 ..
             }) => self.tails_to_returns(body, used),
+            // A `let` chain with an `else` (`if a && let Some(v) = f() { x } else { y }`): the
+            // `else` body ends the block, the `then` body ends the innermost link before the
+            // `break` that leaves the block, which a tail's `return` leaves dead.
+            Some(V2Stmt::Block {
+                label,
+                body,
+                is_unsafe: false,
+                ..
+            }) if crate::v2::ast::is_let_chain_label(label) => {
+                let Some((chain, else_body)) = body.split_first_mut() else {
+                    return;
+                };
+                self.tails_to_returns(else_body, used);
+                let Some(then_body) = let_chain_then_body(chain) else {
+                    return;
+                };
+                let leaves = matches!(
+                    then_body.last(),
+                    Some(V2Stmt::Break { label: Some(l), .. }) if l == label
+                );
+                if !leaves {
+                    self.tails_to_returns(then_body, used);
+                    return;
+                }
+                let n = then_body.len();
+                self.tails_to_returns(&mut then_body[..n - 1], used);
+                if n >= 2 && matches!(then_body[n - 2], V2Stmt::Return { .. }) {
+                    then_body.pop();
+                }
+            }
             Some(V2Stmt::Match { arms, .. }) => {
                 for arm in arms {
                     // A bare arm (`0 => 1,`) is the arm's value.
@@ -769,4 +799,20 @@ pub(super) fn refuse_bitflags_rel_row(attrs: &ItemAttrs) -> Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+/// The `then` body of the `let` chain nested in `chain`: the body of its innermost link. A
+/// chain with an `else` ends that body in a jump (`break` to the chain's block, or the body's
+/// own), so no `then` body there is one lone `if`.
+fn let_chain_then_body(chain: &mut V2Stmt) -> Option<&mut Vec<V2Stmt>> {
+    let (V2Stmt::If { then_body, .. } | V2Stmt::IfLetSome { then_body, .. }) = chain else {
+        return None;
+    };
+    if matches!(
+        then_body.as_slice(),
+        [V2Stmt::If { .. } | V2Stmt::IfLetSome { .. }]
+    ) {
+        return let_chain_then_body(&mut then_body[0]);
+    }
+    Some(then_body)
 }

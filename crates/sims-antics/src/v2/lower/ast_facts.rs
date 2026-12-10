@@ -469,6 +469,18 @@ pub(crate) fn stmts_diverge_with(
             label,
             ..
         }) => !loop_body_breaks(body, label.as_deref()),
+        // A `let` chain with an `else` ([`crate::v2::ast::let_chain_label`]): a failed link
+        // falls to the `else` statements after the nest, and a then-body that does not
+        // diverge leaves by the chain's own `break`.
+        Some(V2Stmt::Block {
+            label,
+            body,
+            is_unsafe: false,
+            ..
+        }) if crate::v2::ast::is_let_chain_label(label) => {
+            stmts_diverge_with(body, exhaustive)
+                && !crate::v2::analysis::flow::jumps_to(body, label)
+        }
         _ => false,
     }
 }

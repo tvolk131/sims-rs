@@ -187,6 +187,7 @@ fn slice_parser(tokens: Vec<Token>) -> Parser {
         syntax: None,
         block_boundary: None,
         bare_unsafe_at: None,
+        let_chain_depth: None,
         dead_nodes_depth: None,
         dead_nodes: None,
         method_attrs: Vec::new(),
@@ -296,6 +297,7 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         syntax: None,
         block_boundary: None,
         bare_unsafe_at: None,
+        let_chain_depth: None,
         dead_nodes_depth: None,
         dead_nodes: None,
         method_attrs: Vec::new(),
@@ -343,6 +345,10 @@ struct Parser {
     /// Depth of an expression followed by a block and the last ambiguous `unsafe` in it.
     block_boundary: Option<(usize, Option<usize>)>,
     bare_unsafe_at: Option<usize>,
+    /// The nesting depth of the `if` condition being read as a Rust 2024 `let` chain
+    /// ([`Parser::parse_if_stmt`]): a binary operator chain at this depth ends before
+    /// `&& let Some(..)`, which starts the chain's next link.
+    let_chain_depth: Option<usize>,
     /// The nesting depth of the tree body being parsed, where a trailing `dead_nodes { .. }`
     /// block may end it ([`Parser::parse_tree_body`]); `None` outside one.
     dead_nodes_depth: Option<usize>,
