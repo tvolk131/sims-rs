@@ -511,3 +511,45 @@ fn effects_volume_slider_starts_and_stops_installed_night_loop() {
     );
     assert!(player.faults.is_empty(), "{:?}", player.faults);
 }
+
+/// The install's files, each decoded whole when loaded: what the player
+/// plays from a store that only has `Samples::load`.
+struct Whole(SoundFiles);
+
+impl Samples for Whole {
+    fn load(&mut self, path: &str) -> Option<Pcm> {
+        self.0.load(path)
+    }
+}
+
+#[test]
+fn live_mode_music_streams_as_it_plays_decoded_whole() {
+    // Entering live mode starts a station's song (an MP3): decoded as it
+    // plays, it is heard as decoded whole, over 20 s of ambience and music.
+    let Some(root) = install() else { return };
+    let files = crate::common::sound_files(&root);
+    let lists = StationLists::build(&files);
+    let mut streamed = Player::new(crate::common::modules(&root), files.clone(), 1);
+    let mut whole = Player::new(crate::common::modules(&root), Whole(files.clone()), 1);
+    streamed.add_stations(&lists);
+    whole.add_stations(&lists);
+    streamed.add_scores(&files);
+    whole.add_scores(&files);
+    for name in ["bkground_nhood1", "setambience_backyard", "bkground_live"] {
+        handle_play(&mut streamed, 0, name, &NoSources);
+        handle_play(&mut whole, 0, name, &NoSources);
+    }
+    for _ in 0..20 {
+        let a = streamed.render_stereo(RATE as usize, &NoSources);
+        let b = whole.render_stereo(RATE as usize, &NoSources);
+        assert!(a == b);
+    }
+    assert_eq!(streamed.faults, whole.faults);
+    // The song is kept as its file, a fraction of its decoded samples.
+    assert!(
+        streamed.cached_bytes() + (4 << 20) < whole.cached_bytes(),
+        "{} {}",
+        streamed.cached_bytes(),
+        whole.cached_bytes()
+    );
+}

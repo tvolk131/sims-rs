@@ -928,3 +928,41 @@ fn mixer_preserves_crossfade_across_eof_and_avoids_retrying_unplayable_bucket() 
     assert_eq!(TimeOfDay::from_hour(4), TimeOfDay::Night);
     assert_eq!(TimeOfDay::from_hour(5), TimeOfDay::Day);
 }
+
+#[test]
+fn a_looping_mp3_cell_streams_as_it_plays_decoded_whole() {
+    use sims_audio::mp3;
+    use sims_audio::player::{Loaded, Samples};
+    struct Streamed(Vec<u8>);
+    impl Samples for Streamed {
+        fn load(&mut self, _: &str) -> Option<Pcm> {
+            unreachable!("the player asks for samples with load_sample")
+        }
+        fn load_sample(&mut self, path: &str) -> Option<Loaded> {
+            match path {
+                "amb\\loop.mp3" => Some(Loaded::Mp3(self.0.clone().into())),
+                _ => samples().remove(path).map(Loaded::Pcm),
+            }
+        }
+    }
+    // Three MPEG frames: 1,728 frames at the output rate, looped.
+    let bytes = crate::common::noisy_mp3(3, false, 5);
+    let mut looping = cell(20, "loop.mp3");
+    looping.fields[10] = 1;
+    let one = score(header(1, 1, 1, 1, 0), &[Some(looping)]);
+    let mut decoded = samples();
+    decoded.insert("amb\\loop.mp3".to_owned(), mp3::decode(&bytes).unwrap());
+    let mut streamed = Player::new(vec![module()], Streamed(bytes), 7);
+    let mut whole = Player::new(vec![module()], decoded, 7);
+    assert!(streamed.add_score(0, &one, "amb"));
+    assert!(whole.add_score(0, &one, "amb"));
+    handle_play(&mut streamed, 0, "amb0", &NoSources);
+    handle_play(&mut whole, 0, "amb0", &NoSources);
+    let a = streamed.render_stereo(8 * RATE as usize, &NoSources);
+    let b = whole.render_stereo(8 * RATE as usize, &NoSources);
+    assert!(a == b);
+    assert!(streamed.faults.is_empty(), "{:?}", streamed.faults);
+    // It loops for seconds on end, many times its length.
+    let loud = a.chunks(2).filter(|f| f[0].unsigned_abs() > 100).count();
+    assert!(loud > 4 * 1728, "{loud}");
+}

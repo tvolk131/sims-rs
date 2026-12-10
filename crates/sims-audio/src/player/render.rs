@@ -118,13 +118,12 @@ impl<S: Samples> Player<S> {
             heap_sums = vec![0i64; 2 * frames];
             &mut heap_sums
         };
-        let cache = &self.cache;
-        let ambient_cache = &self.ambient_cache;
         let held = &self.held;
+        let mut failed = Vec::new();
         // A held track's running-thread notes keep their place and are not
         // heard; idle kind-53 voices (thread == 0) are never held (0x57dc3d).
         self.notes.retain_mut(|note| {
-            (note.thread != 0 && held.contains(&note.track)) || mix_note(note, cache, sums)
+            (note.thread != 0 && held.contains(&note.track)) || mix_note(note, &mut failed, sums)
         });
         let notes = &self.notes;
         self.idle.retain(|track, _| {
@@ -132,10 +131,24 @@ impl<S: Samples> Player<S> {
                 .iter()
                 .any(|note| note.thread == 0 && note.track == *track)
         });
+        let mut ambient_failed = Vec::new();
         self.voices
-            .retain_mut(|voice| mix_note(&mut voice.note, ambient_cache, sums));
+            .retain_mut(|voice| mix_note(&mut voice.note, &mut ambient_failed, sums));
         out.extend(sums.iter().map(|&s| s.clamp(-32768, 32767) as i16));
         debug_assert_eq!(out.len(), start + 2 * frames);
+        // An MP3 found to fail partway has no samples, as it would have
+        // had decoded at once: the same fault, where a voice reached it.
+        for patch in failed {
+            if let Some(path) = self.patches.get(&patch).map(|p| p.path.clone()) {
+                self.report(format!("patch {patch}: no sample at {path}"));
+            }
+        }
+        for patch in ambient_failed {
+            let path = self.ambient_patches.iter().find(|(_, id)| **id == patch);
+            if let Some(path) = path.map(|(path, _)| path.clone()) {
+                self.report(format!("ambience: no sample at {path}"));
+            }
+        }
     }
 
     /// *(code)* A thread's levels from its registers and the player's
@@ -306,48 +319,53 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Option<Pcm> {
 /// channels; a stereo one keeps its own. A note that reaches its end goes
 /// on with the patch queued on it, or from its start when it
 /// loops, from where its position passed the end, so nothing is left out
-/// between them. False when it has ended.
-fn mix_note(note: &mut Note, cache: &BTreeMap<u32, Option<Pcm>>, sums: &mut [i64]) -> bool {
+/// between them. False when it has ended. An MP3 patch found to fail to
+/// decode partway, first by this note, goes on `failed`.
+fn mix_note(note: &mut Note, failed: &mut Vec<u32>, sums: &mut [i64]) -> bool {
     let mut slots = sums.as_chunks_mut::<2>().0.iter_mut();
     loop {
-        // A patch destroyed while queued plays from the voice's own copy.
-        let own = note.own.clone();
-        let pcm = match own.as_deref() {
-            Some(pcm) => pcm,
-            None => match cache.get(&note.patch) {
-                Some(Some(pcm)) => pcm,
-                _ => return false,
-            },
-        };
-        let channels = usize::from(pcm.channels).max(1);
-        let length = pcm.frames() as u64;
+        let length = note.sample.frames();
         if note.position >> 16 >= length {
             if note.looping && length > 0 {
                 note.position %= length << 16;
                 continue;
             }
-            // Patches are loaded when chained, so each is cached.
-            let Some((next_patch, next_own)) = note.queued.take() else {
+            // A patch queued without samples gets them if it is loaded
+            // again before then (destroyed and registered anew; see
+            // `load_patch`).
+            let Some((next_patch, Some(next))) = note.queued.take() else {
                 return false;
             };
             note.position -= length << 16;
             note.patch = next_patch;
-            note.own = next_own;
+            note.sample = next;
+            note.stream = None;
             continue;
         }
-        let sample = |frame: usize, channel: usize| -> i64 {
-            i64::from(pcm.samples[frame * channels + channel.min(channels - 1)])
+        let mut frames = match &note.sample {
+            Sample::Pcm(pcm) => Frames::Pcm(pcm),
+            Sample::Mp3(mp3) => Frames::Mp3(
+                mp3,
+                note.stream
+                    .get_or_insert_with(|| Box::new(Cursor::new(mp3))),
+            ),
         };
         let mut ended = false;
         for slot in slots.by_ref() {
             let index = note.position >> 16;
-            let at = index as usize;
-            let after = if index + 1 < length { at + 1 } else { at };
+            let after = if index + 1 < length { index + 1 } else { index };
+            if !frames.fill(index, after) {
+                if note.stream.as_mut().is_some_and(|s| s.take_failure()) {
+                    failed.push(note.patch);
+                }
+                return false;
+            }
             // A difference of two samples times a 16-bit fraction needs
             // more than 32 bits.
             let fraction = i64::from((note.position & 0xffff) as u32);
             for (channel, sum) in slot.iter_mut().enumerate() {
-                let (first, second) = (sample(at, channel), sample(after, channel));
+                let (first, second) =
+                    (frames.sample(index, channel), frames.sample(after, channel));
                 let value = first + (((second - first) * fraction) >> 16);
                 *sum += (value * i64::from(note.gains[channel])) >> 16;
             }

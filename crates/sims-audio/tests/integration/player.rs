@@ -19,6 +19,7 @@ mod placement;
 mod registration;
 mod sliders;
 mod smart;
+mod streaming;
 mod timing;
 
 /// Assembles a program from routines placed one after another; returns

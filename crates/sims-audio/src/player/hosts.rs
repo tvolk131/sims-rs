@@ -7,12 +7,46 @@ use super::*;
 pub trait Samples {
     /// The decoded sample file at an install-relative path, if any.
     fn load(&mut self, path: &str) -> Option<Pcm>;
+
+    /// The sample file at an install-relative path as the player takes
+    /// it: decoded, or an MP3 file's bytes, which the player decodes as
+    /// it plays them ([`Loaded`]). [`Samples::load`]'s samples unless a
+    /// store says otherwise; a store that can hand over MP3 files
+    /// undecoded should, as decoding a song at once takes a long time.
+    fn load_sample(&mut self, path: &str) -> Option<Loaded> {
+        self.load(path).map(Loaded::Pcm)
+    }
+
+    /// The bytes of samples a player keeps before it lets those used
+    /// longest ago go, to load them again when next played; None (unless
+    /// a store says otherwise) keeps every sample it loads. Only a store
+    /// that loads a path the same every time should give a budget, such
+    /// as [`CACHE_BYTES`].
+    fn cache_bytes(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// A sound file's bytes as [`Samples::load_sample`] hands them over.
+fn sample_of(bytes: Vec<u8>) -> Option<Loaded> {
+    match crate::decode::Kind::sniff(&bytes)? {
+        crate::decode::Kind::Mp3 => Some(Loaded::Mp3(bytes.into())),
+        kind => kind.decode(&bytes).ok().map(Loaded::Pcm),
+    }
 }
 
 impl Samples for SoundFiles {
     fn load(&mut self, path: &str) -> Option<Pcm> {
         let bytes = self.get(path)?.read().ok()?;
         crate::decode::decode(&bytes)?.ok()
+    }
+
+    fn load_sample(&mut self, path: &str) -> Option<Loaded> {
+        sample_of(self.get(path)?.read().ok()?)
+    }
+
+    fn cache_bytes(&self) -> Option<usize> {
+        Some(CACHE_BYTES)
     }
 }
 
@@ -21,11 +55,23 @@ impl Samples for Arc<SoundFiles> {
         let bytes = self.get(path)?.read().ok()?;
         crate::decode::decode(&bytes)?.ok()
     }
+
+    fn load_sample(&mut self, path: &str) -> Option<Loaded> {
+        sample_of(self.get(path)?.read().ok()?)
+    }
+
+    fn cache_bytes(&self) -> Option<usize> {
+        Some(CACHE_BYTES)
+    }
 }
 
 impl Samples for BTreeMap<String, Pcm> {
     fn load(&mut self, path: &str) -> Option<Pcm> {
         self.get(path).cloned()
+    }
+
+    fn cache_bytes(&self) -> Option<usize> {
+        Some(CACHE_BYTES)
     }
 }
 

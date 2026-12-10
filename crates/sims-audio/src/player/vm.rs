@@ -458,28 +458,24 @@ impl<S: Samples> Player<S> {
             .ok_or_else(|| format!("no track data {id:#x}"))
     }
 
-    /// Loads a patch's samples into the cache, if they are not there.
-    /// False (reported) when it has none. An MP3 is resampled to [`RATE`]
-    /// (see [the player module notes](super)).
-    pub(super) fn load_patch(&mut self, patch: u32) -> bool {
-        if !self.cache.contains_key(&patch) {
-            let pcm = match self.patches.get(&patch).map(|p| p.path.clone()) {
+    /// A patch's samples, loaded into the cache if they are not there.
+    /// None (reported when first loaded) when it has none. An MP3 plays
+    /// at [`RATE`] (see [the player module notes](super)).
+    pub(super) fn load_patch(&mut self, patch: u32) -> Option<Sample> {
+        if !self.cache.contains(patch) {
+            let sample = match self.patches.get(&patch).map(|p| p.path.clone()) {
                 Some(path) => {
-                    let pcm = self.samples.load(&path);
-                    if pcm.is_none() {
-                        self.report(format!("patch {patch}: no sample at {path}"));
-                    }
-                    let mp3 = path.to_ascii_lowercase().ends_with(".mp3");
-                    match pcm {
-                        Some(pcm) if mp3 => {
-                            let resampled = resample(&pcm, RATE);
-                            if resampled.is_none() {
-                                self.report(format!("patch {patch}: too long at {RATE} Hz"));
-                            }
-                            resampled
+                    let sample = Sample::prepare(self.samples.load_sample(&path), &path);
+                    match sample {
+                        Err(Unloaded::Missing) => {
+                            self.report(format!("patch {patch}: no sample at {path}"));
                         }
-                        pcm => pcm,
+                        Err(Unloaded::TooLong) => {
+                            self.report(format!("patch {patch}: too long at {RATE} Hz"));
+                        }
+                        Ok(_) => {}
                     }
+                    sample
                 }
                 None => {
                     // Not cached: any number may name a missing patch,
@@ -490,12 +486,23 @@ impl<S: Samples> Player<S> {
                     } else {
                         self.report(format!("no patch {patch}"));
                     }
-                    return false;
+                    return None;
                 }
             };
-            self.cache.insert(patch, pcm);
+            if let Ok(loaded) = &sample {
+                // Notes it was queued on while it had no samples play
+                // these, though the cache may let them go before then.
+                for note in &mut self.notes {
+                    if let Some((queued, next @ None)) = &mut note.queued
+                        && *queued == patch
+                    {
+                        *next = Some(loaded.clone());
+                    }
+                }
+            }
+            self.cache.insert(patch, sample);
         }
-        matches!(self.cache.get(&patch), Some(Some(_)))
+        self.cache.get(patch)?.ok()
     }
 
     /// The smart list a thread's `smart_*` instructions work on (its
@@ -512,9 +519,9 @@ impl<S: Samples> Player<S> {
 
     pub(super) fn note_on(&mut self, thread: &mut Thread) -> u32 {
         let patch = thread.registers[usize::from(PATCH)] as u32;
-        if !self.load_patch(patch) {
+        let Some(sample) = self.load_patch(patch) else {
             return 0;
-        }
+        };
         // *(code)* 0x57f595 → 0x58015a..0x58018d: each track owns one
         // active voice ([esi + 0x1d0]), so starting a note replaces any
         // prior note of the same thread (or idle track when thread == 0).
@@ -550,7 +557,8 @@ impl<S: Samples> Player<S> {
             track: thread.track,
             patch,
             voice: patch,
-            own: None,
+            sample,
+            stream: None,
             position: 0,
             step: rate_step,
             gains,

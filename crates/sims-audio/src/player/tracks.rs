@@ -386,20 +386,8 @@ impl<S: Samples> Player<S> {
         self.track_objects.remove(&id);
         self.last_start.remove(&id);
         self.notes.retain(|n| n.voice != id);
-        let samples = self.cache.remove(&id).flatten().map(Arc::new);
-        if let Some(samples) = samples {
-            for note in &mut self.notes {
-                if note.patch == id && note.own.is_none() {
-                    note.own = Some(samples.clone());
-                }
-                if let Some((patch, own)) = &mut note.queued
-                    && *patch == id
-                    && own.is_none()
-                {
-                    *own = Some(samples.clone());
-                }
-            }
-        }
+        // The notes playing or queuing its samples keep their share.
+        self.cache.remove(id);
     }
 
     /// Whether the registry has an object of this ID (0x573312), a track

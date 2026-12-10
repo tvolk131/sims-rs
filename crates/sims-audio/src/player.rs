@@ -267,6 +267,7 @@ mod lifecycle;
 mod music_modes;
 mod registration;
 mod render;
+mod sample;
 mod smart;
 mod threads;
 mod tracks;
@@ -280,6 +281,8 @@ use registration::{
 };
 pub use render::resample;
 use render::step;
+pub use sample::{CACHE_BYTES, Loaded};
+use sample::{Cursor, Frames, Sample, SampleCache, Unloaded};
 use smart::SmartList;
 use threads::{splitmix, xorshift};
 use tracks::place_itself;
@@ -582,7 +585,7 @@ enum Destination {
     Stopped(u32),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Note {
     id: u32,
     /// The thread that started it: 0 for one a kind 53 event started on
@@ -596,10 +599,15 @@ struct Note {
     /// which keeps it as its owner (+0xbc) with the owner's buffer
     /// (+0xc0, from 0x5f82d8). Destroying the owner stops it (0x57fcd2).
     voice: u32,
-    /// The samples of `patch` once its object is destroyed while queued
-    /// on this voice: the voice plays on from the path it copied into its
-    /// owner's buffer (0x57ff7e to 0x57ff9a), not from the patch.
-    own: Option<Arc<Pcm>>,
+    /// The samples of `patch`, its own share of them: they play on when
+    /// the cache lets them go, and when the patch's object is destroyed
+    /// while queued on this voice (the voice plays on from the path it
+    /// copied into its owner's buffer, 0x57ff7e to 0x57ff9a, not from the
+    /// patch).
+    sample: Sample,
+    /// Where an MP3 `sample` is decoded to ([`Cursor`]): opened when the
+    /// note first mixes it, and again whenever it plays another patch.
+    stream: Option<Box<Cursor>>,
     /// Position in source frames, 16.16 fixed point.
     position: u64,
     step: u64,
@@ -619,7 +627,10 @@ struct Note {
     /// load mode at 0x5f89a0..0x5f89c5: mode 1 streams, mode 2 asks
     /// vtable +0xd8) is not traced; this player plays the queued patch on
     /// every voice.
-    queued: Option<(u32, Option<Arc<Pcm>>)>,
+    ///
+    /// Its samples are taken when it is queued (see `sample`); a patch
+    /// queued without samples is looked up again when it would start.
+    queued: Option<(u32, Option<Sample>)>,
     /// Whether it starts again from its beginning when it ends (an
     /// ambience cell's looping sample).
     looping: bool,
@@ -627,7 +638,7 @@ struct Note {
 
 /// An ambience cell's sound: its note, and the volume and pan it was
 /// given, to recompute its gains when the master volume changes.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct AmbientVoice {
     key: Key,
     volume: i32,
@@ -682,7 +693,8 @@ pub struct Player<S> {
     /// The station patches added, in the order they were made, with their
     /// samples' paths.
     station_patches: Vec<(u32, String)>,
-    cache: BTreeMap<u32, Option<Pcm>>,
+    /// Patch ID to its samples, or why it has none ([`SampleCache`]).
+    cache: SampleCache,
     globals: [i32; 256 - GLOBALS as usize],
     threads: Vec<Thread>,
     /// *(code)* Per-track timed `note` auto-stop deadlines (`[track + 0x194]`,
@@ -761,11 +773,11 @@ pub struct Player<S> {
     held: BTreeSet<u32>,
     /// The ambience cells' sounds.
     voices: Vec<AmbientVoice>,
-    /// Ambience sample paths to their numbers in the patch cache.
+    /// Ambience sample paths to their numbers in `ambient_cache`.
     ambient_patches: BTreeMap<String, u32>,
     /// The ambience samples, by their number in `ambient_patches`: kept
     /// apart from `cache` so no HOT patch number can name one.
-    ambient_cache: BTreeMap<u32, Option<Pcm>>,
+    ambient_cache: SampleCache,
     frame: u64,
     /// *(code)* Global 50 Hz (20 ms) HIT engine clock (`[hit + 0x58]`,
     /// initialized to `1` at `0x57c9be`, incremented by `1` on each 20 ms
