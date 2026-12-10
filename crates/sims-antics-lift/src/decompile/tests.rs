@@ -21,6 +21,7 @@ mod wave6i_let_init;
 mod wave7d2_common_tails;
 mod wave7e2_joins;
 mod wave7f_arith;
+mod wave7g2_first;
 
 fn tree(instructions: &[(u16, u8, u8, [u8; 8])]) -> BhavChunk {
     let mut t = BhavChunk::new(
