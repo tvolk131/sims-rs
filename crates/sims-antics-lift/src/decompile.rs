@@ -62,6 +62,7 @@ mod emit;
 mod engine_names;
 mod exprs;
 mod fields;
+mod first_finds;
 mod frames;
 mod gaps;
 mod generate;

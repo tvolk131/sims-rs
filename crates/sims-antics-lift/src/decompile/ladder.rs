@@ -774,6 +774,14 @@ pub(super) fn finish_finalize_lift(
         let text = model.allow_kept_negations(text);
         model.drop_stale_negation_allows(text)
     };
+    // Each search for the first object of a kind (`let mut obj: Object = 0;` and the step
+    // after it) as `SetToNext::X(..).first()` (v3.3 Wave 7G-2): after every pass that writes
+    // the cursor's handles or tails, before the passes that tidy the chains and `let`s.
+    let before_first = text.clone();
+    let (text, recompiled, checks) = model.first_finds(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each `let x: T;` and the `if` / `match` after it assigning `x` on every arm, as `let x =
     // if ..;` / `let x = match ..;` (v3.3 Wave 6I): after every pass that reads or moves a
     // `let` or writes its binding (the temp bindings' `#[temp(k)] let`s, the pass-through
@@ -799,8 +807,9 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    // A fold may leave a declaration's only write its initialization: `mut` settled again.
-    let text = if text == before_arith {
+    // A fold may leave a declaration's only write its initialization, and a first find a
+    // handle no step moves: `mut` settled again.
+    let text = if text == before_arith && before_arith == before_first {
         text
     } else {
         model.mut_bindings(text, &recompiled)
