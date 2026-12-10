@@ -150,8 +150,8 @@ impl<S: Samples> Player<S> {
     pub(super) fn chain(&mut self, note: usize, patch: u32) {
         let loaded = self.load_patch(patch);
         let named = self.patches.get(&patch).is_some_and(|p| !p.path.is_empty());
-        if loaded || named {
-            self.notes[note].queued = Some((patch, None));
+        if loaded.is_some() || named {
+            self.notes[note].queued = Some((patch, loaded));
         }
     }
 

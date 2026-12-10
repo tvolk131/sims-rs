@@ -28,7 +28,7 @@ impl<S: Samples> Player<S> {
             station_lists: BTreeMap::new(),
             registry,
             station_patches: Vec::new(),
-            cache: BTreeMap::new(),
+            cache: SampleCache::default(),
             globals: [0; 256 - GLOBALS as usize],
             threads: Vec::new(),
             note_off: BTreeMap::new(),
@@ -54,7 +54,7 @@ impl<S: Samples> Player<S> {
             held: BTreeSet::new(),
             voices: Vec::new(),
             ambient_patches: BTreeMap::new(),
-            ambient_cache: BTreeMap::new(),
+            ambient_cache: SampleCache::default(),
             frame: 0,
             hit_clock: 1,
             ticked_at: None,
@@ -175,6 +175,12 @@ impl<S: Samples> Player<S> {
 }
 
 impl<S: Samples> Player<S> {
+    /// The bytes of samples its caches hold: the patches' and the
+    /// ambience's, each at most about [`CACHE_BYTES`].
+    pub fn cached_bytes(&self) -> usize {
+        self.cache.bytes() + self.ambient_cache.bytes()
+    }
+
     /// Frames mixed so far.
     pub fn frame(&self) -> u64 {
         self.frame

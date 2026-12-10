@@ -307,47 +307,50 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Option<Pcm> {
 /// on with the patch queued on it, or from its start when it
 /// loops, from where its position passed the end, so nothing is left out
 /// between them. False when it has ended.
-fn mix_note(note: &mut Note, cache: &BTreeMap<u32, Option<Pcm>>, sums: &mut [i64]) -> bool {
+fn mix_note(note: &mut Note, cache: &SampleCache, sums: &mut [i64]) -> bool {
     let mut slots = sums.as_chunks_mut::<2>().0.iter_mut();
     loop {
-        // A patch destroyed while queued plays from the voice's own copy.
-        let own = note.own.clone();
-        let pcm = match own.as_deref() {
-            Some(pcm) => pcm,
-            None => match cache.get(&note.patch) {
-                Some(Some(pcm)) => pcm,
-                _ => return false,
-            },
-        };
-        let channels = usize::from(pcm.channels).max(1);
-        let length = pcm.frames() as u64;
+        let length = note.sample.frames();
         if note.position >> 16 >= length {
             if note.looping && length > 0 {
                 note.position %= length << 16;
                 continue;
             }
-            // Patches are loaded when chained, so each is cached.
-            let Some((next_patch, next_own)) = note.queued.take() else {
+            let Some((next_patch, next)) = note.queued.take() else {
+                return false;
+            };
+            // A patch queued without samples has them if it was loaded
+            // again since (destroyed and registered anew).
+            let Some(next) = next.or_else(|| cache.peek(next_patch)) else {
                 return false;
             };
             note.position -= length << 16;
             note.patch = next_patch;
-            note.own = next_own;
+            note.sample = next;
+            note.stream = None;
             continue;
         }
-        let sample = |frame: usize, channel: usize| -> i64 {
-            i64::from(pcm.samples[frame * channels + channel.min(channels - 1)])
+        let mut frames = match &note.sample {
+            Sample::Pcm(pcm) => Frames::Pcm(pcm),
+            Sample::Mp3(mp3) => Frames::Mp3(
+                mp3,
+                note.stream
+                    .get_or_insert_with(|| Box::new(Cursor::new(mp3))),
+            ),
         };
         let mut ended = false;
         for slot in slots.by_ref() {
             let index = note.position >> 16;
-            let at = index as usize;
-            let after = if index + 1 < length { at + 1 } else { at };
+            let after = if index + 1 < length { index + 1 } else { index };
+            if !frames.fill(index, after) {
+                return false;
+            }
             // A difference of two samples times a 16-bit fraction needs
             // more than 32 bits.
             let fraction = i64::from((note.position & 0xffff) as u32);
             for (channel, sum) in slot.iter_mut().enumerate() {
-                let (first, second) = (sample(at, channel), sample(after, channel));
+                let (first, second) =
+                    (frames.sample(index, channel), frames.sample(after, channel));
                 let value = first + (((second - first) * fraction) >> 16);
                 *sum += (value * i64::from(note.gains[channel])) >> 16;
             }

@@ -7,6 +7,23 @@ use super::*;
 pub trait Samples {
     /// The decoded sample file at an install-relative path, if any.
     fn load(&mut self, path: &str) -> Option<Pcm>;
+
+    /// The sample file at an install-relative path as the player takes
+    /// it: decoded, or an MP3 file's bytes, which the player decodes as
+    /// it plays them ([`Loaded`]). [`Samples::load`]'s samples unless a
+    /// store says otherwise; a store that can hand over MP3 files
+    /// undecoded should, as decoding a song at once takes a long time.
+    fn load_sample(&mut self, path: &str) -> Option<Loaded> {
+        self.load(path).map(Loaded::Pcm)
+    }
+}
+
+/// A sound file's bytes as [`Samples::load_sample`] hands them over.
+fn sample_of(bytes: Vec<u8>) -> Option<Loaded> {
+    match crate::decode::Kind::sniff(&bytes)? {
+        crate::decode::Kind::Mp3 => Some(Loaded::Mp3(bytes.into())),
+        kind => kind.decode(&bytes).ok().map(Loaded::Pcm),
+    }
 }
 
 impl Samples for SoundFiles {
@@ -14,12 +31,20 @@ impl Samples for SoundFiles {
         let bytes = self.get(path)?.read().ok()?;
         crate::decode::decode(&bytes)?.ok()
     }
+
+    fn load_sample(&mut self, path: &str) -> Option<Loaded> {
+        sample_of(self.get(path)?.read().ok()?)
+    }
 }
 
 impl Samples for Arc<SoundFiles> {
     fn load(&mut self, path: &str) -> Option<Pcm> {
         let bytes = self.get(path)?.read().ok()?;
         crate::decode::decode(&bytes)?.ok()
+    }
+
+    fn load_sample(&mut self, path: &str) -> Option<Loaded> {
+        sample_of(self.get(path)?.read().ok()?)
     }
 }
 

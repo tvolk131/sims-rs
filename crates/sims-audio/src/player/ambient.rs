@@ -275,7 +275,7 @@ pub(super) fn ambient_gains(volume: i32, pan: i32, master: i32) -> [i32; 2] {
 /// The player's parts an ambience player works on.
 struct AmbientHost<'a, S> {
     samples: &'a mut S,
-    cache: &'a mut BTreeMap<u32, Option<Pcm>>,
+    cache: &'a mut SampleCache,
     ambient_patches: &'a mut BTreeMap<String, u32>,
     voices: &'a mut Vec<AmbientVoice>,
     random: &'a mut u64,
@@ -290,23 +290,25 @@ impl<S: Samples> AmbientHost<'_, S> {
         }
     }
 
-    /// The sample's number in the cache, loading it the first time.
-    fn patch(&mut self, path: &str) -> u32 {
-        if let Some(&patch) = self.ambient_patches.get(path) {
-            return patch;
-        }
-        let patch = u32::try_from(self.ambient_patches.len()).unwrap_or(u32::MAX);
-        let pcm = self.samples.load(path);
-        if pcm.is_none() {
+    /// The sample's number in the cache and its samples, loading them
+    /// the first time, and again when the cache has let them go.
+    fn patch(&mut self, path: &str) -> (u32, Option<Sample>) {
+        let patch = match self.ambient_patches.get(path) {
+            Some(&patch) => {
+                if let Some(sample) = self.cache.get(patch) {
+                    return (patch, sample.ok());
+                }
+                patch
+            }
+            None => u32::try_from(self.ambient_patches.len()).unwrap_or(u32::MAX),
+        };
+        let sample = Sample::prepare(self.samples.load_sample(path), path);
+        if matches!(sample, Err(Unloaded::Missing)) {
             self.report(format!("ambience: no sample at {path}"));
         }
-        let pcm = match pcm {
-            Some(pcm) if path.to_ascii_lowercase().ends_with(".mp3") => resample(&pcm, RATE),
-            pcm => pcm,
-        };
         self.ambient_patches.insert(path.to_owned(), patch);
-        self.cache.insert(patch, pcm);
-        patch
+        self.cache.insert(patch, sample.clone());
+        (patch, sample.ok())
     }
 }
 
@@ -316,8 +318,7 @@ impl<S: Samples> Host for AmbientHost<'_, S> {
     }
 
     fn load(&mut self, path: &str) -> Option<u32> {
-        let patch = self.patch(path);
-        self.cache.get(&patch)?.as_ref().map(|pcm| pcm.rate)
+        self.patch(path).1.map(|sample| sample.rate())
     }
 
     fn play(&mut self, voice: Voice) {
@@ -326,7 +327,10 @@ impl<S: Samples> Host for AmbientHost<'_, S> {
             self.report(format!("ambience: more than {NOTES} voices"));
             return;
         }
-        let patch = self.patch(&voice.path);
+        // A sample that did not load plays as no frames: the voice is
+        // there until it is first mixed, and ends then.
+        let (patch, sample) = self.patch(&voice.path);
+        let sample = sample.unwrap_or_else(|| Sample::Pcm(Arc::default()));
         self.voices.push(AmbientVoice {
             key: voice.key,
             volume: voice.volume,
@@ -337,7 +341,8 @@ impl<S: Samples> Host for AmbientHost<'_, S> {
                 track: 0,
                 patch,
                 voice: patch,
-                own: None,
+                sample,
+                stream: None,
                 position: 0,
                 step: step(voice.rate),
                 gains: ambient_gains(voice.volume, voice.pan, self.master),

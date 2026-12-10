@@ -476,3 +476,20 @@ fn writing_a_wav_whose_sizes_overflow_is_an_error() {
     };
     assert!(silent.to_wav().is_err());
 }
+
+#[test]
+fn noisy_mp3_frames_decode_to_noise() {
+    for mono in [false, true] {
+        let bytes = crate::common::noisy_mp3(20, mono, 7);
+        let info = mp3::scan(&bytes).unwrap();
+        let pcm = mp3::decode(&bytes).unwrap();
+        assert_eq!(pcm.frames() as u64, info.frames);
+        assert_eq!(info.frames, 20 * 1152);
+        let loud = pcm
+            .samples
+            .iter()
+            .filter(|&&s| s.unsigned_abs() > 100)
+            .count();
+        assert!(loud > pcm.samples.len() / 4, "{loud}");
+    }
+}
