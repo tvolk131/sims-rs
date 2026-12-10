@@ -188,6 +188,7 @@ fn slice_parser(tokens: Vec<Token>) -> Parser {
         block_boundary: None,
         bare_unsafe_at: None,
         let_chain_depth: None,
+        stack_obj_first: None,
         dead_nodes_depth: None,
         dead_nodes: None,
         method_attrs: Vec::new(),
@@ -298,6 +299,7 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         block_boundary: None,
         bare_unsafe_at: None,
         let_chain_depth: None,
+        stack_obj_first: None,
         dead_nodes_depth: None,
         dead_nodes: None,
         method_attrs: Vec::new(),
@@ -349,6 +351,11 @@ struct Parser {
     /// ([`Parser::parse_if_stmt`]): a binary operator chain at this depth ends before
     /// `&& let Some(..)`, which starts the chain's next link.
     let_chain_depth: Option<usize>,
+    /// Under `#[stack_obj]` on a statement other than a `SetToNext` walk
+    /// ([`Parser::parse_stack_obj_walk`]): the number of `SetToNext::..first()`s read so far in
+    /// the statement's own expressions, each spelled [`crate::v2::cursor::FIRST_STACK_OBJ`] (a
+    /// block, and an `else if`, read with none).
+    stack_obj_first: Option<usize>,
     /// The nesting depth of the tree body being parsed, where a trailing `dead_nodes { .. }`
     /// block may end it ([`Parser::parse_tree_body`]); `None` outside one.
     dead_nodes_depth: Option<usize>,

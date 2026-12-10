@@ -9,12 +9,12 @@ use crate::v2::ast::let_chain_label;
 #[inline(never)]
 fn if_stmt(
     span: Span,
-    let_some: Option<(String, Option<Vec<String>>, Option<V2Type>)>,
+    let_some: Option<stmts::SomeBinding>,
     cond: V2Expr,
     then_body: Vec<V2Stmt>,
     else_body: Vec<V2Stmt>,
 ) -> Result<V2Stmt> {
-    let Some((name, tuple, ty)) = let_some else {
+    let Some(binding) = let_some else {
         return Ok(V2Stmt::If {
             span,
             cond,
@@ -23,7 +23,7 @@ fn if_stmt(
         });
     };
     if let Some((place, holder)) = stmts::try_lock_call(&cond)? {
-        let name = stmts::guard_binding(span, &name, tuple.as_ref(), ty.as_ref())?;
+        let name = stmts::guard_binding(span, &binding)?;
         return Ok(V2Stmt::Guard {
             span,
             name,
@@ -35,6 +35,7 @@ fn if_stmt(
             body: then_body,
         });
     }
+    let (name, tuple, ty) = binding.into_parts(&cond);
     Ok(V2Stmt::IfLetSome {
         span,
         name,
@@ -56,12 +57,10 @@ enum IfLink {
         cond: V2Expr,
         bare_or: bool,
     },
-    /// `let Some(name [: T]) = init` (or a tuple pattern).
+    /// `let Some([mut] name [: T]) = init` (or a tuple pattern).
     LetSome {
         span: Span,
-        name: String,
-        tuple: Option<Vec<String>>,
-        ty: Option<V2Type>,
+        binding: stmts::SomeBinding,
         init: V2Expr,
     },
 }
@@ -136,19 +135,20 @@ fn let_chain(
             }
             IfLink::LetSome {
                 span,
-                name,
-                tuple,
-                ty,
+                binding,
                 init,
-            } => nest.push(V2Stmt::IfLetSome {
-                span,
-                name,
-                tuple,
-                ty,
-                init,
-                then_body: Vec::new(),
-                else_body: Vec::new(),
-            }),
+            } => {
+                let (name, tuple, ty) = binding.into_parts(&init);
+                nest.push(V2Stmt::IfLetSome {
+                    span,
+                    name,
+                    tuple,
+                    ty,
+                    init,
+                    then_body: Vec::new(),
+                    else_body: Vec::new(),
+                });
+            }
         }
     }
     // Without `else`, the outermost `if` is the statement itself and keeps the `if`'s span.
@@ -229,7 +229,9 @@ impl Parser {
             if self.is_ident("if") {
                 let elif_span = self.span();
                 self.enter_nesting(elif_span)?;
-                let elif = self.parse_if_stmt(elif_span);
+                // `#[stack_obj]` names the destination of the `first()`s of this `if`'s own
+                // condition, not of an `else if`'s.
+                let elif = self.unpinned(|p| p.parse_if_stmt(elif_span));
                 self.leave_nesting();
                 let mut body = Vec::new();
                 push_stmt(&mut body, elif?);
@@ -245,13 +247,9 @@ impl Parser {
         }
         match links.pop().expect("an 'if' has a condition") {
             IfLink::Cond { cond, .. } => if_stmt(span, None, cond, then_body, else_body),
-            IfLink::LetSome {
-                name,
-                tuple,
-                ty,
-                init,
-                ..
-            } => if_stmt(span, Some((name, tuple, ty)), init, then_body, else_body),
+            IfLink::LetSome { binding, init, .. } => {
+                if_stmt(span, Some(binding), init, then_body, else_body)
+            }
         }
     }
 
@@ -300,15 +298,13 @@ impl Parser {
                     ));
                 }
                 self.expect(&TokenKind::LParen, "'('")?;
-                let (name, tuple, ty) = self.parse_some_binding()?;
+                let binding = self.parse_some_binding()?;
                 self.expect(&TokenKind::RParen, "')'")?;
                 self.expect(&TokenKind::Assign, "'='")?;
                 let init = self.parse_expr_before_block_from(3)?;
                 links.push(IfLink::LetSome {
                     span,
-                    name,
-                    tuple,
-                    ty,
+                    binding,
                     init,
                 });
             } else {
@@ -486,7 +482,7 @@ impl Parser {
                     Err(e) => break Err(e),
                 }
             } else {
-                match self.parse_arm_stmt() {
+                match self.unpinned(Self::parse_arm_stmt) {
                     Ok(s) => {
                         let mut body = Vec::new();
                         push_stmt(&mut body, s);

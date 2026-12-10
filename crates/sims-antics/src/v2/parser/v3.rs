@@ -1293,11 +1293,11 @@ impl Parser {
         let kind = match body.as_slice() {
             [
                 V2Stmt::Return {
-                    value: Some(_),
+                    value: Some(e),
                     bare_error: false,
                     ..
                 },
-            ] => {
+            ] if !crate::v2::cursor::mentions_first(e) => {
                 let Some(V2Stmt::Return { value: Some(e), .. }) = body.pop() else {
                     unreachable!("matched above")
                 };

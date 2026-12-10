@@ -289,6 +289,7 @@ impl Parser {
                             type_args,
                             args,
                         };
+                        self.pin_first_destination(&mut expr);
                     } else if self.peek().kind == TokenKind::LParen {
                         let args = if FLAG_LIST_METHODS.contains(&field.as_str()) {
                             self.parse_flag_list_args(&field)?
@@ -317,6 +318,7 @@ impl Parser {
                                 type_args: Vec::new(),
                                 args,
                             };
+                            self.pin_first_destination(&mut expr);
                         }
                     } else if matches!(&expr, V2Expr::Ident(_, w) if w == "world") {
                         // `world.hour` is the engine global it names: `global[0]`.
@@ -524,7 +526,7 @@ impl Parser {
                     ))
                 } else {
                     let espan = self.span();
-                    self.parse_expr().map(|expr| V2Expr::Closure {
+                    self.unpinned(Self::parse_expr).map(|expr| V2Expr::Closure {
                         span: aspan,
                         param: String::new(),
                         body: vec![V2Stmt::Expr { span: espan, expr }],
@@ -541,7 +543,7 @@ impl Parser {
                         self.parse_block()?
                     } else {
                         let espan = self.span();
-                        let expr = self.parse_expr()?;
+                        let expr = self.unpinned(Self::parse_expr)?;
                         vec![V2Stmt::Expr { span: espan, expr }]
                     };
                     Ok(V2Expr::Closure {
