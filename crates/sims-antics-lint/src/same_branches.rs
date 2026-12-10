@@ -24,7 +24,7 @@ fn plain_test(e: &V2Expr) -> bool {
 
 /// Test `text` (parsed as `e`) as one operand of `&&`: parenthesized where its top level is
 /// `||`, which binds looser.
-fn and_operand(text: &str, e: &V2Expr) -> String {
+pub(super) fn and_operand(text: &str, e: &V2Expr) -> String {
     let or = matches!(
         e,
         V2Expr::Binary {

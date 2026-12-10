@@ -215,7 +215,7 @@ pub(super) fn outermost_disjoint(
 
 /// How many `!` the condition `cond` spells (a unary `!` or a `!=`), or `None` when it does not
 /// lex.
-fn bang_count(cond: &str) -> Option<usize> {
+pub(super) fn bang_count(cond: &str) -> Option<usize> {
     let tokens = tokenize(cond).ok()?;
     Some(
         tokens
@@ -376,8 +376,32 @@ pub(super) fn negated(cond: &str) -> Option<String> {
     if let Some(flipped) = flipped_comparison(cond) {
         return Some(flipped);
     }
-    // A bare term: its negation needs a `!`.
-    Some(format!("!{cond}"))
+    // A bare term: its negation needs a `!`, around parentheses where the term holds an
+    // operator of its own (`self.level==1`, `a + b`), which `!` would bind tighter than.
+    Some(if is_single_term(cond) {
+        format!("!{cond}")
+    } else {
+        format!("!({cond})")
+    })
+}
+
+/// Whether `cond` is one term `!` binds whole: no space and no operator outside its own
+/// parentheses or brackets (`f(a + b)`, `x.y[2]`, `X::y`).
+fn is_single_term(cond: &str) -> bool {
+    let mut depth = 0i32;
+    for b in cond.bytes() {
+        match b {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b' ' | b'=' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^'
+                if depth == 0 =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The negation of guard condition `cond` ([`negated`]) where it spells no more `!` than

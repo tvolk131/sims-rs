@@ -345,12 +345,6 @@ mod guard_and_nested_if_collapse {
         } else {
             temp[2] = 5;
         }
-        // Mixed || inside &&: must not fire (would need a __cond local).
-        if temp[0] == 4 {
-            if temp[1] == 5 || temp[2] == 6 {
-                temp[3] = 7;
-            }
-        }
         // Multiple statements in outer then_body: must not fire.
         if temp[0] == 5 {
             if temp[1] == 6 {
@@ -367,6 +361,22 @@ mod guard_and_nested_if_collapse {
             0,
             "expected 0 collapsible_if findings on negative fixtures: {diags:#?}"
         );
+
+        // A `||` inside the `&&` joins parenthesized since v3.3 Wave 7H-1 lowers it as
+        // test-node jumps (Wave 7H-3).
+        let mixed = wrap_tree(
+            "#[bhav(id = 4300)] fn f(&mut self) -> bool",
+            r#"
+        if temp[0] == 4 {
+            if temp[1] == 5 || temp[2] == 6 {
+                temp[3] = 7;
+            }
+        }
+        return true;
+"#,
+        );
+        let diags = lint(mixed);
+        assert_eq!(rule_count(&diags, COLLAPSIBLE_IF), 1, "{diags:#?}");
     }
 
     #[test]

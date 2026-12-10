@@ -858,6 +858,13 @@ struct FileLinter<'a> {
     /// before the passes that bind temps and write `first()` finds, and can cost them their
     /// sites, so inversions wait for the final common-tail rounds.
     invert_tails: bool,
+    /// Whether `collapsible_if` joins a level whose test is a `||` group, parenthesized
+    /// (`if a { if b || c { .. } }` is `if a && (b || c) { .. }`, v3.3 Wave 7H-3). Off in the
+    /// lift's early hoist mode (`LintMode::CommonTailHoists`), whose joins run before the
+    /// passes that bind temps and write `first()` finds, and in the behavioral candidates
+    /// (`LintMode::CommonTailCandidates`): a mixed join is kept only where it builds the
+    /// same bytes, so it never adds the scratch local a mixed test falls back to.
+    mixed_ifs: bool,
     /// The lift's cursor-target mode (`LintMode::CursorTargets`): the only one that proposes
     /// `cursor_target`.
     cursor_targets: bool,

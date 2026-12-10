@@ -368,7 +368,7 @@ pub(super) fn proposed_arith_folds(text: &str) -> Vec<ArithFold> {
 /// Whether any token of `src` in `from..to` names `name` (a word not after `.` or `::` and
 /// not before `::`), or is a raw block whose `.air` names it, the frame word it lowers to, or
 /// any local by number (`local[N]`, which may be the binding's).
-fn names_between(src: &Source, from: usize, to: usize, name: &str) -> bool {
+pub(super) fn names_between(src: &Source, from: usize, to: usize, name: &str) -> bool {
     (from..to).any(|k| {
         if let Some(K::RawBlock(code)) = src.kind(k) {
             return code.contains("local[")
@@ -381,7 +381,7 @@ fn names_between(src: &Source, from: usize, to: usize, name: &str) -> bool {
 }
 
 /// The index of the `}` closing the block the token at `from` is in.
-fn block_close(src: &Source, from: usize) -> Option<usize> {
+pub(super) fn block_close(src: &Source, from: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut k = from;
     while let Some(kind) = src.kind(k) {

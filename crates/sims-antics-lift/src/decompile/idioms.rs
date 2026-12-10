@@ -621,8 +621,9 @@ impl Model {
     ///   its flips where its rebuilt code is proven too;
     /// - a tree reported `Inconclusive` takes them where [`Self::rebuild_equivalent`] proves
     ///   its rebuilt code behaves as the build before the flips did (a relative proof);
-    /// - a tree that fails is bisected (per-tree halves, [`NEGATION_BUILDS`] rounds), and no
-    ///   flip is kept unless no tree's reported verdict gets worse ([`no_verdict_regressed`]).
+    /// - a tree that fails is bisected (per-tree halves, [`NEGATION_BUILDS`] rounds of proofs,
+    ///   a build failing in one tree bisecting that tree's alone), and no flip is kept unless
+    ///   no tree's reported verdict gets worse ([`no_verdict_regressed`]).
     ///
     /// Strict mode keeps every `!(a op b)`: the flipped node is never the same bytes.
     pub(super) fn flip_negations(
@@ -696,7 +697,11 @@ impl Model {
             }
         };
         let mut kept: BTreeMap<u16, Vec<Flip>> = BTreeMap::new();
-        for _ in 0..NEGATION_BUILDS {
+        // [`NEGATION_BUILDS`] rounds of proofs. A build that fails proves nothing and costs no
+        // round, within twice as many builds: trees whose flips fail one at a time do not use
+        // up the rounds of the trees whose flips would hold.
+        let (mut proofs, mut builds) = (0, 0);
+        while proofs < NEGATION_BUILDS && builds < 2 * NEGATION_BUILDS {
             let mut active: Vec<(u16, Vec<Flip>)> = Vec::new();
             let ids: Vec<u16> = todo.keys().copied().collect();
             for id in ids {
@@ -716,12 +721,35 @@ impl Model {
             for (_, chunk) in &active {
                 trial.extend(chunk.iter());
             }
-            let Ok(rebuilt) = self.compile(&apply_flips(&trial)) else {
-                for (id, chunk) in active {
-                    split(&mut todo, id, chunk);
+            let trial_text = apply_flips(&trial);
+            builds += 1;
+            let rebuilt = match self.compile(&trial_text) {
+                Ok(rebuilt) => rebuilt,
+                Err(e) => {
+                    // A build failing in one tried tree (named by the `.air` compiler, or by
+                    // the line the front end names: a flipped test that needs a scratch local
+                    // its `locals = N` pin does not give it) bisects that tree's flips alone;
+                    // the other trees' go back untried, so a lone flip elsewhere is not
+                    // dropped with it. Any other failure bisects every tree's.
+                    let failed = match &e {
+                        super::labels::Failure::Air { tree: Some(t), .. } => Some(*t),
+                        super::labels::Failure::V2 { line: Some(l), .. } => {
+                            tree_at_line(&trial_text, *l)
+                        }
+                        _ => None,
+                    }
+                    .filter(|f| active.iter().any(|(id, _)| id == f));
+                    for (id, chunk) in active {
+                        if failed.is_none_or(|f| f == id) {
+                            split(&mut todo, id, chunk);
+                        } else {
+                            todo.entry(id).or_default().push(chunk);
+                        }
+                    }
+                    continue;
                 }
-                continue;
             };
+            proofs += 1;
             for (id, chunk) in active {
                 if proven(id, &rebuilt, cache) {
                     kept.entry(id).or_default().extend(chunk);

@@ -5,7 +5,9 @@
 //!
 //! * a store `temp[k] = v;` read later: `#[temp(k)] let [mut] name = v;`, a draw named `roll`
 //!   and any other value `value` (`_k` after the name for `temp[1]` and up);
-//! * a statement whose branches store `temp[k]` (it is not a store itself), read later:
+//! * a statement whose branches store `temp[k]` (it is not a store itself), read later, or an
+//!   `if` whose test stores it and which reads it itself (`if try_daily(&mut temp[0]) {
+//!   temp[0] -= 2; .. }`, v3.3 Wave 7H-3):
 //!   `#[temp(k)] let [mut] value: i16;` declared before it;
 //! * a pass-through call `f(temps)` after stores of its words, on branches or out of order:
 //!   each word from `temp[0]` up, while one is found, bound as `word_k` from its last store
@@ -24,7 +26,7 @@
 //! compiler's own check of the binding ([`check_binding`]) accepts it: no read after a call or
 //! raw block that may have written the register, and so on. `mut` is what the compiler's
 //! mutability rule asks (`needless_mut`'s `needs_mut`). A statement that does not start its
-//! line, a name the file already uses, and a `temp[k]` not spelled `temp[k]` are left alone. A
+//! line, a name its member (header and block) already spells, and a `temp[k]` not spelled `temp[k]` are left alone. A
 //! declaration or a call's words over the statements of a store's binding wait for the next
 //! pass, which names the store first.
 //!
@@ -271,24 +273,10 @@ impl FileLinter<'_> {
     /// statements of its block read, in the file's trees, hooks and handlers, written as a
     /// `#[temp(k)] let` those reads name, kept where the object builds the same bytes.
     pub(super) fn temp_bindings(&mut self, members: &[ObjectMember]) {
-        // Every name the file spells, but a field's or a path's last segment.
-        let taken: BTreeSet<&str> = self
-            .tokens
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| match &t.kind {
-                K::Ident(w)
-                    if !i
-                        .checked_sub(1)
-                        .is_some_and(|p| matches!(self.tokens[p].kind, K::Dot | K::ColonColon)) =>
-                {
-                    Some(w.as_str())
-                }
-                _ => None,
-            })
-            .collect();
         let (mut stores, mut others): (Vec<Found>, Vec<Found>) = (Vec::new(), Vec::new());
         for body in member_bodies(members) {
+            let taken =
+                self.names_spelled(self.member_extent(body).unwrap_or((0, self.tokens.len())));
             self.bindings_in(body, &taken, &mut stores, &mut others);
         }
         // A declaration or a call's words over the statements of a store's binding waits for
@@ -301,6 +289,31 @@ impl FileLinter<'_> {
         others.retain(|f| {
             let (a, b) = extent(f);
             !held.iter().any(|&(c, d)| a <= d && c <= b)
+        });
+        // Of a declaration inside a block and one before the block naming the same reads
+        // (`unsafe { if try_daily(&mut temp[0]) { .. } }`), the outer one: the block then
+        // holds no register, and the two would not apply together. A nested proposal renaming
+        // other reads (another register) stays.
+        let spans: Vec<(usize, usize)> = others.iter().map(extent).collect();
+        let shared = |a: &[TextEdit], b: &[TextEdit]| {
+            a.iter().any(|x| {
+                b.iter()
+                    .any(|y| x.start < x.end && x.start < y.end && y.start < x.end)
+            })
+        };
+        let keep: Vec<bool> = (0..others.len())
+            .map(|n| {
+                let (a, b) = spans[n];
+                !(0..others.len()).any(|m| {
+                    let (c, d) = spans[m];
+                    c <= a && b <= d && (c, d) != (a, b) && shared(&others[n].1, &others[m].1)
+                })
+            })
+            .collect();
+        let mut n = 0;
+        others.retain(|_| {
+            n += 1;
+            keep[n - 1]
         });
         stores.extend(others);
         for (at, edits, binding) in stores {
@@ -318,7 +331,64 @@ impl FileLinter<'_> {
         }
     }
 
-    /// The bindings of `list` and of every list nested in it.
+    /// Every name the tokens `from..to` spell, but a field's or a path's last segment.
+    fn names_spelled(&self, (from, to): (usize, usize)) -> BTreeSet<&str> {
+        (from..to)
+            .filter_map(|i| match &self.tokens[i].kind {
+                K::Ident(w)
+                    if !i
+                        .checked_sub(1)
+                        .is_some_and(|p| matches!(self.tokens[p].kind, K::Dot | K::ColonColon)) =>
+                {
+                    Some(w.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The tokens of the member whose block `body` is: from after the `}` or `;` before its
+    /// header (so its parameters count) to the block's `}`. A local's name need only be new
+    /// there, as a `fn`'s locals are its own; `None` where the block is not found.
+    fn member_extent(&self, body: &[V2Stmt]) -> Option<(usize, usize)> {
+        let at = stmt_span(body.first()?);
+        let first = self
+            .tokens
+            .partition_point(|t| (t.span.line, t.span.column) < (at.line, at.column));
+        let mut depth = 0usize;
+        let mut open = None;
+        for i in (0..first).rev() {
+            match self.tokens[i].kind {
+                K::RBrace => depth += 1,
+                K::LBrace if depth == 0 => {
+                    open = Some(i);
+                    break;
+                }
+                K::LBrace => depth -= 1,
+                _ => {}
+            }
+        }
+        let open = open?;
+        let header = (0..open)
+            .rev()
+            .find(|&i| matches!(self.tokens[i].kind, K::RBrace | K::Semicolon))
+            .map_or(0, |i| i + 1);
+        let mut depth = 0usize;
+        for i in open..self.tokens.len() {
+            match self.tokens[i].kind {
+                K::LBrace => depth += 1,
+                K::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((header, i + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// The bindings of `list` and of every list nested in it: the stores' (`stores`) and the
     /// declarations and calls' words (`others`).
     fn bindings_in(
@@ -384,7 +454,18 @@ impl FileLinter<'_> {
                 name,
                 init: false,
             };
-            ends(list, i, k)
+            // The statement itself last: an `if` whose own test stores the register and which
+            // then reads it (`if try_daily(&mut temp[0]) { temp[0] -= 2; .. }`) names it alone.
+            // One storing it on its branches alone waits for a binding inside them, which
+            // keeps the branch's own `let` (`let value = if ..`). One with a branch opening
+            // on an `if` that tests the register stays: the lift's later passes join the two
+            // tests (`try_daily(&mut temp[0]) && temp[0] > 80`), which the compiler does not
+            // take with the name.
+            let mut tries = ends(list, i, k);
+            if test_stores(&list[i], k) && probe(&list[i], k).1 && !branch_tests(&list[i], k) {
+                tries.push(i);
+            }
+            tries
                 .into_iter()
                 .find_map(|j| self.planned(list, j, std::slice::from_ref(&plan), false))
         })
@@ -671,6 +752,56 @@ fn probe(s: &V2Stmt, k: u8) -> (bool, bool) {
     };
     r.stmt(&mut copy);
     (r.writes, r.reads)
+}
+
+/// Whether `s` is an `if` whose test itself stores `temp[k]` (through `&mut temp[k]`), or an
+/// `unsafe { }` block holding just such an `if`.
+fn test_stores(s: &V2Stmt, k: u8) -> bool {
+    let cond = match s {
+        V2Stmt::If { cond, .. } => cond,
+        V2Stmt::Block {
+            body,
+            is_unsafe: true,
+            ..
+        } if body.len() == 1 => return test_stores(&body[0], k),
+        _ => return false,
+    };
+    let mut r = Rename {
+        k,
+        name: "_",
+        ..Rename::default()
+    };
+    r.expr(&mut cond.clone());
+    r.writes
+}
+
+/// Whether `s` (or the `unsafe { }` block holding just it) is an `if` one of whose branches
+/// opens on an `if` whose test reads `temp[k]`.
+fn branch_tests(s: &V2Stmt, k: u8) -> bool {
+    match s {
+        V2Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => [then_body, else_body].into_iter().any(|b| match b.first() {
+            Some(V2Stmt::If { cond, .. }) => {
+                let mut r = Rename {
+                    k,
+                    name: "_",
+                    ..Rename::default()
+                };
+                r.expr(&mut cond.clone());
+                r.reads
+            }
+            _ => false,
+        }),
+        V2Stmt::Block {
+            body,
+            is_unsafe: true,
+            ..
+        } if body.len() == 1 => branch_tests(&body[0], k),
+        _ => false,
+    }
 }
 
 /// `base` for `temp[0]`, `base_k` for the others, so two registers never share a name.

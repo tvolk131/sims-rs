@@ -334,6 +334,45 @@ fn negations_flip_only_as_a_whole_test() {
 }
 
 #[test]
+fn a_negated_chain_flips_by_de_morgan_as_a_whole_test() {
+    // v3.3 Wave 7H-3: `!(!a || !b)` is `a && b`, `!(!a && !b)` is `a || b`, where that spells
+    // fewer `!`; inside a larger test, or trading no `!`, it stays.
+    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        if !(!g(a) || !(temp[0] == X::y)) {}\n        while !(!g(a) && !h(b)) {}\n        if c && !(!g(a) || !h(b)) {}\n        if !(a > b && c) {}\n        if !(!g(a) || h(b)) && c {}\n    }\n}\n";
+    let flips: Vec<String> = negated_comparisons(text)
+        .into_iter()
+        .map(|f| format!("{} => {}", &text[f.range], f.text))
+        .collect();
+    assert_eq!(
+        flips,
+        [
+            "!(!g(a) || !(temp[0] == X::y)) => g(a) && temp[0] == X::y",
+            "!(!g(a) && !h(b)) => g(a) || h(b)",
+        ]
+    );
+    // A comment (here holding a multibyte character) keeps the test, and splits nothing.
+    let text = text.replace(
+        "if !(a > b && c) {}",
+        "if !(!g(a) || !h(b) /* caf\u{e9} */) {}",
+    );
+    assert_eq!(negated_comparisons(&text).len(), 2);
+}
+
+#[test]
+fn a_negated_compound_term_keeps_its_parentheses() {
+    // A term holding an operator of its own (no spaces around it, or arithmetic) takes `!`
+    // around parentheses, never on its first operand.
+    assert_eq!(
+        branch_polish::negated("!a || !b || self.level==1").as_deref(),
+        Some("a && b && !(self.level==1)")
+    );
+    assert_eq!(branch_polish::negated("a + b").as_deref(), Some("!(a + b)"));
+    assert_eq!(
+        branch_polish::negated("x.y[2] && f(a + b)").as_deref(),
+        Some("!x.y[2] || !f(a + b)")
+    );
+}
+
+#[test]
 fn a_flip_belongs_to_the_tree_whose_attribute_comes_before_it_in_code() {
     // A quoted label that spells another tree's attribute does not count.
     let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n#[id(4300)]\nfn a() {\n}\n#[bhav(id = 4301, label = \"Other #[id(4300)]\")]\nfn b(&mut self) {\n    if !(temp[0] > 1) {\n    }\n}\n}\n";
