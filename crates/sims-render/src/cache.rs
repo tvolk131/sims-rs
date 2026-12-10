@@ -25,9 +25,9 @@ use crate::cutaway::{Focus, Mask};
 use crate::grass::{Grass, TerrainDetail};
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
-    Edge, Highlights, RenderOptions, Stats, TilePlaces, background, hidden_people, holds_person,
-    moving_roots_classified, paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain,
-    wall_objects_on_level,
+    Edge, Highlights, RenderOptions, Stats, TilePlaces, ViewDependence, background, hidden_people,
+    holds_person, moving_roots_classified, paint_lot_from_env, paint_lot_scrolled,
+    paint_lot_with_env_hook, scroll_phase, shadow_of_chain, wall_objects_on_level, worth_scrolling,
 };
 use sims_sim::{Object, World};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +40,10 @@ pub enum CacheHit {
     /// Tier 1 hit: restored level-1 static environment and painted only objects
     /// (plus level 2 if active) on top.
     Environment,
+    /// Scroll hit: moved the cached `Pass::Lot` surface by the camera's
+    /// shift and painted only what the move exposes or cannot carry (see
+    /// `scene::scroll`), bit for bit as a full repaint.
+    Scroll,
     /// Full cache miss: painted terrain/floors/walls/trims and objects.
     #[default]
     Miss,
@@ -69,6 +73,12 @@ pub struct DirtyRestore<'a> {
 pub struct LotCache {
     /// Tier 2: complete `Pass::Lot` surface including non-held objects.
     entry: Option<Entry>,
+    /// Earlier Tier-2 surfaces of other [`scroll_phase`]s than `entry`'s,
+    /// oldest first, at most [`MAX_OTHER_PHASES`]: a scroll moves only a
+    /// surface of the new frame's phase, since grass dithers by the screen
+    /// row's parity (`0x49da59`) and flat trims take their depth fix-up
+    /// from the origin's row.
+    others: Vec<Entry>,
     /// Tier 1: level-1 static environment (before `objects(1)`).
     env: Option<EnvEntry>,
     /// Recycled Tier-2 / Tier-1 backing canvases kept across deferred pan
@@ -99,12 +109,17 @@ struct Entry {
     key: LotKey,
     canvas: Canvas,
     stats: Stats,
+    /// What of `canvas` depends on where the view is, which a scroll hit
+    /// needs; `None` when it was not recorded.
+    view: Option<ViewDependence>,
 }
 
 struct EnvEntry {
     key: EnvKey,
     canvas: Canvas,
     stats: Stats,
+    /// [`Entry::view`] for the level-1 environment.
+    view: Option<ViewDependence>,
 }
 
 struct GrassEntry {
@@ -433,6 +448,7 @@ impl LotCache {
     /// Drops all cached surface and grass data.
     pub fn clear(&mut self) {
         self.entry = None;
+        self.others.clear();
         self.env = None;
         self.spare_entry = None;
         self.spare_env = None;
@@ -598,6 +614,33 @@ impl LotCache {
         )
     }
 
+    /// Makes `entry` the cached surface to draw `camera` from: it already
+    /// is when its origin is `camera`'s, or when it is of `camera`'s
+    /// [`scroll_phase`] and within [`worth_scrolling`]; otherwise the first
+    /// of `others` that is, if any, trades places with it.
+    fn pick_scroll_source(&mut self, camera: &Camera, width: usize, height: usize) {
+        let phase = scroll_phase(camera);
+        let usable = |e: &Entry| {
+            let from = e.key.camera.origin;
+            from == camera.origin
+                || (scroll_phase(&e.key.camera) == phase
+                    && camera.origin[0]
+                        .checked_sub(from[0])
+                        .zip(camera.origin[1].checked_sub(from[1]))
+                        .is_some_and(|(dx, dy)| worth_scrolling(width, height, [dx, dy])))
+        };
+        if self.entry.as_ref().is_some_and(usable) {
+            return;
+        }
+        if let Some(i) = self.others.iter().position(usable) {
+            let source = self.others.remove(i);
+            if let Some(old) = self.entry.replace(source) {
+                self.others.push(old);
+            }
+            self.entry_is_current = false;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_lot_excluding(
         &mut self,
@@ -634,17 +677,36 @@ impl LotCache {
         // Track an already-computed cutaway mask so a miss never builds it twice.
         let mut computed_mask: Option<Mask> = None;
 
+        // Whether `entry` matched but for the scroll's phase: the repaint
+        // below then keeps it in `others` for a later scroll of its phase.
+        let mut phase_seed = false;
+        if can_cache {
+            self.pick_scroll_source(camera, width, height);
+        }
+
         // --- Tier 2 check: complete `Pass::Lot` surface ---
         if can_cache && let Some(entry) = &mut self.entry {
             let k = &entry.key;
-            let base_match = k.assets_id == assets_id
+            let same_origin = k.camera.origin == camera.origin;
+            let shift = camera.origin[0]
+                .checked_sub(k.camera.origin[0])
+                .zip(camera.origin[1].checked_sub(k.camera.origin[1]))
+                .map(|(dx, dy)| [dx, dy]);
+            // Only the origin moved: the cached surface, moved, gives all
+            // but what `scene::scroll` repaints.
+            let movable = !same_origin
+                && entry.view.is_some()
+                && shift.is_some_and(|shift| worth_scrolling(width, height, shift));
+            let shift = shift.unwrap_or_default();
+            let scroll = movable && scroll_phase(&k.camera) == scroll_phase(camera);
+            let base_match = (same_origin || movable)
+                && k.assets_id == assets_id
                 && k.width == width
                 && k.height == height
                 && k.clip_bottom == clip_bottom
                 && k.camera.zoom == camera.zoom
                 && k.camera.rotation == camera.rotation
                 && k.camera.level == camera.level
-                && k.camera.origin == camera.origin
                 && k.camera.walls == camera.walls
                 // The Door/Window exemption (`0x4cea33`) changes which walled
                 // objects draw whatever the walls mode, and 1.91 flushes its
@@ -662,7 +724,10 @@ impl LotCache {
                 && k.lot.exact_eq(lot);
 
             if base_match {
-                let mask_match = if camera.walls != Walls::Cutaway || k.camera.focus == camera.focus
+                // The cutaway depends on the origin too, so a scroll always
+                // checks it.
+                let mask_match = if camera.walls != Walls::Cutaway
+                    || (same_origin && k.camera.focus == camera.focus)
                 {
                     true
                 } else {
@@ -695,7 +760,56 @@ impl LotCache {
                             }
                         }
                     }
-                    if shadows_ok {
+                    if shadows_ok && movable && !scroll {
+                        phase_seed = true;
+                    } else if shadows_ok && scroll {
+                        let grass_matches = self
+                            .grass
+                            .as_ref()
+                            .is_some_and(|g| g.key.matches(lot, camera, options.terrain_detail));
+                        if !grass_matches {
+                            self.grass = Some(GrassEntry {
+                                key: GrassKey::from(lot, camera, options.terrain_detail),
+                                grass: Grass::with_detail(lot, camera, options.terrain_detail),
+                            });
+                        }
+                        let grass = &self.grass.as_ref().expect("grass populated").grass;
+                        let openings = wall_objects_on_level(world, assets, 1);
+                        let Entry {
+                            key,
+                            canvas: cached,
+                            stats: cached_stats,
+                            view,
+                        } = entry;
+                        let previous = view.take().expect("scroll needs a recorded view");
+                        let (stats, scrolled) = paint_lot_scrolled(
+                            world,
+                            lot,
+                            assets,
+                            camera,
+                            viewport,
+                            preview,
+                            options,
+                            cached,
+                            shift,
+                            &previous,
+                            grass,
+                            held,
+                            key.cut_mask.as_ref(),
+                            Some(&openings),
+                            highlights,
+                        );
+                        key.camera = *camera;
+                        *cached_stats = stats;
+                        *view = Some(scrolled);
+                        canvas.restore_pixels_from(cached, background(time_of_day, house));
+                        self.last_hit = CacheHit::Scroll;
+                        self.entry_is_current = true;
+                        self.last_origin = Some(camera.origin);
+                        self.pan_miss_streak = 0;
+                        return stats;
+                    }
+                    if shadows_ok && same_origin {
                         // Refresh cached focus when a focus change produced the
                         // identical cutaway mask so subsequent frames skip
                         // `Mask::new` too.
@@ -784,7 +898,7 @@ impl LotCache {
                         None
                     };
                     canvas.restore_pixels_from(&env.canvas, background(time_of_day, house));
-                    let stats = paint_lot_from_env(
+                    let (stats, view) = paint_lot_from_env(
                         world,
                         lot,
                         assets,
@@ -796,6 +910,7 @@ impl LotCache {
                         held.clone(),
                         cut_mask.as_ref(),
                         env.stats,
+                        env.view.as_ref(),
                         highlights,
                     );
                     let shadows = if options.shadows {
@@ -830,7 +945,20 @@ impl LotCache {
                         hidden_people: hidden_people(&world.objects).collect(),
                         highlights: highlights.clone(),
                     };
-                    store_entry(&mut self.entry, &mut self.spare_entry, key, canvas, stats);
+                    retire_entry(
+                        &mut self.entry,
+                        &mut self.others,
+                        &mut self.spare_entry,
+                        phase_seed,
+                    );
+                    store_entry(
+                        &mut self.entry,
+                        &mut self.spare_entry,
+                        key,
+                        canvas,
+                        stats,
+                        view,
+                    );
                     self.last_hit = CacheHit::Environment;
                     self.entry_is_current = true;
                     self.last_origin = Some(camera.origin);
@@ -843,7 +971,9 @@ impl LotCache {
         // --- Full cache miss: refresh grass tables only when grass inputs changed ---
         let origin_changed = self.last_origin.is_some_and(|prev| prev != camera.origin);
         self.last_origin = Some(camera.origin);
-        if origin_changed {
+        // A surface seeding a new scroll phase is worth its snapshot: the
+        // pan scrolls from it as soon as it comes back to that phase.
+        if origin_changed && !phase_seed {
             self.pan_miss_streak = self.pan_miss_streak.saturating_add(1);
         } else {
             self.pan_miss_streak = 0;
@@ -852,6 +982,16 @@ impl LotCache {
         // and Tier-2 (`entry`) snapshots until the camera settles for 1 frame.
         let defer_snapshot = can_cache && self.pan_miss_streak >= 2;
         let should_snapshot = can_cache && !defer_snapshot;
+        if should_snapshot {
+            retire_entry(
+                &mut self.entry,
+                &mut self.others,
+                &mut self.spare_entry,
+                phase_seed,
+            );
+        } else {
+            self.others.clear();
+        }
 
         let grass_matches = self
             .grass
@@ -888,7 +1028,8 @@ impl LotCache {
             None
         };
         let mut env_stats = Stats::default();
-        let stats = paint_lot_with_env_hook(
+        let mut env_view = None;
+        let (stats, view) = paint_lot_with_env_hook(
             world,
             lot,
             assets,
@@ -901,13 +1042,15 @@ impl LotCache {
             held.clone(),
             cut_mask.as_ref(),
             wall_openings0.as_ref(),
+            should_snapshot,
             highlights,
-            |env_src, stats_so_far| {
+            |env_src, stats_so_far, view_so_far| {
                 if should_snapshot {
                     let target =
                         env_canvas_slot.get_or_insert_with(|| Canvas::new(0, 0, [0, 0, 0]));
                     target.snapshot_pixels_from(env_src);
                     env_stats = stats_so_far;
+                    env_view = view_so_far.cloned();
                 }
             },
         );
@@ -966,6 +1109,7 @@ impl LotCache {
                 key: env_key,
                 canvas: env_canvas,
                 stats: env_stats,
+                view: env_view,
             });
         }
 
@@ -989,9 +1133,56 @@ impl LotCache {
             hidden_people: hidden_people(&world.objects).collect(),
             highlights: highlights.clone(),
         };
-        store_entry(&mut self.entry, &mut self.spare_entry, key, canvas, stats);
+        store_entry(
+            &mut self.entry,
+            &mut self.spare_entry,
+            key,
+            canvas,
+            stats,
+            view,
+        );
         self.entry_is_current = true;
         stats
+    }
+}
+
+/// How many Tier-2 surfaces of other [`scroll_phase`]s [`LotCache`] keeps
+/// beside `entry`: two row parities by about two flat-trim fix-ups.
+const MAX_OTHER_PHASES: usize = 3;
+
+/// Before a repaint replaces the Tier-2 `entry`: when `keep` (only the
+/// scroll's phase kept it from scrolling), moves it into `others` in place
+/// of any surface of its phase, dropping the oldest beyond
+/// [`MAX_OTHER_PHASES`]; otherwise lets `others` go. A dropped surface's
+/// canvas is recycled into `spare`.
+fn retire_entry(
+    entry: &mut Option<Entry>,
+    others: &mut Vec<Entry>,
+    spare: &mut Option<Canvas>,
+    keep: bool,
+) {
+    let mut recycle = |old: Entry| {
+        if spare.is_none() {
+            *spare = Some(old.canvas);
+        }
+    };
+    if !keep {
+        others.drain(..).for_each(&mut recycle);
+        return;
+    }
+    let Some(old) = entry.take() else {
+        return;
+    };
+    let phase = scroll_phase(&old.key.camera);
+    if let Some(i) = others
+        .iter()
+        .position(|e| scroll_phase(&e.key.camera) == phase)
+    {
+        recycle(others.remove(i));
+    }
+    others.push(old);
+    if others.len() > MAX_OTHER_PHASES {
+        recycle(others.remove(0));
     }
 }
 
@@ -1001,12 +1192,14 @@ fn store_entry(
     key: LotKey,
     canvas: &Canvas,
     stats: Stats,
+    view: Option<ViewDependence>,
 ) {
     match slot {
         Some(entry) => {
             entry.key = key;
             entry.canvas.snapshot_pixels_from(canvas);
             entry.stats = stats;
+            entry.view = view;
         }
         None => {
             let mut snapshot = spare.take().unwrap_or_else(|| Canvas::new(0, 0, [0, 0, 0]));
@@ -1015,6 +1208,7 @@ fn store_entry(
                 key,
                 canvas: snapshot,
                 stats,
+                view,
             });
         }
     }

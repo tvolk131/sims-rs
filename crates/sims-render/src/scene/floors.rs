@@ -554,6 +554,15 @@ impl<'a> Painter<'a> {
         if y0 >= y1 {
             return;
         }
+        if let Some(record) = &mut self.view
+            && (min_y < 0 || max_y > max_h as i32)
+        {
+            // Grass stops at the viewport's bottom, or the canvas's.
+            let clip_bottom = max_h as i32;
+            grass::for_each_column(left, bottom, heights, shades, colors, zoom, |column| {
+                record.note_grass_column(&column, clip_bottom);
+            });
+        }
         let depth = self.depth.grass(view, i32::from(heights[1]));
         let depth_clamped = crate::canvas::clamp_depth(depth);
         self.commands.push(DrawCmd {

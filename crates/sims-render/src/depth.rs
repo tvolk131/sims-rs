@@ -118,6 +118,26 @@ pub fn sprite_byte_depths() -> [i32; 255] {
     std::array::from_fn(|i| ftol(step * i as f64 + base + 0.5))
 }
 
+/// How far the ground falls per screen row at `zoom` (R's step).
+fn row_step(zoom: u32) -> f64 {
+    // The ground falls sqrt 3 / 2 of a tile diagonal step per row
+    // (0x4ca2f8).
+    3f64.sqrt() * f64::from((2f64.sqrt() * 3.0 / f64::from(8 << zoom)) as f32) * 0.5
+}
+
+/// R at row `i` for the step `row_step` ([`Depth::row`]).
+fn ground_row(row_step: f64, i: i32) -> i32 {
+    let top = f64::from(SCALE - 12.5);
+    ftol((top - f64::from(i) * row_step) * 65535.0 / f64::from(SCALE))
+}
+
+/// [`Depth::flat_correction`] at `zoom` with the origin on row `origin_y`.
+fn flat_correction(row_step: f64, zoom: u32, origin_y: i32) -> i32 {
+    let at = origin_y.saturating_neg();
+    ground_row(row_step, at)
+        .saturating_sub(ground_row(row_step, at.saturating_add((4 << zoom) + 1)))
+}
+
 impl Depth {
     pub fn new(camera: &Camera) -> Self {
         let zoom = camera.zoom.level();
@@ -161,8 +181,7 @@ impl Depth {
         let bytes = sprite_byte_depths().to_vec();
         // R: the ground falls sqrt 3 / 2 of a tile diagonal step per row
         // (0x4ca2f8).
-        let row_step =
-            3f64.sqrt() * f64::from((2f64.sqrt() * 3.0 / f64::from(8 << zoom)) as f32) * 0.5;
+        let row_step = row_step(zoom);
         // C's peak, rounded rather than truncated: the depth owner's word
         // 18 - zoom, stored as the column table is built (0x4ca10a).
         let peak = ftol(x + 0.5);
@@ -183,8 +202,7 @@ impl Depth {
     /// the camera origin. The original keeps this as a table from
     /// `-(8 << zoom) * 256 - 1` to 5999; the formula is the same anywhere.
     fn row(&self, i: i32) -> i32 {
-        let top = f64::from(SCALE - 12.5);
-        ftol((top - f64::from(i) * self.row_step) * 65535.0 / f64::from(SCALE))
+        ground_row(self.row_step, i)
     }
 
     /// H: what terrain height `h` adds, held to the curve's span.
@@ -293,10 +311,7 @@ impl Depth {
         top: i32,
         y: i32,
     ) -> i32 {
-        let at = self.origin_y.saturating_neg();
-        let correction = self
-            .row(at)
-            .saturating_sub(self.row(at.saturating_add((4 << self.zoom) + 1)));
+        let correction = self.flat_correction();
         let base = self
             .ground(corner, height)
             .saturating_add(offset)
@@ -304,6 +319,22 @@ impl Depth {
             .saturating_add(correction)
             .min(EMPTY);
         self.follow(top, y).saturating_add(base)
+    }
+
+    /// The fix-up [`Depth::flat`] adds to every flat sprite's depth: how
+    /// much the ground table falls over one tile row and a pixel from the
+    /// row level with the camera origin. It is the one depth that depends
+    /// on where the origin is, not only on positions relative to it, so a
+    /// scrolled view repaints flat sprites when it changes.
+    pub(crate) fn flat_correction(&self) -> i32 {
+        flat_correction(self.row_step, self.zoom, self.origin_y)
+    }
+
+    /// [`Depth::flat_correction`] for `camera`, without building its
+    /// tables.
+    pub(crate) fn flat_correction_of(camera: &Camera) -> i32 {
+        let zoom = camera.zoom.level();
+        flat_correction(row_step(zoom), zoom, camera.origin[1])
     }
 
     /// Places a point (0x4c9ceb): `y` is its screen row, raised by its

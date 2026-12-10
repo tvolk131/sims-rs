@@ -974,6 +974,8 @@ fn grass_span_and_blade_write_unconditionally_in_canvas_and_band() {
             height: 16,
             y0: 0,
             y1: 16,
+            x_lo: 0,
+            x_hi: 16,
             color: &mut band_canvas.color,
             depth: &mut band_canvas.depth,
             ids: &mut band_canvas.ids,
@@ -987,4 +989,146 @@ fn grass_span_and_blade_write_unconditionally_in_canvas_and_band() {
     assert_eq!(band_canvas.color, canvas.color);
     assert_eq!(band_canvas.depth, canvas.depth);
     assert_eq!(band_canvas.ids, canvas.ids);
+}
+
+/// A canvas whose every pixel's color, depth and ID differ.
+fn numbered(width: usize, height: usize) -> Canvas {
+    let mut canvas = Canvas::new(width, height, [0, 0, 0]);
+    for i in 0..width * height {
+        canvas.color[i] = i as u32;
+        canvas.depth[i] = i as u16;
+        canvas.ids[i] = (i as u16).wrapping_add(1);
+    }
+    canvas
+}
+
+#[test]
+fn scrolling_moves_every_covered_pixel_and_leaves_the_rest() {
+    let (width, height) = (13, 9);
+    let before = numbered(width, height);
+    for shift in [
+        [3, 0],
+        [-4, 0],
+        [0, 2],
+        [0, -5],
+        [2, 3],
+        [-1, 4],
+        [5, -2],
+        [-6, -7],
+    ] {
+        let mut moved = before.clone();
+        moved.scroll_pixels(shift);
+        for y in 0..height as i32 {
+            for x in 0..width as i32 {
+                let at = (y as usize) * width + x as usize;
+                let [sx, sy] = [x - shift[0], y - shift[1]];
+                let from = if (0..width as i32).contains(&sx) && (0..height as i32).contains(&sy) {
+                    (sy as usize) * width + sx as usize
+                } else {
+                    // Not covered: whatever was there.
+                    at
+                };
+                assert_eq!(
+                    (moved.color[at], moved.depth[at], moved.ids[at]),
+                    (before.color[from], before.depth[from], before.ids[from]),
+                    "{shift:?} at ({x}, {y})"
+                );
+            }
+        }
+    }
+    // A move of the whole canvas or more, or none, moves nothing.
+    for shift in [[0, 0], [13, 0], [0, -9], [-20, 30]] {
+        let mut moved = before.clone();
+        moved.scroll_pixels(shift);
+        assert!(moved == before, "{shift:?}");
+    }
+}
+
+#[test]
+fn clearing_a_rect_clears_only_its_pixels() {
+    let before = numbered(10, 8);
+    let mut cleared = before.clone();
+    cleared.clear_rect([-2, 3, 4, 20], [1, 2, 3]);
+    for y in 0..8 {
+        for x in 0..10 {
+            let i = y * 10 + x;
+            if x < 4 && y >= 3 {
+                assert_eq!(cleared.color[i], pack_rgb([1, 2, 3]));
+                assert_eq!(cleared.depth[i], EMPTY_DEPTH);
+                assert_eq!(cleared.ids[i], ID_NONE);
+            } else {
+                assert_eq!(
+                    (cleared.color[i], cleared.depth[i], cleared.ids[i]),
+                    (before.color[i], before.depth[i], before.ids[i])
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bands_of_a_rect_draw_its_pixels_as_whole_canvas_bands_do() {
+    let (width, height) = (24, 20);
+    let draw = |bands: Vec<CanvasBand<'_>>| {
+        for mut band in bands {
+            for n in 0..30i32 {
+                let (x, y) = ((n * 7) % 27 - 2, (n * 5) % 23 - 1);
+                band.plot_color(x, y, [n as u8, 1, 2]);
+                band.plot_wall_pixel(y, x, 40_000 - n * 10, [3, n as u8, 4]);
+                band.plot_grass_span(x - 1, y, 30_000 + n, (30_000 + n) as u16, [n as u32; 4]);
+                band.plot_grass_blade(x + 2, y - 3, y + 2, 20_000, 20_000, 7 + n as u32);
+            }
+        }
+    };
+    let mut whole = Canvas::new(width, height, [9, 9, 9]);
+    draw(whole.split_bands(3));
+    let untouched = Canvas::new(width, height, [9, 9, 9]);
+    let rects = [
+        [0, 0, 24, 20],
+        [5, 3, 17, 11],
+        [-4, 15, 3, 40],
+        [20, -5, 30, 2],
+        [8, 8, 8, 12],
+    ];
+    for (rect, bands) in rects.into_iter().flat_map(|rect| [(rect, 1), (rect, 4)]) {
+        let mut part = untouched.clone();
+        draw(part.split_bands_in(rect, bands));
+        for y in 0..height {
+            for x in 0..width {
+                let i = y * width + x;
+                let inside = (rect[0]..rect[2]).contains(&(x as i32))
+                    && (rect[1]..rect[3]).contains(&(y as i32));
+                let want = if inside { &whole } else { &untouched };
+                assert_eq!(
+                    (part.color[i], part.depth[i], part.ids[i]),
+                    (want.color[i], want.depth[i], want.ids[i]),
+                    "{rect:?} at ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn restoring_a_snapshot_stops_censor_depth_tracking_as_clearing_does() {
+    let snapshot = numbered(10, 8);
+    let base = vec![7u16; 80];
+    let mut cleared = numbered(10, 8);
+    cleared.begin_censor_depth_tracking(&base);
+    cleared.clear([0, 0, 0]);
+    assert!(cleared.take_censor_depth().is_none());
+
+    let mut whole = Canvas::new(10, 8, [0, 0, 0]);
+    whole.begin_censor_depth_tracking(&base);
+    whole.restore_pixels_from(&snapshot, [0, 0, 0]);
+    assert!(whole.take_censor_depth().is_none());
+
+    // A small dirty set restores rect by rect; a wide one falls back to
+    // the whole copy. Neither keeps tracking.
+    for full in [[[1, 1, 3, 2]], [[0, 0, 10, 8]]] {
+        let mut part = Canvas::new(10, 8, [0, 0, 0]);
+        part.begin_censor_depth_tracking(&base);
+        part.restore_rects_from(&snapshot, &full, &[], [0, 0, 0]);
+        assert!(part.take_censor_depth().is_none(), "{full:?}");
+    }
 }

@@ -186,9 +186,11 @@ pub fn draw_lot_with_band_count(
         None,
         Some(bands.max(1)),
         false,
+        false,
         &NO_HIGHLIGHTS,
-        |_, _| {},
+        |_, _, _| {},
     )
+    .0
 }
 
 /// Draws the objects [`draw_lot`] left out, over a canvas that holds the

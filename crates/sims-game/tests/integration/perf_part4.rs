@@ -812,3 +812,112 @@ fn steady_partial_tier2_restore_and_modal_hover_parity() {
         "moving hover across non-interactive background of open co-op lobby must not request redraw"
     );
 }
+
+/// Median and 95th percentile of `samples` (milliseconds), sorting them.
+fn median_p95(samples: &mut [f64]) -> (f64, f64) {
+    samples.sort_by(f64::total_cmp);
+    let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+    (at(0.5), at(0.95))
+}
+
+/// The pans of [`bench_pan_scroll_game_render`]: each pattern's per-frame
+/// deltas, cycled, reversing every 30 frames so the view stays on the lot.
+const PAN_PATTERNS: [(&str, &[[i32; 2]]); 7] = [
+    ("right-down", &[[10, 6]]),
+    ("left-down", &[[-14, 4]]),
+    ("right", &[[16, 0]]),
+    ("up", &[[0, -12]]),
+    ("diagonal", &[[9, -9], [-7, 7]]),
+    (
+        "rapid",
+        &[[37, -23], [-41, 19], [29, 31], [-33, -27], [64, 0]],
+    ),
+    ("jumps", &[[700, 0], [0, -500], [3, 1]]),
+];
+
+/// Pan/scroll [`Game::render`] timing on House05 in Live Mode, paused:
+/// 120-frame pans of every [`PAN_PATTERNS`] at each zoom and walls mode, at
+/// 1024×768 and 1728×1117, with the median and 95th percentile and what
+/// the median takes of a 60 Hz and a 120 Hz frame. Run with
+/// `cargo test --release -p sims-game --test integration -- --ignored
+/// bench_pan_scroll_game_render --nocapture`.
+#[test]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
+#[allow(clippy::disallowed_methods)] // A benchmark times itself.
+fn bench_pan_scroll_game_render() {
+    use sims_render::{Walls, Zoom};
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        eprintln!("SIMS_INSTALL is not set; skipping bench_pan_scroll_game_render");
+        return;
+    };
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut game = Game::open(&sims_game::Options {
+        install: root,
+        house,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .expect("open House05");
+    game.set_mode(Mode::Live);
+    let mut all = Vec::new();
+    for size in [[1024, 768], [1728, 1117]] {
+        game.resize(size);
+        let mut by_size = Vec::new();
+        for zoom in [Zoom::Far, Zoom::Medium, Zoom::Near] {
+            for _ in 0..3 {
+                if game.view.camera.zoom == zoom {
+                    break;
+                }
+                let step = if game.view.camera.zoom.level() < zoom.level() {
+                    Move::ZoomIn
+                } else {
+                    Move::ZoomOut
+                };
+                let _ = game.apply(step);
+            }
+            assert_eq!(game.view.camera.zoom, zoom);
+            for walls in [Walls::Up, Walls::Cutaway, Walls::Down] {
+                let _ = game.apply(Move::Walls(walls));
+                let mut times = Vec::with_capacity(PAN_PATTERNS.len() * 120);
+                for (_, deltas) in PAN_PATTERNS {
+                    let start = game.view.camera.origin;
+                    let _ = game.render();
+                    let _ = game.render();
+                    for i in 0..120 {
+                        let [dx, dy] = deltas[i % deltas.len()];
+                        let sign = if (i / 30) % 2 == 0 { 1 } else { -1 };
+                        let _ = game.apply(Move::Scroll([dx * sign, dy * sign]));
+                        let t = Instant::now();
+                        let c = game.render();
+                        std::hint::black_box(&c.color);
+                        times.push(t.elapsed().as_secs_f64() * 1e3);
+                    }
+                    let back = game.view.camera.origin;
+                    let _ = game.apply(Move::Scroll([start[0] - back[0], start[1] - back[1]]));
+                }
+                by_size.extend_from_slice(&times);
+                let (median, p95) = median_p95(&mut times);
+                println!(
+                    "BENCH_PAN game.render {}x{} {zoom:?} {walls:?}: median {median:.3} ms p95 {p95:.3} ms",
+                    size[0], size[1]
+                );
+            }
+        }
+        let (median, p95) = median_p95(&mut by_size);
+        println!(
+            "BENCH_PAN game.render {}x{} all: median {median:.3} ms ({:.1}% of a 60 Hz frame, {:.1}% at 120 Hz) p95 {p95:.3} ms",
+            size[0],
+            size[1],
+            median * 6.0,
+            median * 12.0
+        );
+        all.extend(by_size);
+    }
+    let (median, p95) = median_p95(&mut all);
+    println!(
+        "BENCH_PAN game.render overall: median {median:.3} ms ({:.1}% / {:.1}% at 60 / 120 Hz) p95 {p95:.3} ms",
+        median * 6.0,
+        median * 12.0
+    );
+}

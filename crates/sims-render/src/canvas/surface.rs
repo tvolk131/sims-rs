@@ -73,6 +73,7 @@ impl Canvas {
     /// Restores a cached `width * height` snapshot from `other` into `self`,
     /// preserving any caller-supplied extra trailing elements in `color`,
     /// `depth`, and `ids` and clearing them identically to [`Canvas::clear`].
+    /// Like [`Canvas::clear`], it stops any censor depth tracking.
     /// Caller must ensure `self.width == other.width`,
     /// `self.height == other.height`, and `self.has_pixel_storage()`.
     pub(crate) fn restore_pixels_from(&mut self, other: &Canvas, background: [u8; 3]) {
@@ -94,6 +95,7 @@ impl Canvas {
         if self.ids.len() > pixels {
             self.ids[pixels..].fill(ID_NONE);
         }
+        self.censor_depth = None;
         self.pen = other.pen;
         self.rects.clone_from(&other.rects);
     }
@@ -101,7 +103,7 @@ impl Canvas {
     /// Restores only the clamped sub-rectangles `full_rects` (across `color`,
     /// `depth`, and `ids`) and `color_only_rects` (across `color` only) from
     /// `other` into `self`, plus `pen`, `rects`, and any trailing pixels past
-    /// `width * height`.
+    /// `width * height`, stopping any censor depth tracking.
     ///
     /// Falls back to [`Canvas::restore_pixels_from`] if the summed restore
     /// byte-weighted area reaches at least half of a full-canvas restore so
@@ -191,6 +193,7 @@ impl Canvas {
         if self.ids.len() > pixels {
             self.ids[pixels..].fill(ID_NONE);
         }
+        self.censor_depth = None;
         self.pen = other.pen;
         self.rects.clone_from(&other.rects);
     }
@@ -265,6 +268,8 @@ impl Canvas {
                     height,
                     y0,
                     y1: y0 + rows,
+                    x_lo: 0,
+                    x_hi: width,
                     color: c,
                     depth: d,
                     ids: id,
@@ -309,6 +314,8 @@ impl Canvas {
             height: self.height,
             y0: partial_y,
             y1: partial_y + 1,
+            x_lo: 0,
+            x_hi: self.width,
             color: &mut color,
             depth: &mut depth,
             ids: &mut ids,
@@ -321,6 +328,128 @@ impl Canvas {
         if let (Some(dst), Some(src)) = (self.censor_depth.as_deref_mut(), censor_row.as_deref()) {
             dst[row_start..min_len].copy_from_slice(&src[..partial_cols]);
         }
+    }
+
+    /// Clamps `rect` to this canvas, returning `[x0, y0, x1, y1]` as
+    /// `usize` with `x0 <= x1 <= width` and `y0 <= y1 <= height`.
+    pub(crate) fn clamp_rect(&self, [x0, y0, x1, y1]: Rect) -> [usize; 4] {
+        let clamp = |v: i32, limit: usize| usize::try_from(v.max(0)).unwrap_or(0).min(limit);
+        let cx0 = clamp(x0, self.width);
+        let cy0 = clamp(y0, self.height);
+        [
+            cx0,
+            cy0,
+            clamp(x1, self.width).max(cx0),
+            clamp(y1, self.height).max(cy0),
+        ]
+    }
+
+    /// Splits the rows of `rect` (clamped to the canvas) into up to
+    /// `num_bands` disjoint row bands whose column window is the rect's
+    /// columns, so rasterizing every command into them draws exactly the
+    /// pixels inside `rect` as a whole-canvas rasterization would.
+    /// Caller must ensure `self.has_pixel_storage()`.
+    pub(crate) fn split_bands_in(&mut self, rect: Rect, num_bands: usize) -> Vec<CanvasBand<'_>> {
+        let [x0, y0, x1, y1] = self.clamp_rect(rect);
+        if x0 >= x1 || y0 >= y1 {
+            return Vec::new();
+        }
+        let width = self.width;
+        let height = self.height;
+        let rows = y1 - y0;
+        let bands = num_bands.clamp(1, rows);
+        let band_rows = rows.div_ceil(bands);
+        let band_pixels = band_rows * width;
+        let range = y0 * width..y1 * width;
+        let color = &mut self.color[range.clone()];
+        let depth = &mut self.depth[range.clone()];
+        let ids = &mut self.ids[range.clone()];
+        let mut censor_chunks = self
+            .censor_depth
+            .as_deref_mut()
+            .filter(|m| m.len() >= range.end)
+            .map(|m| m[range].chunks_mut(band_pixels));
+        color
+            .chunks_mut(band_pixels)
+            .zip(depth.chunks_mut(band_pixels))
+            .zip(ids.chunks_mut(band_pixels))
+            .enumerate()
+            .map(|(i, ((c, d), id))| {
+                let band_y0 = y0 + i * band_rows;
+                CanvasBand {
+                    width,
+                    height,
+                    y0: band_y0,
+                    y1: band_y0 + c.len() / width,
+                    x_lo: x0,
+                    x_hi: x1,
+                    color: c,
+                    depth: d,
+                    ids: id,
+                    censor_depth: censor_chunks.as_mut().and_then(Iterator::next),
+                }
+            })
+            .collect()
+    }
+
+    /// Clears the pixels of `rect` (clamped to the canvas) as
+    /// [`Canvas::clear`] clears every pixel: `background`, empty depth and no
+    /// IDs. Caller must ensure `self.has_pixel_storage()`.
+    pub(crate) fn clear_rect(&mut self, rect: Rect, background: [u8; 3]) {
+        let [x0, y0, x1, y1] = self.clamp_rect(rect);
+        if x0 >= x1 {
+            return;
+        }
+        let packed = pack_rgb(background);
+        for y in y0..y1 {
+            let (color, depth, ids) = self.row_slices_mut(y, x0, x1);
+            color.fill(packed);
+            depth.fill(EMPTY_DEPTH);
+            ids.fill(ID_NONE);
+        }
+    }
+
+    /// Moves the `width * height` pixels (`color`, `depth`, `ids`) by
+    /// `[dx, dy]` in place: afterwards pixel `(x, y)` holds what
+    /// `(x - dx, y - dy)` held wherever that lies on the canvas. Pixels it
+    /// does not cover keep stale values for the caller to repaint. Leaves
+    /// `pen`, `rects` and the censor depth alone. Caller must ensure
+    /// `self.has_pixel_storage()`.
+    pub(crate) fn scroll_pixels(&mut self, [dx, dy]: [i32; 2]) {
+        let (w, h) = (self.width, self.height);
+        let (Ok(adx), Ok(ady)) = (
+            usize::try_from(dx.unsigned_abs()),
+            usize::try_from(dy.unsigned_abs()),
+        ) else {
+            return;
+        };
+        if adx >= w || ady >= h || (adx == 0 && ady == 0) {
+            return;
+        }
+        let len = w - adx;
+        let (src_x, dst_x) = if dx >= 0 { (0, adx) } else { (adx, 0) };
+        let mut shift_row = |y: usize| {
+            let src_y = if dy >= 0 { y - ady } else { y + ady };
+            let src = src_y * w + src_x..src_y * w + src_x + len;
+            let dst = y * w + dst_x;
+            self.color.copy_within(src.clone(), dst);
+            self.depth.copy_within(src.clone(), dst);
+            self.ids.copy_within(src, dst);
+        };
+        // Visit rows so no source row is overwritten before it is read.
+        if dy > 0 {
+            (ady..h).rev().for_each(&mut shift_row);
+        } else {
+            (0..h - ady).for_each(&mut shift_row);
+        }
+    }
+
+    /// Forgets what was drawn as [`Canvas::clear`] does (the recorded
+    /// rectangles, the pen and the censor depth) without touching pixels.
+    pub(crate) fn reset_drawn(&mut self) {
+        self.censor_depth = None;
+        self.pen = ID_NONE;
+        self.rects.clear();
     }
 
     /// Mutable row slices for `(color, depth, ids)` on row `y`, columns `x0..x1`.
