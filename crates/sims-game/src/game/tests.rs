@@ -39,6 +39,7 @@ mod relationships_centre;
 mod relationships_regressions;
 mod render_and_tier2;
 mod roof_and_scroll_limits;
+mod scroll_redraw;
 mod speed_sounds;
 mod text_field_sounds;
 mod tutorial_and_portraits;

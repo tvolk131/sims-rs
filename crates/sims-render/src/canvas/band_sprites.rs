@@ -25,6 +25,7 @@ impl CanvasBand<'_> {
         let (mut y0, mut y1, ay) = clip_span(at[1], pattern.height, self.height);
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -202,6 +203,7 @@ impl CanvasBand<'_> {
         let (mut y0, mut y1, ay) = clip_span(at[1], pattern.height, self.height);
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -329,6 +331,7 @@ impl CanvasBand<'_> {
         let (mut y0, mut y1, ay) = clip_span(at[1], image.height, self.height);
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -659,6 +662,7 @@ impl CanvasBand<'_> {
         let (mut y0, mut y1, ay) = clip_span(at[1], image.height, self.height);
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -752,6 +756,7 @@ impl CanvasBand<'_> {
         let (mut y0, mut y1, ay) = clip_span(at[1], mask.height, self.height);
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }

@@ -70,6 +70,8 @@ pub(super) fn rasterize_band(
                     continue;
                 }
                 let canvas_w = i64::try_from(band.width).unwrap_or(i64::MAX);
+                let x_lo = i64::try_from(band.x_lo).unwrap_or(i64::MAX);
+                let x_hi = i64::try_from(band.x_hi).unwrap_or(i64::MAX);
                 let by0_i32 = by0 as i32;
                 let by1_i32 = by1 as i32;
                 let palette = grass.packed_palette(*view);
@@ -85,6 +87,8 @@ pub(super) fn rasterize_band(
                         if column.height <= 0
                             || i64::from(column.x) + 4 <= 0
                             || i64::from(column.x) >= canvas_w
+                            || i64::from(column.x) + 4 <= x_lo
+                            || i64::from(column.x) >= x_hi
                         {
                             return;
                         }

@@ -43,6 +43,7 @@ impl<'a> Painter<'a> {
             row_blits: Vec::new(),
             row_colors: wall_rows::Colors::default(),
             row_buffer: RowBuffer::Skip,
+            view: None,
         }
     }
 
@@ -55,215 +56,11 @@ impl<'a> Painter<'a> {
             return;
         }
         let assets: &Assets = self.assets;
-        let pools = assets.pools();
-        let mut resolved = Vec::with_capacity(self.commands.len());
-        for cmd in self.commands.drain(..) {
-            let kind = match cmd.kind {
-                DrawCmdKind::GrassTile {
-                    view,
-                    heights,
-                    shades,
-                    colors,
-                    left,
-                    bottom,
-                    zoom,
-                    depth,
-                    depth_clamped,
-                    clip_bottom,
-                } => ResolvedCmdKind::GrassTile {
-                    view,
-                    heights,
-                    shades,
-                    colors,
-                    left,
-                    bottom,
-                    zoom,
-                    depth,
-                    depth_clamped,
-                    clip_bottom,
-                },
-                DrawCmdKind::TerrainGrid {
-                    left,
-                    y_left,
-                    y_top,
-                    y_right,
-                    half_w,
-                    step,
-                    mask,
-                    clip_bottom,
-                } => ResolvedCmdKind::TerrainGrid {
-                    left,
-                    y_left,
-                    y_top,
-                    y_right,
-                    half_w,
-                    step,
-                    mask,
-                    clip_bottom,
-                },
-                DrawCmdKind::RowDepthSprite {
-                    sprite,
-                    at,
-                    columns,
-                    sub_rect,
-                    clip_bottom,
-                    light,
-                    depth,
-                } => {
-                    let Some((image, spans)) = sprite.resolve(assets) else {
-                        continue;
-                    };
-                    ResolvedCmdKind::RowDepthSprite {
-                        image,
-                        spans,
-                        at,
-                        columns,
-                        sub_rect,
-                        clip_bottom,
-                        light,
-                        depth,
-                    }
-                }
-                DrawCmdKind::WaterOverlay {
-                    sprite,
-                    at,
-                    clip_bottom,
-                    light,
-                    water_base,
-                    first_row,
-                } => {
-                    let Some((image, spans)) = sprite.resolve(assets) else {
-                        continue;
-                    };
-                    ResolvedCmdKind::WaterOverlay {
-                        image,
-                        spans,
-                        at,
-                        clip_bottom,
-                        light,
-                        water_base,
-                        first_row,
-                    }
-                }
-                DrawCmdKind::ShadowMask {
-                    zoom,
-                    code,
-                    at,
-                    strength,
-                    base_d,
-                    first_row,
-                } => {
-                    let Some(mask) = assets.shadow_mask_cached(zoom, code) else {
-                        continue;
-                    };
-                    ResolvedCmdKind::ShadowMask {
-                        mask,
-                        at,
-                        strength,
-                        base_d,
-                        first_row,
-                    }
-                }
-                DrawCmdKind::MaskedWall {
-                    pattern,
-                    mask,
-                    at,
-                    columns,
-                    light,
-                    depth,
-                } => {
-                    let (Some((pat, pat_spans)), Some((msk, mask_spans))) =
-                        (pattern.resolve(assets), mask.resolve(assets))
-                    else {
-                        continue;
-                    };
-                    let light = match light {
-                        WallLight::Flat(plain) => ResolvedWallLight::Flat(plain),
-                        WallLight::WallPools {
-                            base,
-                            zoom,
-                            along_y,
-                            rise,
-                            lamps,
-                        } => {
-                            let resolved_pools = lamps.map(|item| {
-                                let (along, dist) = item?;
-                                pools?.wall_ref(along_y, zoom, along, dist)
-                            });
-                            ResolvedWallLight::WallPools {
-                                base,
-                                rise,
-                                pools: resolved_pools,
-                            }
-                        }
-                    };
-                    ResolvedCmdKind::MaskedWall {
-                        pattern: pat,
-                        pat_spans,
-                        mask: msk,
-                        mask_spans,
-                        at,
-                        columns,
-                        light,
-                        depth,
-                    }
-                }
-                DrawCmdKind::WallLeftovers { pixels, depth } => {
-                    ResolvedCmdKind::WallLeftovers { pixels, depth }
-                }
-                DrawCmdKind::DepthSprite {
-                    sprite,
-                    at,
-                    flip,
-                    slack,
-                    columns,
-                    pen,
-                    shading,
-                    depth,
-                } => {
-                    let Some((image, spans)) = sprite.resolve(assets) else {
-                        continue;
-                    };
-                    ResolvedCmdKind::DepthSprite {
-                        image,
-                        spans,
-                        at,
-                        flip,
-                        slack,
-                        columns,
-                        pen,
-                        shading,
-                        depth,
-                    }
-                }
-                DrawCmdKind::LegacyColorSprite {
-                    sprite,
-                    at,
-                    flip,
-                    pen,
-                    shading,
-                } => {
-                    let Some((image, _)) = sprite.resolve(assets) else {
-                        continue;
-                    };
-                    ResolvedCmdKind::LegacyColorSprite {
-                        image,
-                        at,
-                        flip,
-                        pen,
-                        shading,
-                    }
-                }
-            };
-            resolved.push(ResolvedCmd {
-                y0: cmd.y0,
-                y1: cmd.y1,
-                kind,
-            });
-        }
+        let resolved = resolve_commands(&mut self.commands, assets);
         if resolved.is_empty() {
             return;
         }
+        let pools = assets.pools();
         let num_bands = self
             .band_override
             .map(|b| b.clamp(1, MAX_BAND_WORKERS))
@@ -272,23 +69,13 @@ impl<'a> Painter<'a> {
             });
         let depth_table = &self.depth;
         let grass = self.grass;
-        let mut bands = self.canvas.split_bands(num_bands);
-        if bands.len() <= 1 {
-            if let Some(band) = bands.first_mut() {
-                rasterize_band(band, &resolved, depth_table, pools, grass);
-            }
-        } else if let Some(pool) = band_pool() {
-            let cmds = &resolved;
-            pool.install(|| {
-                bands.par_iter_mut().for_each(|band| {
-                    rasterize_band(band, cmds, depth_table, pools, grass);
-                });
-            });
-        } else {
-            for band in &mut bands {
-                rasterize_band(band, &resolved, depth_table, pools, grass);
-            }
-        }
+        rasterize_bands(
+            self.canvas.split_bands(num_bands),
+            &resolved,
+            depth_table,
+            pools,
+            grass,
+        );
         self.canvas.rasterize_partial_tail_row(|band| {
             rasterize_band(band, &resolved, depth_table, pools, grass);
         });
@@ -387,5 +174,246 @@ impl<'a> Painter<'a> {
             level,
             self.corner_elevation(corner),
         )
+    }
+}
+
+/// Resolves the sprites of `commands` (draining them) in `assets`, dropping
+/// those whose sprites are missing.
+pub(super) fn resolve_commands<'r>(
+    commands: &mut Vec<DrawCmd>,
+    assets: &'r Assets,
+) -> Vec<ResolvedCmd<'r>> {
+    let pools = assets.pools();
+    let mut resolved = Vec::with_capacity(commands.len());
+    for cmd in commands.drain(..) {
+        let kind = match cmd.kind {
+            DrawCmdKind::GrassTile {
+                view,
+                heights,
+                shades,
+                colors,
+                left,
+                bottom,
+                zoom,
+                depth,
+                depth_clamped,
+                clip_bottom,
+            } => ResolvedCmdKind::GrassTile {
+                view,
+                heights,
+                shades,
+                colors,
+                left,
+                bottom,
+                zoom,
+                depth,
+                depth_clamped,
+                clip_bottom,
+            },
+            DrawCmdKind::TerrainGrid {
+                left,
+                y_left,
+                y_top,
+                y_right,
+                half_w,
+                step,
+                mask,
+                clip_bottom,
+            } => ResolvedCmdKind::TerrainGrid {
+                left,
+                y_left,
+                y_top,
+                y_right,
+                half_w,
+                step,
+                mask,
+                clip_bottom,
+            },
+            DrawCmdKind::RowDepthSprite {
+                sprite,
+                at,
+                columns,
+                sub_rect,
+                clip_bottom,
+                light,
+                depth,
+            } => {
+                let Some((image, spans)) = sprite.resolve(assets) else {
+                    continue;
+                };
+                ResolvedCmdKind::RowDepthSprite {
+                    image,
+                    spans,
+                    at,
+                    columns,
+                    sub_rect,
+                    clip_bottom,
+                    light,
+                    depth,
+                }
+            }
+            DrawCmdKind::WaterOverlay {
+                sprite,
+                at,
+                clip_bottom,
+                light,
+                water_base,
+                first_row,
+            } => {
+                let Some((image, spans)) = sprite.resolve(assets) else {
+                    continue;
+                };
+                ResolvedCmdKind::WaterOverlay {
+                    image,
+                    spans,
+                    at,
+                    clip_bottom,
+                    light,
+                    water_base,
+                    first_row,
+                }
+            }
+            DrawCmdKind::ShadowMask {
+                zoom,
+                code,
+                at,
+                strength,
+                base_d,
+                first_row,
+            } => {
+                let Some(mask) = assets.shadow_mask_cached(zoom, code) else {
+                    continue;
+                };
+                ResolvedCmdKind::ShadowMask {
+                    mask,
+                    at,
+                    strength,
+                    base_d,
+                    first_row,
+                }
+            }
+            DrawCmdKind::MaskedWall {
+                pattern,
+                mask,
+                at,
+                columns,
+                light,
+                depth,
+            } => {
+                let (Some((pat, pat_spans)), Some((msk, mask_spans))) =
+                    (pattern.resolve(assets), mask.resolve(assets))
+                else {
+                    continue;
+                };
+                let light = match light {
+                    WallLight::Flat(plain) => ResolvedWallLight::Flat(plain),
+                    WallLight::WallPools {
+                        base,
+                        zoom,
+                        along_y,
+                        rise,
+                        lamps,
+                    } => {
+                        let resolved_pools = lamps.map(|item| {
+                            let (along, dist) = item?;
+                            pools?.wall_ref(along_y, zoom, along, dist)
+                        });
+                        ResolvedWallLight::WallPools {
+                            base,
+                            rise,
+                            pools: resolved_pools,
+                        }
+                    }
+                };
+                ResolvedCmdKind::MaskedWall {
+                    pattern: pat,
+                    pat_spans,
+                    mask: msk,
+                    mask_spans,
+                    at,
+                    columns,
+                    light,
+                    depth,
+                }
+            }
+            DrawCmdKind::WallLeftovers { pixels, depth } => {
+                ResolvedCmdKind::WallLeftovers { pixels, depth }
+            }
+            DrawCmdKind::DepthSprite {
+                sprite,
+                at,
+                flip,
+                slack,
+                columns,
+                pen,
+                shading,
+                depth,
+            } => {
+                let Some((image, spans)) = sprite.resolve(assets) else {
+                    continue;
+                };
+                ResolvedCmdKind::DepthSprite {
+                    image,
+                    spans,
+                    at,
+                    flip,
+                    slack,
+                    columns,
+                    pen,
+                    shading,
+                    depth,
+                }
+            }
+            DrawCmdKind::LegacyColorSprite {
+                sprite,
+                at,
+                flip,
+                pen,
+                shading,
+            } => {
+                let Some((image, _)) = sprite.resolve(assets) else {
+                    continue;
+                };
+                ResolvedCmdKind::LegacyColorSprite {
+                    image,
+                    at,
+                    flip,
+                    pen,
+                    shading,
+                }
+            }
+        };
+        resolved.push(ResolvedCmd {
+            y0: cmd.y0,
+            y1: cmd.y1,
+            kind,
+        });
+    }
+    resolved
+}
+
+/// Rasterizes `cmds` into each of `bands`, in parallel when there are
+/// several.
+pub(super) fn rasterize_bands(
+    mut bands: Vec<CanvasBand<'_>>,
+    cmds: &[ResolvedCmd<'_>],
+    depth_table: &Depth,
+    pools: Option<&Pools>,
+    grass: Option<&Grass>,
+) {
+    if bands.len() <= 1 {
+        if let Some(band) = bands.first_mut() {
+            rasterize_band(band, cmds, depth_table, pools, grass);
+        }
+    } else if let Some(pool) = band_pool() {
+        pool.install(|| {
+            bands.par_iter_mut().for_each(|band| {
+                rasterize_band(band, cmds, depth_table, pools, grass);
+            });
+        });
+    } else {
+        for band in &mut bands {
+            rasterize_band(band, cmds, depth_table, pools, grass);
+        }
     }
 }

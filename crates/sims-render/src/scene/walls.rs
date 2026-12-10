@@ -264,6 +264,9 @@ impl<'a> Painter<'a> {
                 .collect();
             let ys = pixels.iter().map(|&([_, y], _)| y as usize);
             if let (Some(y0), Some(y1)) = (ys.clone().min(), ys.max()) {
+                if let Some(record) = &mut self.view {
+                    record.note_leftovers(self.camera.origin, at, &pixels);
+                }
                 self.commands.push(DrawCmd {
                     y0,
                     y1: y1 + 1,

@@ -22,6 +22,7 @@ mod held;
 mod moving_pass;
 mod order;
 mod placement;
+mod scroll;
 mod sprites;
 mod walls;
 

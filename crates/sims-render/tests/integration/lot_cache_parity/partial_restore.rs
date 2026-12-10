@@ -172,10 +172,11 @@ fn partial_tier2_restore_and_deferred_pan_match_full_restore_byte_for_byte() {
     assert_eq!(partial_cache.last_hit(), CacheHit::Environment);
     assert_eq!(partial_canvas, full_canvas, "highlight transition");
 
-    // 4. Consecutive pan misses defer snapshots while keeping pixel parity,
-    //    then re-cache once the camera settles for 1 frame.
+    // 4. Consecutive pan misses (jumps too far to scroll) defer snapshots
+    //    while keeping pixel parity, then re-cache once the camera settles
+    //    for 1 frame.
     for pan in 1..=4 {
-        camera.origin[0] += 12;
+        camera.origin[0] += 412;
         partial_cache.draw_lot_with_preview_options_highlights_and_dirty(
             &world,
             &lot,

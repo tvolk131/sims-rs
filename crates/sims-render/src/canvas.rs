@@ -157,6 +157,10 @@ pub(crate) struct CanvasBand<'a> {
     pub height: usize,
     pub y0: usize,
     pub y1: usize,
+    /// Column window `[x_lo, x_hi)` (within `0..=width`): blitters draw only
+    /// these columns of the band's rows (`0..width` for a whole-row band).
+    pub x_lo: usize,
+    pub x_hi: usize,
     pub color: &'a mut [u32],
     pub depth: &'a mut [u16],
     pub ids: &'a mut [u16],

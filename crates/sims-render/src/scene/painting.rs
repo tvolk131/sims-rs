@@ -119,9 +119,11 @@ fn paint_highlighted(
         None,
         None,
         false,
+        false,
         highlights,
-        |_, _| {},
+        |_, _, _| {},
     )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -138,9 +140,10 @@ pub(crate) fn paint_lot_with_env_hook(
     held: BTreeSet<u16>,
     cut_mask: Option<&Mask>,
     level1_openings: Option<&BTreeMap<Edge, (usize, u16)>>,
+    record_view: bool,
     highlights: &Highlights,
-    after_level1_env: impl FnMut(&Canvas, Stats),
-) -> Stats {
+    after_level1_env: impl FnMut(&Canvas, Stats, Option<&ViewDependence>),
+) -> (Stats, Option<ViewDependence>) {
     paint_with_precomputed(
         world,
         lot,
@@ -157,6 +160,7 @@ pub(crate) fn paint_lot_with_env_hook(
         level1_openings,
         None,
         true,
+        record_view,
         highlights,
         after_level1_env,
     )
@@ -179,8 +183,9 @@ pub(crate) fn paint_lot_from_env(
     held: BTreeSet<u16>,
     cut_mask: Option<&Mask>,
     env_stats: Stats,
+    env_view: Option<&ViewDependence>,
     highlights: &Highlights,
-) -> Stats {
+) -> (Stats, Option<ViewDependence>) {
     let mut painter = Painter::new(
         world,
         lot,
@@ -196,6 +201,7 @@ pub(crate) fn paint_lot_from_env(
         None,
     );
     painter.stats = env_stats;
+    painter.view = env_view.cloned();
     painter.highlights = highlights;
     let top = camera.level.clamp(1, 2);
     let cut1 = cut(lot, camera, 1, top, cut_mask);
@@ -209,7 +215,7 @@ pub(crate) fn paint_lot_from_env(
         painter.objects(2, &cut2);
     }
     painter.flush_commands();
-    painter.stats
+    (painter.stats, painter.view.take())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -229,9 +235,10 @@ pub(super) fn paint_with_precomputed(
     level1_openings: Option<&BTreeMap<Edge, (usize, u16)>>,
     band_override: Option<usize>,
     flush_for_env_hook: bool,
+    record_view: bool,
     highlights: &Highlights,
-    mut after_level1_env: impl FnMut(&Canvas, Stats),
-) -> Stats {
+    mut after_level1_env: impl FnMut(&Canvas, Stats, Option<&ViewDependence>),
+) -> (Stats, Option<ViewDependence>) {
     let time_of_day = world.globals.get(4).copied().unwrap_or(lot.time_of_day);
     let house = world.globals.get(10).copied().unwrap_or(0);
     canvas.clear(background(time_of_day, house));
@@ -250,27 +257,50 @@ pub(super) fn paint_with_precomputed(
         band_override,
     );
     painter.highlights = highlights;
-    let top = camera.level.clamp(1, 2);
-    for level in 1..=top {
-        painter.floors(level);
-        let cut = cut(lot, camera, level, top, cut_mask);
-        let corners = painter.corners(level, &cut);
-        if level == 1
-            && let Some(openings) = level1_openings
-        {
-            painter.walls_with_openings(level, &cut, &corners, openings);
-        } else {
-            painter.walls(level, &cut, &corners);
-        }
-        painter.trims(level, &corners);
-        if level == 1 && flush_for_env_hook {
-            painter.flush_commands();
-            after_level1_env(painter.canvas, painter.stats);
-        }
-        painter.objects(level, &cut);
+    if record_view {
+        painter.view = Some(ViewDependence::new());
     }
+    painter.lot_levels(cut_mask, level1_openings, |painter| {
+        if flush_for_env_hook {
+            painter.flush_commands();
+            after_level1_env(painter.canvas, painter.stats, painter.view.as_ref());
+        }
+    });
     painter.flush_commands();
-    painter.stats
+    (painter.stats, painter.view.take())
+}
+
+impl Painter<'_> {
+    /// Generates the draw commands of the lot pass's levels, in the
+    /// original's order: for each level shown, its floors, walls and trims,
+    /// then (after `after_level1_env` on level 1) its objects.
+    pub(super) fn lot_levels(
+        &mut self,
+        cut_mask: Option<&Mask>,
+        level1_openings: Option<&BTreeMap<Edge, (usize, u16)>>,
+        mut after_level1_env: impl FnMut(&mut Self),
+    ) {
+        let lot = self.lot;
+        let camera = self.camera;
+        let top = camera.level.clamp(1, 2);
+        for level in 1..=top {
+            self.floors(level);
+            let cut = cut(lot, camera, level, top, cut_mask);
+            let corners = self.corners(level, &cut);
+            if level == 1
+                && let Some(openings) = level1_openings
+            {
+                self.walls_with_openings(level, &cut, &corners, openings);
+            } else {
+                self.walls(level, &cut, &corners);
+            }
+            self.trims(level, &corners);
+            if level == 1 {
+                after_level1_env(self);
+            }
+            self.objects(level, &cut);
+        }
+    }
 }
 
 /// How a level's walls are cut. Only the top floor shown is cut away; the

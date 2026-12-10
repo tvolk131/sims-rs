@@ -1,0 +1,117 @@
+//! Panning: the lot cache's scrolled frames against uncached ones, as
+//! [`Game::render`] draws them and as [`Game::under`] picks from them, and
+//! how often a pan's frame is drawn twice.
+
+use super::*;
+use sims_render::{CacheHit, Walls};
+
+/// Opens House05 in Live Mode at 1024×768, paused.
+fn open_house05() -> Option<Game> {
+    let root = std::env::var_os("SIMS_INSTALL").map(PathBuf::from)?;
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut game = Game::open(&Options {
+        install: root,
+        house,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .expect("open House05");
+    game.resize([1024, 768]);
+    game.set_mode(Mode::Live);
+    Some(game)
+}
+
+/// [`Game::render`], reporting how the lot cache drew the frame first and
+/// whether it drew the frame twice.
+fn render_counting(game: &mut Game) -> (CacheHit, bool) {
+    game.deliver_lot_removals();
+    let pointed_before = game.pointed();
+    game.draw();
+    let first = game.lot_cache.last_hit();
+    let again = game.follow() || game.pointed() != pointed_before;
+    if again {
+        game.prev_steady_key = None;
+        game.present_damage = None;
+        game.hud.reuse_needs_trend_for_redraw();
+        game.draw();
+    }
+    game.buy_popup_up =
+        game.hud.controls.mode == Mode::Buy && game.hud.buy_layout().popup.is_some();
+    (first, again)
+}
+
+/// Points over the lot, inside the house viewport.
+const PROBES: [[i32; 2]; 6] = [
+    [512, 300],
+    [300, 250],
+    [700, 420],
+    [420, 520],
+    [600, 180],
+    [256, 400],
+];
+
+#[test]
+fn scrolled_frames_and_picks_match_uncached_frames() {
+    let (Some(mut game), Some(mut fresh)) = (open_house05(), open_house05()) else {
+        return;
+    };
+    let deltas: [[i32; 2]; 12] = [
+        [10, 6],
+        [-14, 4],
+        [16, 0],
+        [0, -12],
+        [9, -9],
+        [-7, 7],
+        [1, 1],
+        [0, -2],
+        [-3, 5],
+        [64, 0],
+        [0, 64],
+        [-64, -64],
+    ];
+    let (mut frames, mut scrolls, mut twice) = (0, 0, 0);
+    for walls in [Walls::Up, Walls::Cutaway, Walls::Down] {
+        for g in [&mut game, &mut fresh] {
+            let _ = g.apply(Move::Walls(walls));
+            let _ = g.hover(PROBES[0]);
+            let _ = g.render();
+        }
+        for (i, &delta) in deltas.iter().cycle().take(24).enumerate() {
+            for g in [&mut game, &mut fresh] {
+                let _ = g.apply(Move::Scroll(delta));
+            }
+            let (first, again) = render_counting(&mut game);
+            twice += usize::from(again);
+            fresh.invalidate_lot_cache_surface();
+            let _ = fresh.render();
+            if walls != Walls::Cutaway {
+                // The cutaway follows the view, so a pan may change it.
+                frames += 1;
+                scrolls += usize::from(first == CacheHit::Scroll);
+            }
+            assert_eq!(game.view.camera, fresh.view.camera);
+            assert!(
+                game.canvas.color == fresh.canvas.color
+                    && game.canvas.depth == fresh.canvas.depth
+                    && game.canvas.ids() == fresh.canvas.ids(),
+                "{walls:?} frame {i}: the scrolled frame differs from the uncached one"
+            );
+            assert_eq!(
+                game.lot_depth_slice(),
+                fresh.lot_depth_slice(),
+                "{walls:?} frame {i}: lot depth"
+            );
+            assert_eq!(
+                PROBES.map(|point| game.under(point)),
+                PROBES.map(|point| fresh.under(point)),
+                "{walls:?} frame {i}: picks"
+            );
+        }
+    }
+    eprintln!("walls up/down pan frames {frames}, scrolled {scrolls}; drawn twice {twice} of 72");
+    assert!(
+        scrolls * 2 > frames,
+        "most pan frames scroll ({scrolls} of {frames})"
+    );
+}

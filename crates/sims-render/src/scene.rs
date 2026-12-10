@@ -35,6 +35,7 @@ mod order;
 mod painter;
 mod painting;
 mod placement;
+mod scroll;
 #[cfg(test)]
 pub(crate) mod tests;
 mod walls;
@@ -73,12 +74,14 @@ use objects::{
     buy_preview_overrides, rotate_direction,
 };
 use order::{draw_key, id_word, in_slot, object_order, wall_order};
+use painter::{rasterize_bands, resolve_commands};
 use painting::{Pass, cut, draw_set, paint, paint_with_precomputed};
 pub use painting::{draw_lot_with_preview_and_highlights, draw_with, holds_person};
 pub(crate) use painting::{paint_lot_from_env, paint_lot_with_env_hook};
 pub(crate) use placement::place_moved;
 use placement::{object_edge, part_fine, place, place_base, project_fine_terrain, sprite_offset};
 pub use placement::{object_screen, view_direction};
+pub(crate) use scroll::{ViewDependence, paint_lot_scrolled, scroll_phase, worth_scrolling};
 use walls::split_half_rect;
 
 /// Rows between a tile's left corner and the top of its first grass
@@ -199,6 +202,10 @@ struct Painter<'a> {
     row_blits: Vec<RowBlit>,
     row_colors: wall_rows::Colors,
     row_buffer: RowBuffer,
+    /// What of the drawing depends on where the view is, not only on
+    /// positions relative to the camera origin, when the caller records it
+    /// ([`ViewDependence`]).
+    view: Option<ViewDependence>,
 }
 
 /// The shadow code, turned into the view by `rotation`, and strength of the

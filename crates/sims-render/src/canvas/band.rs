@@ -3,12 +3,27 @@
 use super::*;
 
 impl CanvasBand<'_> {
+    /// Clamps a clipped column span `[x0, x1)` to this band's column window
+    /// `[x_lo, x_hi)` ([`Canvas::split_bands_in`]). Every blitter derives its
+    /// source column from the clamped `x0`, so pixels inside the window are
+    /// drawn exactly as without one.
+    #[inline(always)]
+    pub(crate) fn window_x(&self, x0: usize, x1: usize) -> (usize, usize) {
+        (x0.max(self.x_lo), x1.min(self.x_hi))
+    }
+
+    /// Whether column `px` lies inside this band's column window.
+    #[inline(always)]
+    pub(crate) fn in_window(&self, px: usize) -> bool {
+        px >= self.x_lo && px < self.x_hi
+    }
+
     #[inline]
     pub(crate) fn plot_color(&mut self, x: i32, y: i32, rgb: [u8; 3]) {
         let (Ok(px), Ok(py)) = (usize::try_from(x), usize::try_from(y)) else {
             return;
         };
-        if px < self.width && py >= self.y0 && py < self.y1 {
+        if self.in_window(px) && py >= self.y0 && py < self.y1 {
             self.color[(py - self.y0) * self.width + px] = pack_rgb(rgb);
         }
     }
@@ -32,6 +47,7 @@ impl CanvasBand<'_> {
         let (mut y0, mut y1, ay) = clip_span(at[1], image.height, self.height);
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -62,7 +78,7 @@ impl CanvasBand<'_> {
         let (Ok(px), Ok(py)) = (usize::try_from(x), usize::try_from(y)) else {
             return;
         };
-        if px < self.width && py >= self.y0 && py < self.y1 {
+        if self.in_window(px) && py >= self.y0 && py < self.y1 {
             let i = (py - self.y0) * self.width + px;
             if depth <= i32::from(self.depth[i]) + 1 {
                 self.depth[i] = clamp_depth(depth);
@@ -91,7 +107,7 @@ impl CanvasBand<'_> {
             return;
         }
         let local_row = (py - self.y0) * self.width;
-        if x >= 0 && (x as usize).saturating_add(4) <= self.width {
+        if usize::try_from(x).is_ok_and(|x| x >= self.x_lo && x.saturating_add(4) <= self.x_hi) {
             let start = local_row + x as usize;
             let end = start + 4;
             // Native `0x49da21` (`0x49daa4..0x49dabe`) writes grass columns
@@ -109,7 +125,7 @@ impl CanvasBand<'_> {
             else {
                 continue;
             };
-            if px < self.width {
+            if self.in_window(px) {
                 let target = local_row + px;
                 self.depth[target] = depth_clamped;
                 self.ids[target] = ID_NONE;
@@ -134,7 +150,7 @@ impl CanvasBand<'_> {
         let Ok(px) = usize::try_from(x) else {
             return;
         };
-        if px >= self.width {
+        if !self.in_window(px) {
             return;
         }
         let Ok(bottom_usize) = usize::try_from(bottom) else {
@@ -194,6 +210,7 @@ impl CanvasBand<'_> {
         }
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -360,6 +377,7 @@ impl CanvasBand<'_> {
         }
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -440,6 +458,7 @@ impl CanvasBand<'_> {
         let (mut y0, mut y1, ay) = clip_span(at[1], image.height, max_h);
         y0 = y0.max(self.y0);
         y1 = y1.min(self.y1);
+        let (x0, x1) = self.window_x(x0, x1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
