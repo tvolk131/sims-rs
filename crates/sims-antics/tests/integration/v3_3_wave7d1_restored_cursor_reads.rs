@@ -1,9 +1,10 @@
 //! `.antics` v3.3 Wave 7D-1: reads of the cursor around a handle's restore, and bare handles in
 //! closures.
 //!
-//! - A restore goes before the whole statement holding a handle's use. A read of `stack_obj`
-//!   between the restore and the use (in a step that assigns a mutable handle after the read,
-//!   or after a step that uses the handle on some paths only) is refused: the compiled cursor
+//! - A restore goes before the whole statement holding a handle's use. Anything that observes
+//!   the cursor between the restore and the use (a read of `stack_obj`, a call, raw code, a
+//!   guard's glue; in a step that assigns a mutable handle after it, after a step that uses the
+//!   handle on some paths only, or past a jump or an early exit) is refused: the compiled cursor
 //!   would hold the handle's object where the source holds the one it moved the cursor to.
 //! - A bare handle in a closure (`|| h == 11`) reads the cursor where the closure runs.
 //!
@@ -26,9 +27,20 @@ impl Object for Ledger {{
 }}
 {head}
 impl Ledger {{
+    #[bhav(id = 4301)]
+    fn peek(&mut self) -> bool {{
+        stack_obj.attr[2] == 7
+    }}
+
     #[bhav(id = 4302)]
     #[ret(temp = 0)]
     fn maybe(&mut self) -> Option<bool> {{
+        None
+    }}
+
+    #[bhav(id = 4303)]
+    #[ret(temp = 0)]
+    fn maybe_num(&mut self) -> Option<i16> {{
         None
     }}
 
@@ -54,7 +66,8 @@ fn tree_t(src: &str) -> Vec<String> {
 fn refused(body: &str) {
     let err = compile_err(&ledger("", body));
     assert!(
-        err.contains("this statement reads 'stack_obj', which the source last moved, but the compiler has already put the cursor back to 'h'"),
+        err.contains("this statement may observe the cursor")
+            && err.contains("the compiler has already put it back to 'h'"),
         "{body}\n{err}"
     );
 }
@@ -122,10 +135,69 @@ fn a_use_on_every_path_or_a_move_before_the_read_builds() {
             "let h: Object = 11;\n        stack_obj = self.id;\n        self.m = h.attr[0];\n        self.n = stack_obj.attr[2];",
             "my.attr[0] := stack.attr[2];",
         ),
+        // The path that skips the use leaves the tree.
+        (
+            "let h: Object = 11;\n        stack_obj = self.id;\n        if c == 1 {\n            self.m = h.attr[0];\n        } else {\n            return false;\n        }\n        self.n = stack_obj.attr[2];",
+            "my.attr[0] := stack.attr[2];",
+        ),
+        // Both arms of a value read the handle.
+        (
+            "let h: Object = 11;\n        stack_obj = self.id;\n        let x = if c == 1 { h.attr[0] } else { h.attr[1] };\n        self.m = x;\n        self.n = stack_obj.attr[2];",
+            "my.attr[0] := stack.attr[2];",
+        ),
     ] {
         let lines = tree_t(&ledger("", body));
         assert!(lines.iter().any(|l| l == read), "{body}\n{lines:#?}");
     }
+}
+
+// ---- other observers of the cursor, and other ways out ---------------------------------------------
+
+/// A tree's frame starts with its caller's cursor, so a call before the use observes the
+/// restore: `peek` would read object 11 where the source passes `self`.
+#[test]
+fn a_call_before_the_use_is_refused() {
+    refused(
+        "let h: Object = 11;\n        stack_obj = self.id;\n        if self.peek() {\n            self.m = h.attr[0];\n        }",
+    );
+    refused(
+        "let h: Object = 11;\n        stack_obj = self.id;\n        if c == 1 {\n            self.m = h.attr[0];\n        }\n        self.peek();",
+    );
+}
+
+/// Raw code may read the cursor through any operand (`scope(10, 0)`), or branch past the
+/// statement that would move it again.
+#[test]
+fn raw_code_after_a_use_on_some_paths_is_refused() {
+    refused(
+        "let h: Object = 11;\n        stack_obj = self.id;\n        if c == 1 {\n            self.m = h.attr[0];\n        }\n        raw { my.attr[0] := scope(10, 0); }",
+    );
+    refused(
+        "let h: Object = 11;\n        stack_obj = self.id;\n        if c == 1 {\n            self.m = h.attr[0];\n        }\n        raw { expr(my.attr[0] := 1) -> true: @skip, false: @skip; }\n        stack_obj = 22;\n        raw { @skip: my.attr[0] := stack_obj; }",
+    );
+}
+
+/// A jump out of the handle's list carries the state to where it lands: past the move that
+/// ends it on the other path.
+#[test]
+fn a_jump_past_the_move_is_refused() {
+    refused(
+        "'out: {\n            let h: Object = 11;\n            stack_obj = self.id;\n            if c == 1 {\n                self.m = h.attr[0];\n            }\n            if c != 1 {\n                break 'out;\n            }\n            stack_obj = 22;\n        }\n        self.n = stack_obj.attr[2];",
+    );
+    refused(
+        "'out: while self.n == 0 || stack_obj.attr[2] == 7 {\n            while c > 0 {\n                let h: Object = 11;\n                stack_obj = self.id;\n                if c == 1 {\n                    self.m = h.attr[0];\n                }\n                if self.m == 0 {\n                    continue 'out;\n                }\n                stack_obj = 22;\n                break;\n            }\n            stack_obj = 22;\n        }",
+    );
+}
+
+/// A guard's glue runs as its scope ends, also on an early exit (`?` before the use).
+#[test]
+fn a_guard_s_glue_after_the_restore_is_refused() {
+    refused(
+        "let _g = on_drop(|| {\n            self.n = stack_obj.attr[2];\n        });\n        let h: Object = 11;\n        stack_obj = self.id;\n        if c == 1 {\n            self.m = h.attr[0];\n        }",
+    );
+    refused(
+        "let _g = on_drop(|| {\n            self.n = stack_obj.attr[2];\n        });\n        let h: Object = 11;\n        stack_obj = self.id;\n        let x = self.maybe_num()? + h.attr[0];\n        self.m = x;",
+    );
 }
 
 // ---- bare handles in closures ------------------------------------------------------------------
@@ -170,20 +242,12 @@ fn a_bare_handle_in_a_closure_reads_the_cursor() {
     );
 }
 
-/// The bare handle in a closure after a move gets its restore before the statement, where
-/// nothing reads the moved cursor.
+/// After a move, the restore for a bare handle in a closure goes before the statement, so the
+/// call ahead of the closure (`self.maybe()`, whose frame starts with the cursor) would observe
+/// it: refused (review finding 1).
 #[test]
-fn a_bare_handle_in_a_closure_after_a_move_is_restored() {
-    let lines = tree_t(&ledger(
-        "",
+fn a_bare_handle_in_a_closure_after_a_move_is_refused() {
+    refused(
         "let h: Object = 11;\n        stack_obj = self.id;\n        if self.maybe().unwrap_or_else(|| h == 11) {\n            self.n = 2;\n        }",
-    ));
-    let test = lines
-        .iter()
-        .position(|l| l == "if stack_obj == 11 {")
-        .unwrap_or_else(|| panic!("{lines:#?}"));
-    assert!(
-        !lines[..test].iter().any(|l| l == "stack_obj := my.id;"),
-        "{lines:#?}"
     );
 }

@@ -54,6 +54,7 @@ use crate::v2::ast::{
     V2Type,
 };
 use crate::v2::mir::cursor::{Effects, Exit, Kind, Node, Path, Plan};
+use crate::v2::mir::{Target, jump_target};
 
 /// The cursor register's name.
 pub const CURSOR: &str = "stack_obj";
@@ -1137,7 +1138,7 @@ fn desugar_body_in(
         &moving_fns,
         &BTreeSet::new(),
         &BTreeSet::new(),
-        None,
+        Observers::default(),
     )?;
     if !params.is_empty() {
         Strip { params, sim_caller }.block(body)?;
@@ -2431,7 +2432,7 @@ fn desugar_block(
     moving_fns: &MovingFns,
     outer: &BTreeSet<String>,
     live_after: &BTreeSet<String>,
-    read_after: Option<Span>,
+    after: Observers,
 ) -> Result<()> {
     crate::v2::temp_bindings::expand_temp_bindings(list)?;
     crate::v2::temp_args::expand_staged_temps(list)?;
@@ -2448,9 +2449,9 @@ fn desugar_block(
             .filter(|h| live_after.contains(*h) || list[i..].iter().any(|t| mentions(t, h)))
             .cloned()
             .collect();
-        let after = cursor_read_after(list, i, read_after);
+        let nested = after.nested(list, i);
         for b in handle_blocks_mut(&mut list[i]) {
-            desugar_block(b, spills, callees, moving_fns, &bound, &live, after)?;
+            desugar_block(b, spills, callees, moving_fns, &bound, &live, nested)?;
         }
         if let Some((_, name, _)) = handle_let(&list[i]) {
             bound.insert(name.to_owned());
@@ -2460,7 +2461,7 @@ fn desugar_block(
     while i > 0 {
         i -= 1;
         if handle_let(&list[i]).is_some() {
-            allocate_handle(list, i, spills, moving_fns, outer, read_after)?;
+            allocate_handle(list, i, spills, moving_fns, outer, after)?;
         }
     }
     Ok(())
@@ -2477,7 +2478,7 @@ fn allocate_handle(
     spills: &mut Spills,
     moving_fns: &MovingFns,
     outer: &BTreeSet<String>,
-    read_after: Option<Span>,
+    after: Observers,
 ) -> Result<()> {
     let Some((span, name, init)) = handle_let(&list[i]) else {
         return Ok(());
@@ -2552,12 +2553,10 @@ fn allocate_handle(
             let skew = Skew {
                 name: &name,
                 restores: plan.restores.iter().map(|(p, _)| p.clone()).collect(),
+                after,
             };
-            if skew.list(rest, &mut Vec::new(), false)?
-                && let Some(at) = read_after
-            {
-                return Err(reads_restored_cursor(at, &name));
-            }
+            let end = skew.list(rest, &mut Vec::new(), &mut Vec::new(), Some(false))?;
+            skew.leave(end.unwrap_or(false), after.fall)?;
         }
         // A jump to a label between the binding and the last use would skip the binding or a
         // save, or come back after the cursor moved: no raw block there may define one.
@@ -2788,40 +2787,105 @@ impl Scope<'_> {
     }
 }
 
-/// The check that no read of the cursor sees a restore early (v3.3 Wave 7D-1).
+/// What may observe the cursor once a handle's list is left, for the check of [`Skew`]: the
+/// first statement that may, on each way out.
+#[derive(Debug, Clone, Copy, Default)]
+struct Observers {
+    /// After the list ends normally, before the source moves the cursor (`stack_obj = E;`).
+    fall: Option<Span>,
+    /// After a jump out of the list (`break`, `continue`, a raw branch): any statement from the
+    /// one holding the list on, in every enclosing list (a loop runs them again).
+    escape: Option<Span>,
+    /// When the tree is left early (`return`, `?`): the glue of a guard around the list.
+    exit: Option<Span>,
+}
+
+impl Observers {
+    /// What observes the cursor after the lists nested in `list[i]`.
+    fn nested(self, list: &[V2Stmt], i: usize) -> Self {
+        let s = &list[i];
+        // A guard's glue runs as its scope ends, by any way out.
+        let glue = matches!(s, V2Stmt::Guard { .. }) && guard_glue_observes(s);
+        let glue = glue.then(|| stmt_span(s));
+        let mut fall = glue;
+        if fall.is_none()
+            && matches!(s, V2Stmt::While { .. } | V2Stmt::ForEach { .. })
+            && observes_cursor(s)
+        {
+            fall = Some(stmt_span(s));
+        }
+        if fall.is_none() {
+            fall = self.fall;
+            for t in &list[i + 1..] {
+                if observes_cursor(t) {
+                    fall = Some(stmt_span(t));
+                    break;
+                }
+                if matches!(t, V2Stmt::Assign { target, op: V2AssignOp::Set, .. } if is_cursor(target))
+                {
+                    fall = None;
+                    break;
+                }
+            }
+        }
+        let escape = glue
+            .or_else(|| list[i..].iter().find(|t| observes_cursor(t)).map(stmt_span))
+            .or(self.escape);
+        Self {
+            fall,
+            escape,
+            exit: glue.or(self.exit),
+        }
+    }
+}
+
+/// The check that no observation of the cursor sees a restore early (v3.3 Wave 7D-1).
 ///
 /// The source puts a handle's object back in the cursor *at* each use. A restore goes before
 /// the whole statement holding the use, though: before a step (a statement allocation does not
 /// look into), or before a region's head. From the restore to the use, the cursor holds the
-/// handle's object where the source still holds the object it last moved the cursor to. Two
-/// orders read that object:
-/// - the step reads `stack_obj` before it uses or assigns the handle
+/// handle's object where the source still holds the object it last moved the cursor to.
+/// Anything that observes the cursor in that gap sees the wrong object: a read of `stack_obj`,
+/// a call (a tree's frame starts with its caller's cursor), raw code, a guard's glue. Two orders
+/// reach the gap:
+/// - the step observes the cursor before it uses or assigns the handle
 ///   (`if c { self.n = stack_obj.attr[2]; o = 22; }`, a step that assigns a mutable handle,
-///   which [`crate::v2::mir::cursor`] leaves to this check);
+///   which [`crate::v2::mir::cursor`] leaves to this check; `if self.peek() { o.. }`);
 /// - the step uses the handle on some paths only (`if c { o.attr[0] = 1; }`), and the cursor is
-///   read after it, where the other paths left the moved object in the source.
+///   observed after it, where the other paths left the moved object in the source.
 ///
 /// The walk carries one fact through `rest` in source order, "the cursor may hold the handle's
 /// object where the source holds another" (`skewed`). A restore sets it. A statement that reads
-/// the handle on every path, or assigns the handle or `stack_obj`, ends it. Branches join with
-/// *or*, and a loop iterates until its head's state is stable. A read of `stack_obj` (or raw code
-/// naming the cursor) where it holds is refused.
+/// the handle on every path, or assigns the handle or `stack_obj`, ends it. Branches join the
+/// paths that reach their end with *or*, a loop iterates until its head's state is stable, and
+/// each `break` / `continue` carries its state to the loop or block it leaves. A statement that
+/// observes the cursor where the fact holds is refused, and so is a way out of `rest` the fact
+/// holds on, when something ([`Observers`]) observes the cursor after it.
 struct Skew<'a> {
     name: &'a str,
     restores: BTreeSet<Path>,
+    after: Observers,
 }
 
 impl Skew<'_> {
-    /// The state after `list` at `path` (the list's own path) entered with `skewed`.
-    fn list(&self, list: &[V2Stmt], path: &mut Path, mut skewed: bool) -> Result<bool> {
+    /// The state after `list` at `path` (the list's own path) entered with `st` (`None` where
+    /// no path reaches), jumps out of it carried to `targets`.
+    fn list(
+        &self,
+        list: &[V2Stmt],
+        path: &mut Path,
+        targets: &mut Vec<Target<Option<bool>>>,
+        mut st: Option<bool>,
+    ) -> Result<Option<bool>> {
         for (j, s) in list.iter().enumerate() {
+            let Some(at) = st else { break };
             path.push(j);
-            skewed |= self.restores.contains(path.as_slice());
-            let out = self.stmt(s, path, skewed);
+            let at = at || self.restores.contains(path.as_slice());
+            let out = self.stmt(s, path, targets, at);
             path.pop();
-            skewed = out?;
+            st = out?;
         }
-        Ok(skewed)
+        Ok(st)
     }
 
     /// Whether a restore goes inside the statement at `path`.
@@ -2831,18 +2895,43 @@ impl Skew<'_> {
             .any(|p| p.len() > path.len() && p.starts_with(path))
     }
 
+    /// Refuses leaving `rest` with the fact holding, when `seen` observes the cursor after.
+    fn leave(&self, skewed: bool, seen: Option<Span>) -> Result<()> {
+        match seen {
+            Some(at) if skewed => Err(reads_restored_cursor(at, self.name)),
+            _ => Ok(()),
+        }
+    }
+
     /// The state after statement `s` at `path`, entered with `skewed`. Its nested lists number
     /// as [`Scope::region`] numbers them, which is how the plan's restores name them.
-    fn stmt(&self, s: &V2Stmt, path: &mut Path, skewed: bool) -> Result<bool> {
+    fn stmt(
+        &self,
+        s: &V2Stmt,
+        path: &mut Path,
+        targets: &mut Vec<Target<Option<bool>>>,
+        skewed: bool,
+    ) -> Result<Option<bool>> {
         let inside = self.restores_inside(path);
-        if !skewed && !inside {
-            return Ok(false);
-        }
-        // A `break` / `continue` / `return` in a nested list may leave with any state the list
-        // reaches: skewed where it was entered so or a restore goes inside.
-        let jumps =
-            |lists: &[&Vec<V2Stmt>], at: bool| (at || inside) && lists.iter().any(|l| has_jump(l));
         match s {
+            V2Stmt::Break { label, .. } | V2Stmt::Continue { label, .. } => {
+                let is_continue = matches!(s, V2Stmt::Continue { .. });
+                match jump_target(targets, label.as_deref(), is_continue) {
+                    Some(i) => {
+                        let t = &mut targets[i];
+                        let slot = if is_continue { &mut t.cont } else { &mut t.brk };
+                        *slot = join_skew(*slot, Some(skewed));
+                    }
+                    None => self.leave(skewed, self.after.escape)?,
+                }
+                Ok(None)
+            }
+            V2Stmt::Return { .. } | V2Stmt::ReturnError { .. } => {
+                self.leaf(s, skewed)?;
+                self.leave(skewed, self.after.exit)?;
+                Ok(None)
+            }
+            _ if !skewed && !inside => Ok(Some(false)),
             V2Stmt::If {
                 cond,
                 then_body,
@@ -2850,7 +2939,7 @@ impl Skew<'_> {
                 ..
             } => {
                 let at = self.head(s, Some(cond), skewed)?;
-                self.arms(&[then_body, else_body], path, at, false)
+                self.arms(&[then_body, else_body], path, targets, at, false)
             }
             V2Stmt::IfLetSome {
                 init,
@@ -2859,7 +2948,7 @@ impl Skew<'_> {
                 ..
             } => {
                 let at = self.head(s, Some(init), skewed)?;
-                self.arms(&[then_body, else_body], path, at, false)
+                self.arms(&[then_body, else_body], path, targets, at, false)
             }
             V2Stmt::Match {
                 scrutinee, arms, ..
@@ -2869,96 +2958,131 @@ impl Skew<'_> {
                 let skips = !arms
                     .iter()
                     .any(|a| matches!(a.pattern, crate::v2::ast::MatchPattern::Wildcard(_)));
-                self.arms(&lists, path, at, skips)
+                self.arms(&lists, path, targets, at, skips)
             }
             V2Stmt::LetSome {
                 init, else_body, ..
             } => {
                 let at = self.head(s, Some(init), skewed)?;
                 // The `else` diverges: what follows runs after the head.
-                self.arms(&[else_body], path, at, true)
+                self.arms(&[else_body], path, targets, at, true)
             }
-            V2Stmt::Block { body, .. } => {
+            V2Stmt::Block { label, body, .. } => {
+                targets.push(Target {
+                    label: (!label.is_empty()).then(|| label.clone()),
+                    is_loop: false,
+                    brk: None,
+                    cont: None,
+                });
                 path.push(0);
-                let out = self.list(body, path, skewed);
+                let out = self.list(body, path, targets, Some(skewed));
                 path.pop();
-                Ok(out? || jumps(&[body], skewed))
+                let t = targets.pop().expect("the block's own target");
+                Ok(join_skew(out?, t.brk))
             }
-            V2Stmt::While { cond, body, .. } => {
-                self.repeat(s, Some(cond), body, path, skewed, inside)
-            }
-            V2Stmt::ForEach {
+            V2Stmt::While {
+                cond,
                 body,
+                label,
+                cancel_on_abort: false,
+                ..
+            } => self.repeat(s, Some(cond), label, body, path, targets, skewed),
+            V2Stmt::ForEach {
+                iter: crate::v2::ast::ForEachIter::Range { .. },
+                body,
+                label,
+                cancel_on_abort: false,
                 else_body: None,
                 ..
-            } => self.repeat(s, None, body, path, skewed, inside),
+            } => self.repeat(s, None, label, body, path, targets, skewed),
             _ => self.leaf(s, skewed),
         }
     }
 
-    /// The state after one of `lists` (or none, when `skips`) entered with `at`.
-    fn arms(&self, lists: &[&Vec<V2Stmt>], path: &mut Path, at: bool, skips: bool) -> Result<bool> {
-        let mut out = skips && at;
+    /// The state after one of `lists` (or none, when `skips`) entered with `at` (`None`: the
+    /// head left).
+    fn arms(
+        &self,
+        lists: &[&Vec<V2Stmt>],
+        path: &mut Path,
+        targets: &mut Vec<Target<Option<bool>>>,
+        at: Option<bool>,
+        skips: bool,
+    ) -> Result<Option<bool>> {
+        let Some(at) = at else { return Ok(None) };
+        let mut out = skips.then_some(at);
         for (i, l) in lists.iter().enumerate() {
             path.push(i);
-            let st = self.list(l, path, at);
+            let st = self.list(l, path, targets, Some(at));
             path.pop();
-            out |= st?;
+            out = join_skew(out, st?);
         }
         Ok(out)
     }
 
-    /// The state after a loop `s` whose head (`cond`, or the iteration of a `for`) runs before
-    /// each pass of `body`.
+    /// The state after a loop `s` whose head (`cond`, or a range's test) runs before each pass
+    /// of `body`.
+    #[allow(clippy::too_many_arguments)]
     fn repeat(
         &self,
         s: &V2Stmt,
         cond: Option<&V2Expr>,
+        label: &Option<String>,
         body: &[V2Stmt],
         path: &mut Path,
+        targets: &mut Vec<Target<Option<bool>>>,
         skewed: bool,
-        inside: bool,
-    ) -> Result<bool> {
-        let jumps = (skewed || inside) && has_jump(body);
+    ) -> Result<Option<bool>> {
         let mut entry = skewed;
         loop {
-            let at = self.head(s, cond, entry)?;
+            let Some(at) = self.head(s, cond, entry)? else {
+                return Ok(None);
+            };
+            targets.push(Target {
+                label: label.clone(),
+                is_loop: true,
+                brk: None,
+                cont: None,
+            });
             path.push(0);
-            let out = self.list(body, path, at);
+            let out = self.list(body, path, targets, Some(at));
             path.pop();
+            let t = targets.pop().expect("the loop's own target");
             // The head runs again from the end of the body and from each `continue`.
-            let next = skewed || out? || jumps;
+            let back = join_skew(out?, t.cont);
+            let next = skewed || back.unwrap_or(false);
             if next == entry {
-                return Ok(at || jumps);
+                return Ok(join_skew(Some(at), t.brk));
             }
             entry = next;
         }
     }
 
     /// The state after the head of `s` (its statement lists cleared), whose value is `head`.
-    fn head(&self, s: &V2Stmt, head: Option<&V2Expr>, skewed: bool) -> Result<bool> {
-        if !skewed {
-            return Ok(false);
-        }
+    fn head(&self, s: &V2Stmt, head: Option<&V2Expr>, skewed: bool) -> Result<Option<bool>> {
         let mut shell = s.clone();
         for b in blocks_mut(&mut shell) {
             b.clear();
         }
-        if reads_cursor_at_all(&shell) {
-            return Err(reads_restored_cursor(stmt_span(s), self.name));
-        }
-        Ok(!head.is_some_and(|e| surely_reads(e, self.name)))
+        self.leaf(&shell, skewed)?;
+        Ok(Some(
+            skewed && !head.is_some_and(|e| surely_reads(e, self.name)),
+        ))
     }
 
     /// The state after statement `s`, which the walk does not look into.
-    fn leaf(&self, s: &V2Stmt, skewed: bool) -> Result<bool> {
+    fn leaf(&self, s: &V2Stmt, skewed: bool) -> Result<Option<bool>> {
         if !skewed {
-            return Ok(false);
+            return Ok(Some(false));
         }
-        if reads_cursor_at_all(s) {
+        if observes_cursor(s) {
             return Err(reads_restored_cursor(stmt_span(s), self.name));
         }
-        Ok(!match s {
+        // A `?`, or a diverging branch of a value, leaves before the rest of `s`.
+        if leaves_early(s) {
+            self.leave(true, self.after.escape.or(self.after.exit))?;
+        }
+        Ok(Some(!match s {
             // `o = E;` / `stack_obj = E;`: the cursor holds `E` in both.
             V2Stmt::Assign {
                 target: V2Expr::Ident(_, n),
@@ -2971,24 +3095,32 @@ impl Skew<'_> {
             V2Stmt::Expr { expr, .. } => surely_reads(expr, self.name),
             V2Stmt::Let { init, .. } => surely_reads(init, self.name),
             _ => false,
-        })
+        }))
     }
 }
 
-/// The error for a read of the cursor where a restore for handle `name` may have put the
-/// handle's object in place of the one the source left there.
+/// `a` and `b` joined: the fact may hold where it may on either path that reaches.
+fn join_skew(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (None, x) | (x, None) => x,
+        (Some(x), Some(y)) => Some(x || y),
+    }
+}
+
+/// The error for an observation of the cursor where a restore for handle `name` may have put
+/// the handle's object in place of the one the source left there.
 fn reads_restored_cursor(span: Span, name: &str) -> Error {
     Error::at(
         span,
         format!(
-            "this statement reads 'stack_obj', which the source last moved, but the compiler has already put the cursor back to '{name}' for a use of it that has not run here (later, or on another path): use '{name}' on every path before the read, or move the cursor again ('stack_obj = ..;')"
+            "this statement may observe the cursor ('stack_obj', a call, whose frame starts with it, raw code, or a guard's glue) where the source last moved it, but the compiler has already put it back to '{name}' for a use that has not run there (later, or on another path): use '{name}' on every path first, or move the cursor again ('stack_obj = ..;')"
         ),
     )
 }
 
-/// Whether evaluating `e` reads `name` on every path: outside a short-circuit operand, a
-/// branch or a closure, and outside any call's arguments (a builtin may evaluate one only on
-/// some paths, as `unwrap_or_else` does).
+/// Whether evaluating `e` reads `name` on every path: outside a short-circuit operand, a closure
+/// and any call's arguments (a builtin may evaluate one only on some paths, as
+/// `unwrap_or_else` does), or in every arm of a branch.
 fn surely_reads(e: &V2Expr, name: &str) -> bool {
     match e {
         V2Expr::Ident(_, n) => n == name,
@@ -3005,57 +3137,68 @@ fn surely_reads(e: &V2Expr, name: &str) -> bool {
         V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
             items.iter().any(|x| surely_reads(x, name))
         }
-        V2Expr::If { cond, .. } => surely_reads(cond, name),
-        V2Expr::Match { scrutinee, .. } => surely_reads(scrutinee, name),
+        V2Expr::If {
+            cond,
+            then_value,
+            else_value,
+            ..
+        } => {
+            surely_reads(cond, name)
+                || (surely_reads(then_value, name) && surely_reads(else_value, name))
+        }
+        V2Expr::Match {
+            scrutinee, arms, ..
+        } => surely_reads(scrutinee, name) || arms.iter().all(|a| surely_reads(&a.value, name)),
         _ => false,
     }
 }
 
-/// Whether `s` (nested statements and raw code included) reads the cursor: names `stack_obj`
-/// other than as the target of `stack_obj = E;`, or raw code naming `stack_obj` or `stack`.
-fn reads_cursor_at_all(s: &V2Stmt) -> bool {
-    let mut raw = false;
-    walk_stmts(std::slice::from_ref(s), &mut |st| {
-        if let V2Stmt::RawAir { code, .. } = st {
-            raw |= raw_word(code, CURSOR) || raw_word(code, "stack");
+/// The expressions of `list` (nested statements, closure bodies and diverging blocks included),
+/// each passed to `f`.
+fn each_expr<'a>(list: &'a [V2Stmt], f: &mut dyn FnMut(&'a V2Expr)) {
+    walk_stmts(list, &mut |st| {
+        for e in stmt_exprs(st) {
+            walk_expr(e, &mut |x| {
+                f(x);
+                if let V2Expr::Closure { body, .. } | V2Expr::Block { body, .. } = x {
+                    each_expr(body, f);
+                }
+            });
         }
     });
-    raw || reads_handle(s, CURSOR)
 }
 
-/// Whether `list` (nested statements included) holds a `break`, `continue` or `return`.
-fn has_jump(list: &[V2Stmt]) -> bool {
-    let mut found = false;
-    walk_stmts(list, &mut |s| {
-        found |= matches!(
-            s,
-            V2Stmt::Break { .. }
-                | V2Stmt::Continue { .. }
-                | V2Stmt::Return { .. }
-                | V2Stmt::ReturnError { .. }
-                | V2Stmt::RawAir { .. }
-        );
+/// Whether `s` (nested statements, closures and raw code included) may observe the cursor: it
+/// names `stack_obj` other than as the target of `stack_obj = E;`, it calls anything (a tree's
+/// frame starts with its caller's cursor; a builtin may read it), or it holds raw code (which
+/// may read it through any operand, or branch).
+fn observes_cursor(s: &V2Stmt) -> bool {
+    let list = std::slice::from_ref(s);
+    let mut found = reads_handle(s, CURSOR);
+    walk_stmts(list, &mut |st| found |= matches!(st, V2Stmt::RawAir { .. }));
+    each_expr(list, &mut |x| {
+        found |= matches!(x, V2Expr::Call { .. } | V2Expr::MethodCall { .. });
     });
     found
 }
 
-/// The first read of the cursor after the lists nested in `list[i]` end and before the source
-/// moves it (`stack_obj = E;`), if one may run: in `list[i]` itself when it is a loop (which
-/// runs its lists again), in the statements after it, or (`after`) after `list`.
-fn cursor_read_after(list: &[V2Stmt], i: usize, after: Option<Span>) -> Option<Span> {
-    let s = &list[i];
-    if matches!(s, V2Stmt::While { .. } | V2Stmt::ForEach { .. }) && reads_cursor_at_all(s) {
-        return Some(stmt_span(s));
+/// Whether the glue of guard `s` may observe the cursor: an `on_drop` body that does, or a
+/// `try_lock` place or holder read through it.
+fn guard_glue_observes(s: &V2Stmt) -> bool {
+    let mut shell = s.clone();
+    if let V2Stmt::Guard { body, .. } = &mut shell {
+        body.clear();
     }
-    for t in &list[i + 1..] {
-        if reads_cursor_at_all(t) {
-            return Some(stmt_span(t));
-        }
-        if matches!(t, V2Stmt::Assign { target, op: V2AssignOp::Set, .. } if is_cursor(target)) {
-            return None;
-        }
-    }
-    after
+    observes_cursor(&shell)
+}
+
+/// Whether `s` may leave before its end through a `?` or a diverging branch of a value.
+fn leaves_early(s: &V2Stmt) -> bool {
+    let mut found = false;
+    each_expr(std::slice::from_ref(s), &mut |x| {
+        found |= matches!(x, V2Expr::Try { .. } | V2Expr::Block { .. });
+    });
+    found
 }
 
 /// The `break` / `continue` statements in `s` (itself included) that leave it: to a loop or

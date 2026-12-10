@@ -1,4 +1,4 @@
-# `sims-antics`: `.antics` v3.3 Wave 7D-1: Per-Tree `Rel` Copy Staging (Dropped) and Cursor Reads Around a Restore
+# `sims-antics`: `.antics` v3.3 Wave 7D-1: Per-Tree `Rel` Copy Staging (Dropped) and Cursor Observations Around a Restore
 
 *Decided 2026-12-09.*
 
@@ -6,7 +6,7 @@
 - **Scope:**
   - **Per-tree `copy_staging` for `Rel::..().get()`** (§2): an audit and a probe, no change.
   - **A bare handle in a closure** (§3): regression tests, no change.
-  - **Cursor reads around a restore** (§4): `v2/cursor.rs` (an ordered check after
+  - **Cursor observations around a restore** (§4): `v2/cursor.rs` (an ordered check after
     allocation) and doc comments in `v2/mir/cursor.rs`.
   - **Tests:** `sims-antics` `tests/integration/v3_3_wave7d1_restored_cursor_reads.rs`.
 - **Builds on:** [Wave 7B-1](20261209-antics-v3-3-wave7b1-compiler-ergonomics.md) §4.1 ("Where
@@ -40,15 +40,22 @@
 
 ### 2.1 Probe
 
-Each `Rel::..().get(&mut x)` site in v97-7c2 `beh` (332 sites: 185 `let x; .. get(&mut x)`,
-147 assignments) and `strict` (199 sites) was rewritten alone to its value form
-(`let x = Rel::..().get();` or `x = Rel::..().get();`), and the object was built and compared
-with its original bytes.
+Each eligible `Rel::..().get(&mut x)` site in v97-7c2 `beh` (332 sites: 185
+`let x; .. get(&mut x)`, 147 assignments) and `strict` (199 sites) was rewritten alone to its
+value form (`let x = Rel::..().get();` or `x = Rel::..().get();`). The object was then built
+and compared with its original bytes. A site is eligible when its destination is a plain name.
+`.legacy()` chains, indexed destinations (`get(&mut temp[0])`), parameter words and
+destinations the chain's own arguments name are left out.
 
-| Build | `beh` sites byte-identical | `strict` sites byte-identical |
-| --- | --- | --- |
-| `main` (object-wide gate) | 0 / 332 | 0 / 199 |
-| E1: gate per tree (the tree's own copy reasons only) | 33 / 332 | not run |
+| Build | `beh`: same bytes | `beh`: build fails | `strict`: same bytes | `strict`: build fails |
+| --- | --- | --- | --- | --- |
+| `main` (object-wide gate) | 0 / 332 | 39 | 0 / 199 | 199 |
+| E1: gate per tree (the tree's own copy reasons only) | 33 / 332 | not counted | not run | not run |
+
+Every `strict` variant fails to build. Each `strict` file pins its trees' node order
+(`node_order`), and the copy adds a node. In `beh`, 34 of the 39 failures are `.on(o)`
+receivers, which the value form refuses, and 5 are trees whose declared locals are one short
+for the scratch local.
 
 The 332 `beh` sites, by what keeps them from building the same bytes:
 
@@ -56,7 +63,7 @@ The 332 `beh` sites, by what keeps them from building the same bytes:
 | --- | --- |
 | The object has a tree that keeps its layout. (E1 builds these 33 identically.) | 33 |
 | The object's text names frame words (`$Local:N`), which is decided once for the whole object | 130 |
-| The target is a `#[temp(k)]` binding or a parameter, which the value form does not take | 135 |
+| The target is a `#[temp(k)]` binding or a binding pinned to a frame word. The value form writes it through a scratch copy, never directly | 135 |
 | The receiver is `.on(o)`, which the value form refuses | 34 |
 
 ### 2.2 Why E1 is unsound
@@ -82,7 +89,7 @@ A per-tree gate is sound only for an object with no kept-layout tree and no fram
 11 `beh` objects are copy-staged with neither. They hold no `get(&mut x)` site. They hold 3
 `let x = if ..` / `temp[k] = if ..` sites, which share the gate. So the sound version changes no
 `Rel` site and at most those 3 value-`if` sites, and it costs a second staging decision in every
-tree. It is dropped. §6 lists what would make the residue rules more precise.
+tree. It is dropped. §7 lists what would make the residue rules more precise.
 
 ## 3. Not reproduced: a bare handle in a closure
 
@@ -93,20 +100,21 @@ or fails. On `main` (`416968e41`) it resolves to the handle:
   `const h: i16 = 5;` in scope. The handle shadows the constant, as a Rust `let` does.
 - `lot.objects().any(|p| p == h)` compares each object with `stack_obj`, which is saved before
   the walk and restored after it.
-- After a move (`stack_obj = self.id;`), the handle's restore goes before the statement, and
-  nothing in the statement reads the moved cursor.
+- After a move (`stack_obj = self.id;`), the handle's restore goes before the statement. A call
+  ahead of the closure in that statement (`self.maybe()`) would run with the restored cursor,
+  so §4 now refuses this spelling (review finding 1).
 
-No compiler change. The tests in §5 pin all three behaviours.
+No change to how closures resolve names. The tests in §5 pin these behaviours.
 
-## 4. Kept: a read of the cursor between a restore and its use is refused
+## 4. Kept: an observation of the cursor between a restore and its use is refused
 
-### 4.1 The miscompile
+### 4.1 The miscompiles
 
 A handle names the object the cursor holds, and a use of it puts the cursor back *at the use*.
 Cursor allocation puts a restore before the whole statement that holds the use: before a step
 (a statement allocation does not look into), or before a region's head. From the restore to the
 use, the build holds the handle's object, while the source still holds the object it last moved
-the cursor to. Two orders read the cursor in that gap.
+the cursor to. Anything that observes the cursor in that gap sees the wrong object.
 
 **A step that reads the cursor before it assigns a mutable handle** (7C-3 §8). Wave 7C-3 §4.4
 exempted such a step from its refusal to keep the order where the assignment comes first:
@@ -140,9 +148,19 @@ if param[0] == 1 { my.attr[1] := stack.attr[0]; }
 my.attr[0] := stack.attr[2];
 ```
 
-When `c != 1`, the source reads `self` and the build reads object 11. The same happens when the
-read comes after the handle's own block ends, or when it is a handle bound to the cursor as it
-is (`let g: Object = stack_obj;`).
+When `c != 1`, the source reads `self` and the build reads object 11.
+
+**Other observers** (review). A read of `stack_obj` is not the only way to see the cursor:
+
+- **A call.** A tree's frame starts with its caller's cursor (`sims-vm` `step.rs`: the callee
+  frame's `stack_object` is the parent's). In `if self.peek() { h.attr[0] = 1; }` after a move,
+  `peek` ran on object 11. This is pre-existing since Wave 3C.
+- **Raw code.** A raw operand reads the cursor without naming it (`scope(10, 0)`), and a raw
+  branch may jump past the statement that would move it again.
+- **A guard's glue.** An `on_drop` body that reads `stack_obj` runs as its scope ends, or on an
+  early exit (`?`) that leaves before the use.
+- **A jump.** `break 'out;` or `continue 'out;` out of the handle's list can skip the
+  `stack_obj = E;` that resets the cursor on the fallthrough path.
 
 ### 4.2 The check
 
@@ -152,36 +170,46 @@ the source holds another".
 
 - A restore sets the fact.
 - A statement ends it when it reads the handle on every path, or when it assigns the handle or
-  `stack_obj` (`o = E;`, `stack_obj = E;`). A read on every path means one outside a
-  short-circuit operand, a branch arm, a closure or a call's arguments, since a builtin may
-  evaluate an argument on some paths only (`unwrap_or_else`).
-- Branches join with *or*. A loop is walked until its head's state is stable. A list that holds
-  a `break`, `continue`, `return` or raw block may leave with any state it reaches.
-- A statement that reads `stack_obj` (raw code naming `stack_obj` or `stack` included) where the
-  fact holds is refused.
+  `stack_obj` (`o = E;`, `stack_obj = E;`). A read on every path is one outside a short-circuit
+  operand, a closure and a call's arguments (a builtin may evaluate an argument on some paths
+  only, as `unwrap_or_else` does), or one in every arm of a value `if` / `match`.
+- Branches join the paths that reach their end with *or*. An arm that leaves (`return`,
+  `break`) does not join. A loop is walked until its head's state is stable. Each `break` and
+  `continue` carries its state to the loop or block it leaves.
+- Where the fact holds, a statement that may observe the cursor is refused. That means it reads
+  `stack_obj`, calls anything, or holds raw code.
 
-The fact can still hold where the handle's list ends. In that case each enclosing list passes
-down the first read of the cursor that may follow (`cursor_read_after`): in the statement itself
-when it is a loop, in the statements after it until `stack_obj = E;`, or after the enclosing
-list. If such a read exists, it is refused.
+A way out of the handle's list with the fact holding is checked against what observes the
+cursor after it (`Observers`, passed down from each enclosing list):
 
-The error names the read and says what to do instead:
+- **Falling off the end:** the first statement after the list that may observe the cursor, up
+  to a `stack_obj = E;`. This includes a loop around the list, which runs it again, and a guard
+  whose glue observes the cursor.
+- **A jump out** (`break` / `continue` to a target outside the list): any statement that may
+  observe the cursor from the enclosing statement on, in every enclosing list.
+- **An early exit** (`return`, `?`, a diverging branch of a value): the glue of a guard around
+  the list. A tree's return does not change its caller's cursor, so nothing else observes it.
+
+The error names the observer and says what to do instead:
 
 ```text
-this statement reads 'stack_obj', which the source last moved, but the compiler has already put
-the cursor back to 'h' for a use of it that has not run here (later, or on another path): use 'h'
-on every path before the read, or move the cursor again ('stack_obj = ..;')
+this statement may observe the cursor ('stack_obj', a call, whose frame starts with it, raw
+code, or a guard's glue) where the source last moved it, but the compiler has already put it
+back to 'h' for a use that has not run there (later, or on another path): use 'h' on every path
+first, or move the cursor again ('stack_obj = ..;')
 ```
 
 The orders that were already right still build as before:
 
 - the assignment before the read (`if c { h = 22; self.n = stack_obj.attr[2]; .. }`);
-- a use in every arm;
+- a use in every arm, or in both arms of a value `if`;
+- an arm that skips the use and leaves the tree;
 - a move before the read;
 - a straight-line use before the read.
 
 The check only refuses. It places nothing and changes no bytes. It runs only for a handle whose
-plan has a restore.
+plan has a restore. Counting every call and every raw block as an observer is conservative: a
+call of a tree that never reads its cursor is refused too. The corpus has no such site (§5).
 
 ### 4.3 Why here, and not in `mir::cursor`
 
@@ -189,7 +217,8 @@ The allocator's IR (`Node`) records what a statement does, not in what order: a 
 of effects. The order inside a step, and the statements after the handle's last use, are only
 visible to the front end. Wave 7C-3's refusal of a step that reads the moved cursor and uses the
 handle (`reads_cursor_first`) is unchanged. The new walk covers what that refusal leaves to the
-Stage 2B placement, and it is documented there.
+Stage 2B placement, and it is documented there. Placing the restore *inside* a step instead of
+refusing would change the bytes of sources that build today. It is not needed by the corpus.
 
 ## 5. Verification
 
@@ -211,15 +240,27 @@ Stage 2B placement, and it is documented there.
     new object;
   - a read after a use on some paths (refused), also after the handle's block and through
     `let g: Object = stack_obj;`;
-  - a use in every arm, a move before the read, and a straight-line use, which build as before;
-  - the §3 closure forms, with and without a constant of the same name, and after a move.
+  - a use in every arm, both arms of a value `if`, an arm that returns, a move before the read,
+    and a straight-line use, which build as before;
+  - the other observers: a call in the head and after the step, a raw operand, a raw branch past
+    the move, a labelled `break` and `continue` past the move, and a guard's glue (at the
+    scope's end and on a `?` before the use);
+  - the §3 closure forms, with and without a constant of the same name, and after a move
+    (refused).
 
 ## 6. Review
 
-One round (Codex Sol, GPT-6.2 Sol, high effort).
+One round (Codex Sol, GPT-6.2 Sol, high effort) on the first commit. Every finding was checked
+against a probe build before it was fixed.
 
 | # | Finding | Severity | Outcome |
 | --- | --- | --- | --- |
+| 1 | A call observes the restored cursor: a tree's frame starts with its caller's cursor (`if self.peek() { h.. }` after a move) | High | Fixed (§4.2): every call is an observer. Pre-existing since Wave 3C. Tests `a_call_before_the_use_is_refused`, `a_bare_handle_in_a_closure_after_a_move_is_refused` |
+| 2 | Raw code reads the cursor through operands that name neither `stack_obj` nor `stack` (`scope(10, 0)`) | High | Fixed: every raw block is an observer (it may also branch). Test `raw_code_after_a_use_on_some_paths_is_refused` |
+| 3 | A `break` / `continue` / `let .. else` / raw branch out of the list skips the move that ends the fact | High | Fixed: jumps carry their state to their targets, and a jump out of the handle's list is checked against every later observer. Test `a_jump_past_the_move_is_refused` |
+| 4 | A guard's glue observes the cursor at the scope's end, or on an early `?` before the use | High | Fixed: a guard whose glue observes the cursor is an observer for its body's ends and exits, and `?` is an exit. Test `a_guard_s_glue_after_the_restore_is_refused` |
+| 5 | An arm that returns, and a value `if` reading the handle in both arms, were refused | Low | Fixed: only arms that reach their end join, and `surely_reads` takes a value branch that reads in every arm. Cases in `a_use_on_every_path_or_a_move_before_the_read_builds` |
+| 6 | §2 overstated the probe: its eligibility filter, and build failures against byte differences | Low | Fixed (§2.1) |
 
 ## 7. Follow-ups
 
@@ -233,6 +274,9 @@ One round (Codex Sol, GPT-6.2 Sol, high effort).
 - **`.on(o)` value forms** (34 `beh` sites): `let x = Rel::..().on(o).get();`.
 - **Value-`if` forms in the 11 copy-staged objects** (3 sites). A per-tree gate could reach
   them once the object-level reasons in v2.2 Decision 2 are per tree.
-- **A more precise sync.** A handle read in a call's arguments, or a `SetToNext` step of the
-  handle, does not end the §4.2 fact. Counting the tree calls whose arguments are always
-  evaluated would accept more sources. The corpus does not need it.
+- **A more precise check.** Every call counts as observing the cursor, and a handle read in a
+  call's arguments, or a `SetToNext` step of the handle, does not end the §4.2 fact. A summary
+  of which trees read their cursor on entry, and of the calls whose arguments are always
+  evaluated, would accept more sources. The corpus does not need it.
+- **Restores inside a step.** §4.3: placing the restore at the use instead of before the step
+  would accept the refused orders, at the cost of bytes that sources build today.
