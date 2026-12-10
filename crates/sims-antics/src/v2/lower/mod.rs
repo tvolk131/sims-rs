@@ -1242,6 +1242,9 @@ struct TreeLowerer<'a> {
     next_ignores_last_result: bool,
     /// Resolving a held place ([`Self::resolve_borrowed_lvalue`]).
     borrowing_place: bool,
+    /// Lowering a compare operand that is a cell itself ([`Self::lower_cmp_operand`]): the
+    /// stack object's `sprite_flags[N]` at a literal `N` is then tested in place.
+    cmp_cell_in_place: bool,
     /// The source assigns `stack_obj` itself (`stack_obj = x;`), so the stack object the tree
     /// leaves at exit is the source's: no store of it is dropped as dead at the exit
     /// (`mir::FrameFacts::keeps_exit_stack_obj`).

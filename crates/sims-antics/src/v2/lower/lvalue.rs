@@ -958,10 +958,21 @@ impl<'a> TreeLowerer<'a> {
                 setup,
                 ty,
             } => {
-                let tmp = self.fresh("fdata");
+                let in_place = std::mem::take(&mut self.cmp_cell_in_place);
                 if let Some(setup) = setup {
                     self.emit_store(mir::Opnd::temp(0), ":=", setup.clone());
+                    // v3.3 Wave 7I-1: a compare operand that is the stack object's cell at a
+                    // literal index is tested in place, after its index setup:
+                    // `x.sprite_flags[2] == 1` is `temp[0] := 2;` and the test
+                    // `scope(27, 0) == 1`, with no copy (`lower_cmp_operand`). The operand
+                    // reads `temp[0]` and the stack object, so code that writes either before
+                    // the test copies it first (`reads_temp0`, `reads_stack_obj`). A variable
+                    // index keeps its copy: the corpus spells that test with one.
+                    if in_place && obj_air == "stack_obj" && matches!(setup, mir::Opnd::Int(_)) {
+                        return Ok((cell.clone(), ty.clone()));
+                    }
                 }
+                let tmp = self.fresh("fdata");
                 if obj_air == "stack_obj" {
                     self.emit_let(&tmp, cell);
                 } else {

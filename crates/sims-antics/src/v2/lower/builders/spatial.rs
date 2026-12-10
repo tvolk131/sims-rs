@@ -52,6 +52,8 @@ impl<'a> TreeLowerer<'a> {
         };
         let mut flags_arg: Option<&CallArg> = None;
         let mut local_arg: Option<&CallArg> = None;
+        let mut pads: Vec<(u8, u8)> = Vec::new();
+        let mut pad_span = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
             reject_type_args(targs, mspan, &format!("FindLocation::{m}()"))?;
             match m {
@@ -67,11 +69,21 @@ impl<'a> TreeLowerer<'a> {
                     };
                     set_once(&mut local_arg, a, mspan, "FindLocation", "local")?;
                 }
+                // v3.3 Wave 7I-1: an operand byte the primitive does not read. Bytes 0 (the
+                // mode) and 2 (the flags) are the builder's; byte 1 is the local, which only
+                // `NearLocal` (flag bit 0) reads (sims-vm `primitives/find_location.rs`), so it
+                // is a pad without that flag and without `.local()`.
+                "pad" => {
+                    self.collect_pad_modifier("FindLocation", args, mspan, &[0, 2], &mut pads)?;
+                    if pads.last().is_some_and(|&(i, _)| i == 1) {
+                        pad_span = Some(mspan);
+                    }
+                }
                 other => {
                     return Err(Error::at(
                         mspan,
                         format!(
-                            "unknown FindLocation modifier '.{other}()' (expected '.flags()' or '.local()')"
+                            "unknown FindLocation modifier '.{other}()' (expected '.flags()', '.local()', or '.pad()')"
                         ),
                     ));
                 }
@@ -87,16 +99,25 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "FindLocation flags", 0, 255)?,
             None => 0,
         };
+        if let Some(span) = pad_span
+            && (local_arg.is_some() || flags & 1 != 0)
+        {
+            return Err(Error::at(
+                span,
+                "FindLocation: operand byte 1 is the local 'NearLocal' reads; name it with '.local(var)', not '.pad(1, ...)'",
+            ));
+        }
         let call = Call::new("find_location")
             .key("mode", mode)
             .key("flags", flags);
-        Ok(match local_arg {
+        let call = match local_arg {
             Some(a) => call.key(
                 "local",
                 self.builtin_local_arg(&a.value, "FindLocation::local()")?,
             ),
             None => call,
-        })
+        };
+        Ok(call.pad(Pad::Bytes(pads)))
     }
 
     // -------------------------------------------------------------------------

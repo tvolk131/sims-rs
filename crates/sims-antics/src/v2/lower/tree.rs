@@ -38,6 +38,7 @@ impl<'a> TreeLowerer<'a> {
             edge_node_result: None,
             next_ignores_last_result: false,
             borrowing_place: false,
+            cmp_cell_in_place: false,
             sets_stack_obj: false,
             used_saved_stack_obj: false,
             value_return: None,
@@ -1744,6 +1745,13 @@ pub const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     // 0x431be1). The engine reads it nowhere else; a script's write lasts until the next
     // reset.
     ("object_version", word(58, EngineWordTy::I16)),
+    // v3.3 Wave 7I-1: nonzero, the scheduler also runs the object in a partial pass, one made
+    // while the game is paused (global 17) or while globals 19 and 10 are both set. The engine
+    // copies `data[60] != 0` into scheduler flag 2 when it refreshes the object's flags (when
+    // it makes the object, on a visit, and when buy mode places it: sims-vm `factory.rs`
+    // `refresh_flags`, 0x4457ef), and a partial pass skips an object without that flag
+    // (`tick/scheduler.rs` `IN_PARTIAL`, 0x46d553). Only zero and nonzero differ.
+    ("runs_while_paused", word(60, EngineWordTy::I16)),
 ];
 
 /// Person-data words a Sim exposes by name: `sim.job_level` is `sim.person[57]`, read and
@@ -1866,6 +1874,12 @@ pub const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     // Generic Sims Call 15 writes it from temp 0 (sims-vm `primitives/generic.rs` `COPIED`,
     // `primitives/go_to_slot.rs` `WORD_72`).
     ("next_footprint_extension", word(72, EngineWordTy::I16)),
+    // v3.3 Wave 7I-1: the away badge. The work and school vehicles' away trees set it to 1
+    // while the person is off the lot and clear it on return; a positive value marks the person
+    // away, so a frozen home and an aborted away tree bring them back (sims-vm
+    // `travel/eligibility.rs` `PERSON_AWAY_BADGE`, read by 0x4ea78c; `people.rs`,
+    // `travel/frozen_home.rs`).
+    ("away_badge", word(87, EngineWordTy::I16)),
 ];
 
 /// Read-only words of an object's definition, read through the stack object (`sims-vm`
