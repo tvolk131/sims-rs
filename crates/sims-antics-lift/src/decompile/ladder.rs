@@ -108,6 +108,29 @@ fn raw_blocks(source: &str) -> usize {
     })
 }
 
+/// The cursor passes after the walk commutes, in their order: each `SetToNext` step loop
+/// written as a walk, each cursor move right before a primitive as `.on(o)`, and each body's
+/// remaining cursor moves through a `mut` handle.
+fn cursor_passes(model: &Model, text: String, recompiled: &RecompiledFile) -> Result<String> {
+    // Each `SetToNext` step loop walking the cursor, as the walk `for obj in SetToNext::..`.
+    let text = model.cursor_walks(text, recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Each move of the cursor right before a primitive acting on its object, as `.on(o)`.
+    let text = model.cursor_targets(text, recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Each body's remaining cursor moves through a `mut` handle (`obj = E;`, `step(&mut obj)`),
+    // after the targets (whose `.on(o)` takes a move) and before the quarantine (both modes).
+    let text = model.mut_cursors(text, recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    Ok(text)
+}
+
 /// One lift of the file, where no tree in `blocked` is written `context = inherit` and the
 /// trees in `object_trees` start in the object's context ([`Model::build_with`]). When
 /// `blocked` is empty, also returns the trees [`inherit_raw_callers`] finds in the final
@@ -616,22 +639,34 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    // Each `SetToNext` step loop walking the cursor, as the walk `for obj in SetToNext::..`.
-    let text = model.cursor_walks(text, &recompiled);
+    // Behavioral: the pure initializations between `stack_obj = 0;` and the step loop after
+    // it moved above it, where the loop then reads as a walk (v3.3 Wave 7F).
+    let before_commutes = text.clone();
+    let checks_before_commutes = checks.clone();
+    let (text, recompiled, checks) = model.walk_commutes(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    // Each move of the cursor right before a primitive acting on its object, as `.on(o)`.
-    let text = model.cursor_targets(text, &recompiled);
-    if sims_antics::v2::trial_exhausted() {
-        return Err(Error::new("trial build budget exhausted"));
-    }
-    // Each body's remaining cursor moves through a `mut` handle (`obj = E;`, `step(&mut obj)`),
-    // after the targets (whose `.on(o)` takes a move) and before the quarantine (both modes).
-    let text = model.mut_cursors(text, &recompiled);
-    if sims_antics::v2::trial_exhausted() {
-        return Err(Error::new("trial build budget exhausted"));
-    }
+    let commuted = text != before_commutes;
+    let text = cursor_passes(model, text, &recompiled)?;
+    // A walk ends a body's naming of the cursor as a handle of its own (`mut_cursors`), and
+    // a tree's cursor parameter its callers read: the commutes are kept only where the file
+    // reaches the cursor through no more `unsafe` blocks or raw `stack_obj` words than
+    // without them.
+    let (text, recompiled, checks) = match commuted.then(|| model.compile(&before_commutes)) {
+        Some(Ok(base)) => {
+            let without = cursor_passes(model, before_commutes, &base)?;
+            let raw = |t: &str| arith_lets::raw_cursor_uses(t);
+            let (with_u, with_r) = raw(&text);
+            let (without_u, without_r) = raw(&without);
+            if with_u <= without_u && with_r <= without_r {
+                (text, recompiled, checks)
+            } else {
+                (without, base, checks_before_commutes)
+            }
+        }
+        _ => (text, recompiled, checks),
+    };
     // Each run of temp stores right before a call taking its arguments in the temps, as the
     // call's `temps(..)`.
     let text = model.temp_args(text, &recompiled);
@@ -752,6 +787,24 @@ pub(super) fn finish_finalize_lift(
         return Err(Error::new("trial build budget exhausted"));
     }
     let (text, recompiled, checks) = model.let_branch_inits(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Each binding's initialization and the compound assignments after it as one expression
+    // (`let x = (a + b) * c;`, byte-checked), then (behavioral) each arithmetic binding used
+    // once right after it moved into that use (v3.3 Wave 7F): after the `let` folds, before
+    // `mut` is settled.
+    let before_arith = text.clone();
+    let (text, recompiled, checks) = model.arith_lets(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A fold may leave a declaration's only write its initialization: `mut` settled again.
+    let text = if text == before_arith {
+        text
+    } else {
+        model.mut_bindings(text, &recompiled)
+    };
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

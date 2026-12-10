@@ -136,15 +136,15 @@ impl Value {
 }
 
 /// The file's tokens with their byte ranges, and what the fold reads of them.
-struct Source<'a> {
-    text: &'a str,
-    tokens: Vec<(Token, std::ops::Range<usize>)>,
+pub(super) struct Source<'a> {
+    pub(super) text: &'a str,
+    pub(super) tokens: Vec<(Token, std::ops::Range<usize>)>,
     /// For each `{` token, the index of its `}`.
-    pairs: BTreeMap<usize, usize>,
+    pub(super) pairs: BTreeMap<usize, usize>,
 }
 
 impl<'a> Source<'a> {
-    fn new(text: &'a str) -> Option<Self> {
+    pub(super) fn new(text: &'a str) -> Option<Self> {
         let tokens = sims_antics::v2::lexer::tokenize_byte_ranges(text).ok()?;
         let plain: Vec<Token> = tokens.iter().map(|(t, _)| t.clone()).collect();
         let pairs = matching_braces(&plain)?;
@@ -155,16 +155,16 @@ impl<'a> Source<'a> {
         })
     }
 
-    fn kind(&self, k: usize) -> Option<&K> {
+    pub(super) fn kind(&self, k: usize) -> Option<&K> {
         self.tokens.get(k).map(|(t, _)| &t.kind)
     }
 
-    fn is_ident(&self, k: usize, w: &str) -> bool {
+    pub(super) fn is_ident(&self, k: usize, w: &str) -> bool {
         matches!(self.kind(k), Some(K::Ident(n)) if n == w)
     }
 
     /// The index of the token starting at `span`.
-    fn at(&self, span: sims_antics::Span) -> Option<usize> {
+    pub(super) fn at(&self, span: sims_antics::Span) -> Option<usize> {
         let k = self
             .tokens
             .partition_point(|(t, _)| (t.span.line, t.span.column) < (span.line, span.column));
@@ -173,7 +173,7 @@ impl<'a> Source<'a> {
 
     /// The source between tokens `from` (included) and `to` (excluded), trimmed: `None` where
     /// it is empty, spans lines or holds a comment.
-    fn piece(&self, from: usize, to: usize) -> Option<String> {
+    pub(super) fn piece(&self, from: usize, to: usize) -> Option<String> {
         if from >= to {
             return None;
         }
@@ -184,7 +184,7 @@ impl<'a> Source<'a> {
     }
 
     /// Whether the source between tokens `from` and `to` (excluded) holds a comment.
-    fn gap_has_comment(&self, from: usize, to: usize) -> bool {
+    pub(super) fn gap_has_comment(&self, from: usize, to: usize) -> bool {
         let (Some(a), Some(b)) = (self.tokens.get(from), self.tokens.get(to)) else {
             return true;
         };
@@ -221,7 +221,7 @@ impl<'a> Source<'a> {
 
     /// The end of the statement starting at token `from`: the index of its `;`, or of the
     /// `,` / unmatched `}` ending a bare `match` arm, at depth 0.
-    fn stmt_end(&self, from: usize) -> Option<usize> {
+    pub(super) fn stmt_end(&self, from: usize) -> Option<usize> {
         let mut depth = 0i32;
         let mut k = from;
         while let Some(kind) = self.kind(k) {
@@ -241,7 +241,7 @@ impl<'a> Source<'a> {
 
     /// Whether the source text `piece` names the binding `name` (a word not after `.` or
     /// `::` and not before `::`).
-    fn mentions(piece: &str, name: &str) -> bool {
+    pub(super) fn mentions(piece: &str, name: &str) -> bool {
         let Ok(toks) = sims_antics::v2::lexer::tokenize(piece) else {
             return true;
         };
@@ -595,7 +595,7 @@ fn branch_span(stmt: &V2Stmt) -> Option<sims_antics::Span> {
 /// The byte offsets of the `let` keywords in `text` that the mutability rule asks `mut` of
 /// (`sims_antics::v2::analysis::file_mutability_violations`, as [`polish::with_needed_mut`]
 /// reads them); `None` where `text` does not parse.
-fn lets_needing_mut(text: &str) -> Option<BTreeSet<usize>> {
+pub(super) fn lets_needing_mut(text: &str) -> Option<BTreeSet<usize>> {
     let file = sims_antics::v2::parser::parse_v2_file(text).ok()?;
     let tokens = sims_antics::v2::lexer::tokenize_byte_ranges(text).ok()?;
     let lets = sims_antics::v2::analysis::file_mutability_violations(&file)

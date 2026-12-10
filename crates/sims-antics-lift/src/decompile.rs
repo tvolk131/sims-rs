@@ -49,6 +49,7 @@ use sims_formats::strings::StringTable;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod arith_lets;
 mod branch_polish;
 mod branch_units;
 mod builtin_calls;

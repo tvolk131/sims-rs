@@ -221,6 +221,28 @@ impl Model {
         (unpin, relative): (bool, bool),
         ungated: &[&str],
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        self.behavioral_fixes_accepting(
+            text,
+            (recompiled, checks),
+            cache,
+            fixes,
+            ((unpin, relative), ungated),
+            &|_, _| true,
+        )
+    }
+
+    /// [`Self::behavioral_fixes_gated`], where a tree keeps its rewrites only where `accept`
+    /// also holds of it: `accept(id, rebuilt)` for tree `id` of the build `rebuilt` holding
+    /// them (an inlined binding's tree takes no more nodes or locals, v3.3 Wave 7F).
+    pub(super) fn behavioral_fixes_accepting(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+        fixes: Vec<sims_antics_lint::LintFix>,
+        ((unpin, relative), ungated): ((bool, bool), &[&str]),
+        accept: &dyn Fn(u16, &RecompiledFile) -> bool,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         use sims_antics::v2::lexer::tokenize;
         use sims_antics_lint::{LintFix, apply_fix_plan_raw};
         if fixes.is_empty() {
@@ -385,16 +407,17 @@ impl Model {
                 continue;
             };
             for (id, chunk) in active {
-                let ok = self.tree(id).is_some_and(|t| {
-                    if relative_ids.contains(&id) {
-                        return self.rebuild_equivalent(t, &recompiled, &rebuilt);
-                    }
-                    match self.check_tree(t, &rebuilt, cache) {
-                        TreeCheck::Identical => true,
-                        TreeCheck::Equivalent => !identical.contains(&id),
-                        _ => false,
-                    }
-                });
+                let ok = accept(id, &rebuilt)
+                    && self.tree(id).is_some_and(|t| {
+                        if relative_ids.contains(&id) {
+                            return self.rebuild_equivalent(t, &recompiled, &rebuilt);
+                        }
+                        match self.check_tree(t, &rebuilt, cache) {
+                            TreeCheck::Identical => true,
+                            TreeCheck::Equivalent => !identical.contains(&id),
+                            _ => false,
+                        }
+                    });
                 if ok {
                     kept.entry(id).or_default().extend(chunk);
                 } else {
@@ -468,15 +491,16 @@ impl Model {
         };
         let (new_checks, _) = self.check_all(&rebuilt, cache);
         let codes_proven = kept.keys().all(|&id| {
-            self.tree(id).is_some_and(|t| {
-                if relative_ids.contains(&id) {
-                    return self.rebuild_equivalent(t, &recompiled, &rebuilt);
-                }
-                matches!(
-                    self.check_tree(t, &rebuilt, cache),
-                    TreeCheck::Equivalent | TreeCheck::Identical
-                )
-            })
+            accept(id, &rebuilt)
+                && self.tree(id).is_some_and(|t| {
+                    if relative_ids.contains(&id) {
+                        return self.rebuild_equivalent(t, &recompiled, &rebuilt);
+                    }
+                    matches!(
+                        self.check_tree(t, &rebuilt, cache),
+                        TreeCheck::Equivalent | TreeCheck::Identical
+                    )
+                })
         });
         let verdicts_kept = if relative {
             no_verdict_regressed(&checks, &new_checks, self.behavioral)

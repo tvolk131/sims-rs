@@ -407,7 +407,9 @@ fn a_let_reading_a_register_stays_outside_unsafe() {
     let src = act("        temp[0] = 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains("#[temp(0)]\n        let value = 3;\n        let mut slot_0 = value;"),
+        lifted.contains(
+            "#[temp(0)]\n        let value = 3;\n        self.attr_0 = value + self.attr_0;"
+        ),
         "{lifted}"
     );
     assert!(!lifted.contains("unsafe"), "{lifted}");

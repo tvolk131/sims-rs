@@ -159,8 +159,9 @@ fn behavioral_lift_writes_plain_trees() {
         // The guard opening the `else` is its own `else if`: the merge runs before the
         // flips, which would write the guard `!=` (Wave 6C-2).
         "        } else if self.attr_1 == 3 {\n            self.attr_0 = 4;\n        } else {\n            return false;\n        }\n",
-        // The declaration moves onto its first assignment.
-        "        let mut slot_0 = self.attr_1;\n        slot_0 += 1;\n",
+        // The declaration moves onto its first assignment, its sum folds into one expression
+        // and moves into its one use (v3.3 Wave 7F).
+        "        self.attr_0 = self.attr_1 + 1;\n",
         // A bare tail.
         "        self.attr_1 = 7;\n        false\n    }\n",
     ] {
