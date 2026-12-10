@@ -434,8 +434,10 @@ fn wall_leftovers_follow_a_wide_scroll() {
     }
 }
 
+/// A patched surface (another pointed object) and a Tier-1 repaint (the
+/// Buy Mode cursor moved) with a preview both scroll on with the pan.
 #[test]
-fn a_tier_one_repaint_with_a_preview_and_a_pointed_object_scrolls_on() {
+fn patched_and_tier_one_repaints_with_a_preview_and_a_pointed_object_scroll_on() {
     let Some((mut opened, lot)) = house05() else {
         return;
     };
@@ -508,8 +510,7 @@ fn a_tier_one_repaint_with_a_preview_and_a_pointed_object_scrolls_on() {
         };
     hits.push(draw(&mut opened, &camera, &pointed, "cold"));
     for (step, id) in [pointed_first, pointed_next].into_iter().enumerate() {
-        // Pointing repaints from the environment, then the pan scrolls
-        // that surface.
+        // Pointing patches the surface, then the pan scrolls it.
         pointed = Highlights::default();
         pointed.point(&opened.world, id, false);
         hits.push(draw(
@@ -529,21 +530,33 @@ fn a_tier_one_repaint_with_a_preview_and_a_pointed_object_scrolls_on() {
             ));
         }
         // The cursor moves: a repaint at the new origin seeds the next
-        // environment.
-        let cursor = opened.world.objects.get_mut(&cursor).expect("cursor");
-        cursor.position[0] += 16;
+        // environment, which the next move repaints from, and the pan
+        // scrolls that surface.
+        for again in 0..2 {
+            let cursor = opened.world.objects.get_mut(&cursor).expect("cursor");
+            cursor.position[0] += 16;
+            hits.push(draw(
+                &mut opened,
+                &camera,
+                &pointed,
+                &format!("move {step} {again}"),
+            ));
+        }
+        camera.origin[0] += 6;
         hits.push(draw(
             &mut opened,
             &camera,
             &pointed,
-            &format!("move {step}"),
+            &format!("move {step} pan"),
         ));
     }
-    let env_then_scroll = hits
-        .windows(2)
-        .filter(|w| w == &[CacheHit::Environment, CacheHit::Scroll])
-        .count();
-    assert_eq!(env_then_scroll, 2, "{hits:?}");
+    let then_scroll = |hit| {
+        hits.windows(2)
+            .filter(|w| w == &[hit, CacheHit::Scroll])
+            .count()
+    };
+    assert_eq!(then_scroll(CacheHit::Patch), 2, "{hits:?}");
+    assert_eq!(then_scroll(CacheHit::Environment), 2, "{hits:?}");
     assert!(
         hits.iter().filter(|&&h| h == CacheHit::Scroll).count() >= 5,
         "{hits:?}"

@@ -843,11 +843,32 @@ const PAN_PATTERNS: [(&str, &[[i32; 2]]); 7] = [
 /// bench_pan_scroll_game_render --nocapture`.
 #[test]
 #[ignore = "benchmark: run in release with --ignored --nocapture"]
-#[allow(clippy::disallowed_methods)] // A benchmark times itself.
 fn bench_pan_scroll_game_render() {
+    bench_pans("BENCH_PAN", false);
+}
+
+/// [`bench_pan_scroll_game_render`] with the pointer resting over the lot
+/// and the clock running at 60 Hz, as when a player pans with the arrow
+/// keys: objects pass under the pointer, which draws them through its
+/// palette and moves them with what moves for a second. Run with
+/// `cargo test --release -p sims-game --test integration -- --ignored
+/// bench_pan_hover_game_render --nocapture`.
+#[test]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
+fn bench_pan_hover_game_render() {
+    bench_pans("BENCH_PAN_HOVER", true);
+}
+
+/// The pans of [`bench_pan_scroll_game_render`], `hover` resting the
+/// pointer over the lot and running the clock. With `hover`, it also
+/// reports the frames after which another object is under the pointer
+/// (those [`Game::render`] draws twice) apart, and every summary gives
+/// the mean too.
+#[allow(clippy::disallowed_methods)] // A benchmark times itself.
+fn bench_pans(label: &str, hover: bool) {
     use sims_render::{Walls, Zoom};
     let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
-        eprintln!("SIMS_INSTALL is not set; skipping bench_pan_scroll_game_render");
+        eprintln!("SIMS_INSTALL is not set; skipping {label}");
         return;
     };
     let house = root.join("UserData/Houses/House05.iff");
@@ -861,9 +882,14 @@ fn bench_pan_scroll_game_render() {
     .expect("open House05");
     game.set_mode(Mode::Live);
     let mut all = Vec::new();
+    let mut all_moved = Vec::new();
+    let mean = |times: &[f64]| times.iter().sum::<f64>() / times.len().max(1) as f64;
     for size in [[1024, 768], [1728, 1117]] {
         game.resize(size);
+        // Over the lot, above the panel.
+        let pointer = [size[0] / 2 + 37, size[1] * 2 / 5];
         let mut by_size = Vec::new();
+        let mut moved = Vec::new();
         for zoom in [Zoom::Far, Zoom::Medium, Zoom::Near] {
             for _ in 0..3 {
                 if game.view.camera.zoom == zoom {
@@ -882,16 +908,27 @@ fn bench_pan_scroll_game_render() {
                 let mut times = Vec::with_capacity(PAN_PATTERNS.len() * 120);
                 for (_, deltas) in PAN_PATTERNS {
                     let start = game.view.camera.origin;
+                    if hover {
+                        let _ = game.hover(pointer);
+                    }
                     let _ = game.render();
                     let _ = game.render();
                     for i in 0..120 {
                         let [dx, dy] = deltas[i % deltas.len()];
                         let sign = if (i / 30) % 2 == 0 { 1 } else { -1 };
                         let _ = game.apply(Move::Scroll([dx * sign, dy * sign]));
+                        if hover {
+                            let _ = game.advance(16_667);
+                        }
+                        let under = game.under(pointer);
                         let t = Instant::now();
                         let c = game.render();
                         std::hint::black_box(&c.color);
-                        times.push(t.elapsed().as_secs_f64() * 1e3);
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        times.push(ms);
+                        if hover && game.under(pointer) != under {
+                            moved.push(ms);
+                        }
                     }
                     let back = game.view.camera.origin;
                     let _ = game.apply(Move::Scroll([start[0] - back[0], start[1] - back[1]]));
@@ -899,25 +936,45 @@ fn bench_pan_scroll_game_render() {
                 by_size.extend_from_slice(&times);
                 let (median, p95) = median_p95(&mut times);
                 println!(
-                    "BENCH_PAN game.render {}x{} {zoom:?} {walls:?}: median {median:.3} ms p95 {p95:.3} ms",
+                    "{label} game.render {}x{} {zoom:?} {walls:?}: median {median:.3} ms p95 {p95:.3} ms",
                     size[0], size[1]
                 );
             }
         }
+        let by_size_mean = mean(&by_size);
         let (median, p95) = median_p95(&mut by_size);
         println!(
-            "BENCH_PAN game.render {}x{} all: median {median:.3} ms ({:.1}% of a 60 Hz frame, {:.1}% at 120 Hz) p95 {p95:.3} ms",
+            "{label} game.render {}x{} all: median {median:.3} ms ({:.1}% of a 60 Hz frame, {:.1}% at 120 Hz) p95 {p95:.3} ms mean {by_size_mean:.3} ms",
             size[0],
             size[1],
             median * 6.0,
             median * 12.0
         );
+        if hover && !moved.is_empty() {
+            let moved_mean = mean(&moved);
+            let count = moved.len();
+            let (median, p95) = median_p95(&mut moved);
+            println!(
+                "{label} game.render {}x{} pointer moved ({count} frames): median {median:.3} ms p95 {p95:.3} ms mean {moved_mean:.3} ms",
+                size[0], size[1]
+            );
+        }
         all.extend(by_size);
+        all_moved.extend(moved);
     }
+    let all_mean = mean(&all);
     let (median, p95) = median_p95(&mut all);
     println!(
-        "BENCH_PAN game.render overall: median {median:.3} ms ({:.1}% / {:.1}% at 60 / 120 Hz) p95 {p95:.3} ms",
+        "{label} game.render overall: median {median:.3} ms ({:.1}% / {:.1}% at 60 / 120 Hz) p95 {p95:.3} ms mean {all_mean:.3} ms",
         median * 6.0,
         median * 12.0
     );
+    if hover && !all_moved.is_empty() {
+        let moved_mean = mean(&all_moved);
+        let count = all_moved.len();
+        let (median, p95) = median_p95(&mut all_moved);
+        println!(
+            "{label} game.render pointer moved overall ({count} frames): median {median:.3} ms p95 {p95:.3} ms mean {moved_mean:.3} ms"
+        );
+    }
 }

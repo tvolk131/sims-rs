@@ -12,6 +12,7 @@ use sims_sim::World;
 use std::path::PathBuf;
 
 mod follows;
+mod highlights;
 mod house05;
 mod partial_restore;
 mod scroll;

@@ -134,7 +134,7 @@ pub(crate) fn paint_lot_scrolled(
     cut_mask: Option<&Mask>,
     level1_openings: Option<&BTreeMap<Edge, (usize, u16)>>,
     highlights: &Highlights,
-) -> (Stats, ViewDependence) {
+) -> (Stats, ViewDependence, LotTail) {
     let time_of_day = world.globals.get(4).copied().unwrap_or(lot.time_of_day);
     let house = world.globals.get(10).copied().unwrap_or(0);
     canvas.scroll_pixels(shift);
@@ -166,7 +166,8 @@ pub(crate) fn paint_lot_scrolled(
         &view,
     );
     painter.flush_into(rects, background(time_of_day, house));
-    (painter.stats, view)
+    let tail = painter.take_tail();
+    (painter.stats, view, tail)
 }
 
 /// The rectangles of a frame scrolled by `[dx, dy]` that moving the
@@ -289,11 +290,12 @@ pub(super) fn tidy(rects: Vec<Rect>, width: usize, height: usize) -> Vec<Rect> {
 }
 
 impl Painter<'_> {
-    /// Rasterizes the commands only inside `rects`, each cleared to
+    /// Rasterizes all the commands only inside `rects`, each cleared to
     /// `background` first, as a whole canvas flush would draw them there.
-    fn flush_into(&mut self, rects: Vec<Rect>, background: [u8; 3]) {
+    pub(super) fn flush_into(&mut self, rects: Vec<Rect>, background: [u8; 3]) {
+        self.flushed = self.commands.len();
         let assets: &Assets = self.assets;
-        let resolved = resolve_commands(&mut self.commands, assets);
+        let resolved = resolve_commands(&self.commands, assets);
         let pools = assets.pools();
         let depth_table = &self.depth;
         let grass = self.grass;
