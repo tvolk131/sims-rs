@@ -110,7 +110,14 @@ fn neighbor_advertisement_and_fame_cells_lift_to_their_names() {
         temp[5] = advert.minimum[15];
 "#,
     );
-    for lifted in lift_both(source) {
+    for (lifted, behavioral) in lift_both(source).into_iter().zip([false, true]) {
+        // Behavioral mode moves the stored sum into the store (v3.3 Wave 7F).
+        let store = if behavioral {
+            "sim.fame = value_3 + 1;"
+        } else {
+            "sim.fame = slot_0;"
+        };
+        assert!(lifted.contains(store), "{lifted}");
         has(
             &lifted,
             &[
@@ -120,7 +127,6 @@ fn neighbor_advertisement_and_fame_cells_lift_to_their_names() {
                 "temp[2] = self.neighbor.person[10];",
                 // Read by the next store, the register is named (v3.1 Wave 4B).
                 "#[temp(3)]\n        let value_3 = sim.fame;",
-                "sim.fame = slot_0;",
                 "advert.delta[2] = 5;",
                 "temp[4] = advert.personality[1];",
                 "temp[5] = advert.minimum[15];",

@@ -75,13 +75,13 @@ fn a_declaration_moves_into_the_loop_assigning_it_first() {
     // Strict: the declaration keeps its place (the order numbers the locals).
     let strict = lift_source(&src, false);
     assert!(
-        strict.contains("        #[slot(0)] let mut slot_0: i16;\n        while self.attr_0 < 9 {\n            slot_0 = self.attr_0;\n"),
+        strict.contains("        #[slot(0)] let mut slot_0: i16;\n        while self.attr_0 < 9 {\n            slot_0 = self.attr_0 * 2;\n"),
         "{strict}"
     );
     let behavioral = lift_source(&src, true);
     assert!(
         behavioral.contains(
-            "    pub fn stir(&mut self) {\n        while self.attr_0 < 9 {\n            let mut slot_0 = self.attr_0;\n            slot_0 *= 2;\n"
+            "    pub fn stir(&mut self) {\n        while self.attr_0 < 9 {\n            let slot_0 = self.attr_0 * 2;\n"
         ),
         "{behavioral}"
     );
