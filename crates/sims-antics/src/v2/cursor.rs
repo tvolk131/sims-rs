@@ -50,7 +50,8 @@ use crate::error::{Error, Result, Span};
 use crate::v2::analysis::ast_walk::is_ident;
 use crate::v2::analysis::{stmt_exprs, walk_expr, walk_stmts};
 use crate::v2::ast::{
-    AbiParamSlot, CallArg, ObjectMember, V2AssignOp, V2Expr, V2File, V2Item, V2Stmt, V2Type,
+    AbiParamSlot, CallArg, ObjectMember, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt,
+    V2Type,
 };
 use crate::v2::mir::cursor::{Effects, Exit, Kind, Node, Path, Plan};
 
@@ -1136,6 +1137,7 @@ fn desugar_body_in(
         &moving_fns,
         &BTreeSet::new(),
         &BTreeSet::new(),
+        None,
     )?;
     if !params.is_empty() {
         Strip { params, sim_caller }.block(body)?;
@@ -2429,6 +2431,7 @@ fn desugar_block(
     moving_fns: &MovingFns,
     outer: &BTreeSet<String>,
     live_after: &BTreeSet<String>,
+    read_after: Option<Span>,
 ) -> Result<()> {
     crate::v2::temp_bindings::expand_temp_bindings(list)?;
     crate::v2::temp_args::expand_staged_temps(list)?;
@@ -2445,8 +2448,9 @@ fn desugar_block(
             .filter(|h| live_after.contains(*h) || list[i..].iter().any(|t| mentions(t, h)))
             .cloned()
             .collect();
+        let after = cursor_read_after(list, i, read_after);
         for b in handle_blocks_mut(&mut list[i]) {
-            desugar_block(b, spills, callees, moving_fns, &bound, &live)?;
+            desugar_block(b, spills, callees, moving_fns, &bound, &live, after)?;
         }
         if let Some((_, name, _)) = handle_let(&list[i]) {
             bound.insert(name.to_owned());
@@ -2456,7 +2460,7 @@ fn desugar_block(
     while i > 0 {
         i -= 1;
         if handle_let(&list[i]).is_some() {
-            allocate_handle(list, i, spills, moving_fns, outer)?;
+            allocate_handle(list, i, spills, moving_fns, outer, read_after)?;
         }
     }
     Ok(())
@@ -2473,6 +2477,7 @@ fn allocate_handle(
     spills: &mut Spills,
     moving_fns: &MovingFns,
     outer: &BTreeSet<String>,
+    read_after: Option<Span>,
 ) -> Result<()> {
     let Some((span, name, init)) = handle_let(&list[i]) else {
         return Ok(());
@@ -2543,6 +2548,17 @@ fn allocate_handle(
             moving_fns: &own_fns,
         };
         plan = crate::v2::mir::cursor::allocate(&scope.nodes(&rest[..=last]), &name)?;
+        if !plan.restores.is_empty() {
+            let skew = Skew {
+                name: &name,
+                restores: plan.restores.iter().map(|(p, _)| p.clone()).collect(),
+            };
+            if skew.list(rest, &mut Vec::new(), false)?
+                && let Some(at) = read_after
+            {
+                return Err(reads_restored_cursor(at, &name));
+            }
+        }
         // A jump to a label between the binding and the last use would skip the binding or a
         // save, or come back after the cursor moved: no raw block there may define one.
         if let Some(at) = raw_label_in(&rest[..=last]) {
@@ -2770,6 +2786,276 @@ impl Scope<'_> {
             _ => return None,
         })
     }
+}
+
+/// The check that no read of the cursor sees a restore early (v3.3 Wave 7D-1).
+///
+/// The source puts a handle's object back in the cursor *at* each use. A restore goes before
+/// the whole statement holding the use, though: before a step (a statement allocation does not
+/// look into), or before a region's head. From the restore to the use, the cursor holds the
+/// handle's object where the source still holds the object it last moved the cursor to. Two
+/// orders read that object:
+/// - the step reads `stack_obj` before it uses or assigns the handle
+///   (`if c { self.n = stack_obj.attr[2]; o = 22; }`, a step that assigns a mutable handle,
+///   which [`crate::v2::mir::cursor`] leaves to this check);
+/// - the step uses the handle on some paths only (`if c { o.attr[0] = 1; }`), and the cursor is
+///   read after it, where the other paths left the moved object in the source.
+///
+/// The walk carries one fact through `rest` in source order, "the cursor may hold the handle's
+/// object where the source holds another" (`skewed`). A restore sets it. A statement that reads
+/// the handle on every path, or assigns the handle or `stack_obj`, ends it. Branches join with
+/// *or*, and a loop iterates until its head's state is stable. A read of `stack_obj` (or raw code
+/// naming the cursor) where it holds is refused.
+struct Skew<'a> {
+    name: &'a str,
+    restores: BTreeSet<Path>,
+}
+
+impl Skew<'_> {
+    /// The state after `list` at `path` (the list's own path) entered with `skewed`.
+    fn list(&self, list: &[V2Stmt], path: &mut Path, mut skewed: bool) -> Result<bool> {
+        for (j, s) in list.iter().enumerate() {
+            path.push(j);
+            skewed |= self.restores.contains(path.as_slice());
+            let out = self.stmt(s, path, skewed);
+            path.pop();
+            skewed = out?;
+        }
+        Ok(skewed)
+    }
+
+    /// Whether a restore goes inside the statement at `path`.
+    fn restores_inside(&self, path: &Path) -> bool {
+        self.restores
+            .iter()
+            .any(|p| p.len() > path.len() && p.starts_with(path))
+    }
+
+    /// The state after statement `s` at `path`, entered with `skewed`. Its nested lists number
+    /// as [`Scope::region`] numbers them, which is how the plan's restores name them.
+    fn stmt(&self, s: &V2Stmt, path: &mut Path, skewed: bool) -> Result<bool> {
+        let inside = self.restores_inside(path);
+        if !skewed && !inside {
+            return Ok(false);
+        }
+        // A `break` / `continue` / `return` in a nested list may leave with any state the list
+        // reaches: skewed where it was entered so or a restore goes inside.
+        let jumps =
+            |lists: &[&Vec<V2Stmt>], at: bool| (at || inside) && lists.iter().any(|l| has_jump(l));
+        match s {
+            V2Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let at = self.head(s, Some(cond), skewed)?;
+                self.arms(&[then_body, else_body], path, at, false)
+            }
+            V2Stmt::IfLetSome {
+                init,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let at = self.head(s, Some(init), skewed)?;
+                self.arms(&[then_body, else_body], path, at, false)
+            }
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                let at = self.head(s, Some(scrutinee), skewed)?;
+                let lists: Vec<&Vec<V2Stmt>> = arms.iter().map(|a| &a.body).collect();
+                let skips = !arms
+                    .iter()
+                    .any(|a| matches!(a.pattern, crate::v2::ast::MatchPattern::Wildcard(_)));
+                self.arms(&lists, path, at, skips)
+            }
+            V2Stmt::LetSome {
+                init, else_body, ..
+            } => {
+                let at = self.head(s, Some(init), skewed)?;
+                // The `else` diverges: what follows runs after the head.
+                self.arms(&[else_body], path, at, true)
+            }
+            V2Stmt::Block { body, .. } => {
+                path.push(0);
+                let out = self.list(body, path, skewed);
+                path.pop();
+                Ok(out? || jumps(&[body], skewed))
+            }
+            V2Stmt::While { cond, body, .. } => {
+                self.repeat(s, Some(cond), body, path, skewed, inside)
+            }
+            V2Stmt::ForEach {
+                body,
+                else_body: None,
+                ..
+            } => self.repeat(s, None, body, path, skewed, inside),
+            _ => self.leaf(s, skewed),
+        }
+    }
+
+    /// The state after one of `lists` (or none, when `skips`) entered with `at`.
+    fn arms(&self, lists: &[&Vec<V2Stmt>], path: &mut Path, at: bool, skips: bool) -> Result<bool> {
+        let mut out = skips && at;
+        for (i, l) in lists.iter().enumerate() {
+            path.push(i);
+            let st = self.list(l, path, at);
+            path.pop();
+            out |= st?;
+        }
+        Ok(out)
+    }
+
+    /// The state after a loop `s` whose head (`cond`, or the iteration of a `for`) runs before
+    /// each pass of `body`.
+    fn repeat(
+        &self,
+        s: &V2Stmt,
+        cond: Option<&V2Expr>,
+        body: &[V2Stmt],
+        path: &mut Path,
+        skewed: bool,
+        inside: bool,
+    ) -> Result<bool> {
+        let jumps = (skewed || inside) && has_jump(body);
+        let mut entry = skewed;
+        loop {
+            let at = self.head(s, cond, entry)?;
+            path.push(0);
+            let out = self.list(body, path, at);
+            path.pop();
+            // The head runs again from the end of the body and from each `continue`.
+            let next = skewed || out? || jumps;
+            if next == entry {
+                return Ok(at || jumps);
+            }
+            entry = next;
+        }
+    }
+
+    /// The state after the head of `s` (its statement lists cleared), whose value is `head`.
+    fn head(&self, s: &V2Stmt, head: Option<&V2Expr>, skewed: bool) -> Result<bool> {
+        if !skewed {
+            return Ok(false);
+        }
+        let mut shell = s.clone();
+        for b in blocks_mut(&mut shell) {
+            b.clear();
+        }
+        if reads_cursor_at_all(&shell) {
+            return Err(reads_restored_cursor(stmt_span(s), self.name));
+        }
+        Ok(!head.is_some_and(|e| surely_reads(e, self.name)))
+    }
+
+    /// The state after statement `s`, which the walk does not look into.
+    fn leaf(&self, s: &V2Stmt, skewed: bool) -> Result<bool> {
+        if !skewed {
+            return Ok(false);
+        }
+        if reads_cursor_at_all(s) {
+            return Err(reads_restored_cursor(stmt_span(s), self.name));
+        }
+        Ok(!match s {
+            // `o = E;` / `stack_obj = E;`: the cursor holds `E` in both.
+            V2Stmt::Assign {
+                target: V2Expr::Ident(_, n),
+                op: V2AssignOp::Set,
+                ..
+            } if n == self.name || n == CURSOR => true,
+            V2Stmt::Assign { target, value, .. } => {
+                surely_reads(target, self.name) || surely_reads(value, self.name)
+            }
+            V2Stmt::Expr { expr, .. } => surely_reads(expr, self.name),
+            V2Stmt::Let { init, .. } => surely_reads(init, self.name),
+            _ => false,
+        })
+    }
+}
+
+/// The error for a read of the cursor where a restore for handle `name` may have put the
+/// handle's object in place of the one the source left there.
+fn reads_restored_cursor(span: Span, name: &str) -> Error {
+    Error::at(
+        span,
+        format!(
+            "this statement reads 'stack_obj', which the source last moved, but the compiler has already put the cursor back to '{name}' for a use of it that has not run here (later, or on another path): use '{name}' on every path before the read, or move the cursor again ('stack_obj = ..;')"
+        ),
+    )
+}
+
+/// Whether evaluating `e` reads `name` on every path: outside a short-circuit operand, a
+/// branch or a closure, and outside any call's arguments (a builtin may evaluate one only on
+/// some paths, as `unwrap_or_else` does).
+fn surely_reads(e: &V2Expr, name: &str) -> bool {
+    match e {
+        V2Expr::Ident(_, n) => n == name,
+        V2Expr::Field { base: inner, .. }
+        | V2Expr::Deref { inner, .. }
+        | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
+        | V2Expr::Try { inner, .. } => surely_reads(inner, name),
+        V2Expr::Index { base, index, .. } => surely_reads(base, name) || surely_reads(index, name),
+        V2Expr::Binary { lhs, op, rhs, .. } => {
+            surely_reads(lhs, name)
+                || (!matches!(op, V2BinOp::And | V2BinOp::Or) && surely_reads(rhs, name))
+        }
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+            items.iter().any(|x| surely_reads(x, name))
+        }
+        V2Expr::If { cond, .. } => surely_reads(cond, name),
+        V2Expr::Match { scrutinee, .. } => surely_reads(scrutinee, name),
+        _ => false,
+    }
+}
+
+/// Whether `s` (nested statements and raw code included) reads the cursor: names `stack_obj`
+/// other than as the target of `stack_obj = E;`, or raw code naming `stack_obj` or `stack`.
+fn reads_cursor_at_all(s: &V2Stmt) -> bool {
+    let mut raw = false;
+    walk_stmts(std::slice::from_ref(s), &mut |st| {
+        if let V2Stmt::RawAir { code, .. } = st {
+            raw |= raw_word(code, CURSOR) || raw_word(code, "stack");
+        }
+    });
+    raw || reads_handle(s, CURSOR)
+}
+
+/// Whether `list` (nested statements included) holds a `break`, `continue` or `return`.
+fn has_jump(list: &[V2Stmt]) -> bool {
+    let mut found = false;
+    walk_stmts(list, &mut |s| {
+        found |= matches!(
+            s,
+            V2Stmt::Break { .. }
+                | V2Stmt::Continue { .. }
+                | V2Stmt::Return { .. }
+                | V2Stmt::ReturnError { .. }
+                | V2Stmt::RawAir { .. }
+        );
+    });
+    found
+}
+
+/// The first read of the cursor after the lists nested in `list[i]` end and before the source
+/// moves it (`stack_obj = E;`), if one may run: in `list[i]` itself when it is a loop (which
+/// runs its lists again), in the statements after it, or (`after`) after `list`.
+fn cursor_read_after(list: &[V2Stmt], i: usize, after: Option<Span>) -> Option<Span> {
+    let s = &list[i];
+    if matches!(s, V2Stmt::While { .. } | V2Stmt::ForEach { .. }) && reads_cursor_at_all(s) {
+        return Some(stmt_span(s));
+    }
+    for t in &list[i + 1..] {
+        if reads_cursor_at_all(t) {
+            return Some(stmt_span(t));
+        }
+        if matches!(t, V2Stmt::Assign { target, op: V2AssignOp::Set, .. } if is_cursor(target)) {
+            return None;
+        }
+    }
+    after
 }
 
 /// The `break` / `continue` statements in `s` (itself included) that leave it: to a loop or
