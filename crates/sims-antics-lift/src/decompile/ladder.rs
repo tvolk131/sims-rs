@@ -743,6 +743,14 @@ pub(super) fn finish_finalize_lift(
     // if ..;` / `let x = match ..;` (v3.3 Wave 6I): after every pass that reads or moves a
     // `let` or writes its binding (the temp bindings' `#[temp(k)] let`s, the pass-through
     // calls), before `mut` is settled.
+    // Each chain's shared last statement once after it, and the nested `if`s a hoist leaves
+    // joined (v3.3 Wave 7D-2): byte-checked in both modes, then (behavioral) each tree's proof
+    // keeping what builds other bytes. After the passes that may make the shape, before the
+    // `let` folds (a hoist may leave `let x; if c { x = a; } else { x = b; }`).
+    let (text, recompiled, checks) = model.final_common_tails(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.let_branch_inits(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));

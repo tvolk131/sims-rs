@@ -199,6 +199,28 @@ impl Model {
         unpin: bool,
         relative: bool,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        self.behavioral_fixes_gated(
+            text,
+            (recompiled, checks),
+            cache,
+            fixes,
+            (unpin, relative),
+            &[],
+        )
+    }
+
+    /// [`Self::behavioral_fixes_in`] (`unpin`, `relative`), where the rules in `ungated` may
+    /// also report more: the joins a common-tail hoist leaves (`if a { if b { .. } }`), which
+    /// [`Self::final_common_tails`] settles in its next rounds.
+    pub(super) fn behavioral_fixes_gated(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+        fixes: Vec<sims_antics_lint::LintFix>,
+        (unpin, relative): (bool, bool),
+        ungated: &[&str],
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         use sims_antics::v2::lexer::tokenize;
         use sims_antics_lint::{LintFix, apply_fix_plan_raw};
         if fixes.is_empty() {
@@ -384,7 +406,7 @@ impl Model {
         // in gives up all its rewrites and the others stand without them: one tree's new
         // finding does not cost every tree its proven rewrites. A grown count no kept tree
         // shows (a finding outside a tree, or one that moved) gives up the lot.
-        let Some(before) = gated_counts_by_tree(&text) else {
+        let Some(before) = gated_counts_by_tree(&text, ungated) else {
             return (text, recompiled, checks);
         };
         let mut edited = None;
@@ -402,7 +424,7 @@ impl Model {
             } else {
                 candidate
             };
-            let Some(after) = gated_counts_by_tree(&candidate) else {
+            let Some(after) = gated_counts_by_tree(&candidate, ungated) else {
                 return (text, recompiled, checks);
             };
             let by_rule = |m: &BTreeMap<(Option<u16>, &'static str), usize>| {
@@ -870,11 +892,16 @@ fn finding_tree(at: &[((usize, usize), Option<u16>)], i: usize, line: usize) -> 
     }
 }
 
-/// [`gated_findings_in`] counted by tree and rule.
-fn gated_counts_by_tree(text: &str) -> Option<BTreeMap<(Option<u16>, &'static str), usize>> {
+/// [`gated_findings_in`] counted by tree and rule, but for the rules in `ungated`.
+fn gated_counts_by_tree(
+    text: &str,
+    ungated: &[&str],
+) -> Option<BTreeMap<(Option<u16>, &'static str), usize>> {
     let mut m = BTreeMap::new();
     for (tree, rule, _) in gated_findings_in(text)? {
-        *m.entry((tree, rule)).or_insert(0) += 1;
+        if !ungated.contains(&rule) {
+            *m.entry((tree, rule)).or_insert(0) += 1;
+        }
     }
     Some(m)
 }

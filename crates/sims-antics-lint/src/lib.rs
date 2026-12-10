@@ -117,13 +117,13 @@ pub use definite_init::{check_stmts_definite_init, first_unassigned_read};
 use directives::{Directives, stale_allows, unsuppressible_note};
 use draw_sites::{DrawSites, draw_sites};
 use engine::{CLOSED_DIRECTIONS_WORD, data_flags, std_glob_fns};
-pub use entry::lint_v2_ast_only;
 pub use entry::{
     lint_v2_anim_loops, lint_v2_common_tails, lint_v2_engine_fields, lint_v2_iter_anys,
     lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops, lint_v2_no_byte_trials,
     lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
     lint_v2_raw_local_blocks, lint_v2_rel_values, lint_v2_spellings, lint_v2_void_fns,
 };
+pub use entry::{lint_v2_ast_only, lint_v2_common_tail_candidates};
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_cursor_targets,
     lint_v2_cursor_walks, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
@@ -413,12 +413,14 @@ pub const LIFT_SPELLING_RULES: &[&str] = &[
 ];
 
 /// Whether a finding of `rule` refuses a lift's rewrite that brings it out: every rule but the
-/// advisory ones ([`is_advisory_rule`]) and a `let`'s needless `mut` ([`NEEDLESS_MUT`]), which
-/// the lift's last pass settles for whatever the rewrites leave (a rewrite keeps a `mut` the
-/// compiler may need, and the pass drops the ones it does not).
+/// advisory ones ([`is_advisory_rule`]), a `let`'s needless `mut` ([`NEEDLESS_MUT`]) and a
+/// chain's shared tail ([`HOIST_COMMON_TAIL`]), which the lift's late passes settle for
+/// whatever the rewrites leave (a rewrite keeps a `mut` the compiler may need, and the pass
+/// drops the ones it does not; a rewrite that turns a guard into a chain whose branches end
+/// alike leaves the shared tail to the lift's common-tail rounds).
 #[must_use]
 pub fn gates_lift_rewrites(rule: &str) -> bool {
-    !is_advisory_rule(rule) && rule != NEEDLESS_MUT
+    !is_advisory_rule(rule) && rule != NEEDLESS_MUT && rule != HOIST_COMMON_TAIL
 }
 
 /// Every rule `lint` knows.
@@ -868,6 +870,9 @@ struct FileLinter<'a> {
     /// How many guard or `animate` blocks the list being linted is in:
     /// a `return` there lowers through the block's own exit.
     in_block: usize,
+    /// How many guard scopes (`on_drop`, `try_lock`) the list being linted is in: no
+    /// statement is hoisted out of a chain there ([`Self::hoist_common_tail`]).
+    in_guard: usize,
     /// How many `unsafe { }` blocks the list being linted is in: the purity rules are quiet
     /// there.
     in_unsafe: usize,

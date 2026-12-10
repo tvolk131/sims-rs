@@ -643,7 +643,77 @@ impl Model {
             // reads a final `match` whose arms all leave it).
             self.never_loops(chained, recompiled)
         };
-        self.common_tails(chained, recompiled)
+        let tailed = self.common_tails(chained.clone(), recompiled);
+        if tailed == chained {
+            tailed
+        } else {
+            // A tail written after a loop body's last chain may leave a loop that never goes
+            // round again (`break;` / `return ..;` now ends its body).
+            self.never_loops(tailed, recompiled)
+        }
+    }
+
+    /// The final `text` with each chain's shared last statement written once after it and
+    /// the nested `if`s a hoist leaves joined ([`Self::common_tails`], byte-checked, both
+    /// modes), run after every pass that may make the shape (v3.3 Wave 7D-2). In behavioral
+    /// mode, the candidates no byte trial kept ([`sims_antics_lint::lint_v2_common_tail_candidates`]:
+    /// a hoist that merges the original's two copies of a statement into one builds other
+    /// bytes) are then kept as [`Self::behavioral_fixes`] keeps a rewrite (its tree proven to
+    /// behave as before, every reported verdict standing as it did, no gated lint rule
+    /// reporting more), round after round, each round's proven build checking the byte-equal
+    /// joins after it: a hoisted tail leaves `if a { if b { .. } }`, written `if a && b`.
+    pub(super) fn final_common_tails(
+        &self,
+        text: String,
+        (mut recompiled, mut checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !text.contains("} else {") && !text.contains("_ => ") && !text.contains("if ") {
+            return (text, recompiled, checks);
+        }
+        let mut text = self.final_tails_bytes(text, &recompiled);
+        if !self.behavioral {
+            return (text, recompiled, checks);
+        }
+        for _ in 0..BEHAVIORAL_TAIL_ROUNDS {
+            if sims_antics::v2::trial_exhausted() {
+                break;
+            }
+            let fixes = common_tail_candidates(&text);
+            if fixes.is_empty() {
+                break;
+            }
+            let before = text.clone();
+            // A hoist may leave a join (`collapsible_if`, `collapsible_else_if`) its tree
+            // reports anew: the next rounds settle it, so it does not refuse the hoist.
+            (text, recompiled, checks) = self.behavioral_fixes_gated(
+                text,
+                (recompiled, checks),
+                cache,
+                fixes,
+                (false, false),
+                &[
+                    sims_antics_lint::COLLAPSIBLE_IF,
+                    sims_antics_lint::COLLAPSIBLE_ELSE_IF,
+                ],
+            );
+            if text == before {
+                break;
+            }
+            // The joins and hoists the proven build makes byte-equal.
+            text = self.final_tails_bytes(text, &recompiled);
+        }
+        (text, recompiled, checks)
+    }
+
+    /// [`Self::common_tails`] on `text`, then [`Self::never_loops`] where it changed it.
+    fn final_tails_bytes(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let tailed = self.common_tails(text.clone(), recompiled);
+        if tailed == text {
+            tailed
+        } else {
+            self.never_loops(tailed, recompiled)
+        }
     }
 
     /// `text` with each tail chain (an `if` chain ending in `else`, a `match` with a `_` arm)
@@ -1376,6 +1446,24 @@ pub(super) fn with_needed_mut(text: &str) -> Option<String> {
         out.insert_str(at, "mut ");
     }
     Some(out)
+}
+
+/// The most rounds [`Model::final_common_tails`] proves behavioral candidates in: a hoist,
+/// the join it exposes, and the hoist the join exposes in turn.
+const BEHAVIORAL_TAIL_ROUNDS: usize = 4;
+
+/// The `hoist_common_tail`, `collapsible_if` and `collapsible_else_if` rewrites of `text`
+/// as the lint proposes them, untried ([`sims_antics_lint::lint_v2_common_tail_candidates`]),
+/// none overlapping another.
+pub(super) fn common_tail_candidates(text: &str) -> Vec<sims_antics_lint::LintFix> {
+    let diags = sims_antics_lint::lint_v2_common_tail_candidates(text, "decompiled.antics")
+        .unwrap_or_default();
+    let fixes: Vec<&sims_antics_lint::LintFix> =
+        diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+    sims_antics_lint::select_non_overlapping_fixes(&fixes)
+        .into_iter()
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

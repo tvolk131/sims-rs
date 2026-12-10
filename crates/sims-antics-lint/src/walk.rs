@@ -401,8 +401,10 @@ impl FileLinter<'_> {
                 self.collapsible_chain(s);
             }
             self.collapsible_if(s);
-            if !follows && i + 1 == list.len() {
-                self.hoist_common_tail(s);
+            // An `else`'s only chain is its parent's `else if` (or `collapsible_else_if`
+            // makes it one): what follows it is not what follows its branches.
+            if !(elif && i == 0) {
+                self.hoist_common_tail(s, !follows && i + 1 == list.len());
             }
             self.lint_stmt(s);
             self.redundant_bool_return(list, i);
@@ -507,7 +509,9 @@ impl FileLinter<'_> {
                             ..
                         }
                     );
+                    let guard = matches!(other, V2Stmt::Guard { .. });
                     self.in_block += usize::from(block);
+                    self.in_guard += usize::from(guard);
                     self.in_unsafe += usize::from(quarantine);
                     self.in_cancel_loop += usize::from(cancel_loop);
                     let before = self.scope();
@@ -546,6 +550,7 @@ impl FileLinter<'_> {
                     }
                     self.restore_scope(before);
                     self.in_block -= usize::from(block);
+                    self.in_guard -= usize::from(guard);
                     self.in_unsafe -= usize::from(quarantine);
                     self.in_cancel_loop -= usize::from(cancel_loop);
                 }

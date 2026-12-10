@@ -82,12 +82,23 @@ fn a_tail_match_hoists_its_bare_tail() {
 }
 
 #[test]
-fn a_chain_with_code_after_it_or_differing_tails_stays() {
-    // Not the tail: what follows would become reachable.
+fn a_chain_in_a_loop_hoists_its_common_return() {
+    // Not a body's tail (v3.3 Wave 7D-2): every branch still leaves through `return true;`,
+    // so written once after the chain it does what each branch did.
     let mid = act_f(
         "        loop {\n            if temp[0] == 1 {\n                temp[1] = 1;\n                return true;\n            } else {\n                temp[1] = 2;\n                return true;\n            }\n        }\n",
     );
-    assert!(of(&mid, HOIST_COMMON_TAIL).is_empty());
+    let (_, out) = fixed(&mid, HOIST_COMMON_TAIL);
+    assert_eq!(
+        out,
+        act_f(
+            "        loop {\n            if temp[0] == 1 {\n                temp[1] = 1;\n            } else {\n                temp[1] = 2;\n            }\n            return true;\n        }\n"
+        )
+    );
+}
+
+#[test]
+fn a_chain_with_differing_tails_or_no_wildcard_stays() {
     let differing = act_f(
         "        if temp[0] == 1 {\n            temp[1] = 1;\n            return true;\n        } else {\n            temp[1] = 2;\n            return false;\n        }\n",
     );
