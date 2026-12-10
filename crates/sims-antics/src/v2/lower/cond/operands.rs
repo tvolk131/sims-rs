@@ -231,6 +231,21 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// A compare operand. v3.3 Wave 7I-1: with `in_place`, an operand that is a
+    /// `sprite_flags[i]` cell lets `read_lvalue` test the stack object's cell in place at a
+    /// literal index (`temp[0] := 2; if scope(27, 0) == 1`, as the corpus spells it). Every
+    /// other read copies the cell as before; a store folds that copy away
+    /// (`opt::forward_copies`), a test does not.
+    fn lower_cmp_operand(&mut self, expr: &V2Expr, in_place: bool) -> Result<(String, ValueType)> {
+        let cell = in_place
+            && matches!(expr, V2Expr::Index { base, .. }
+                if matches!(base.as_ref(), V2Expr::Field { field, .. } if field == "sprite_flags"));
+        self.cmp_cell_in_place = cell;
+        let out = self.lower_value_expr(expr);
+        self.cmp_cell_in_place = false;
+        out
+    }
+
     pub(in crate::v2::lower) fn lower_cmp_operands(
         &mut self,
         lhs: &V2Expr,
@@ -238,7 +253,13 @@ impl<'a> TreeLowerer<'a> {
         rhs: &V2Expr,
         span: Span,
     ) -> Result<(String, String)> {
-        let (l, l_ty) = self.lower_value_expr(lhs)?;
+        // The Expression primitive reads its right operand first, so a left cell read in place
+        // would be read after the right one: only a constant right side, which reads nothing
+        // and cannot fault, leaves the order of the cell reads (and of their faults) as the
+        // copy had it. A right cell is read after the left one is in a local (it is never a
+        // pure single operand), so it is always read in place.
+        let rhs_const = self.eval_const_i16(rhs).is_ok();
+        let (l, l_ty) = self.lower_cmp_operand(lhs, rhs_const)?;
         // An engine word also takes a raw bit number (`w flag_test 3`), compared below exactly
         // as an `i16` word is; an `i16` word takes a single flag constant of any bitflags type
         // (`temp[0] flag_test Expansions::Pets`).
@@ -259,12 +280,12 @@ impl<'a> TreeLowerer<'a> {
             return Ok((l, bit.to_string()));
         }
         let (l_eff, r, r_ty) = if self.is_pure_single_operand(rhs) {
-            let (r, r_ty) = self.lower_value_expr(rhs)?;
+            let (r, r_ty) = self.lower_cmp_operand(rhs, true)?;
             (l, r, r_ty)
         } else {
             let snap_l = self.fresh("cmp_l");
             self.emit_let(&snap_l, &l);
-            let (r, r_ty) = self.lower_value_expr(rhs)?;
+            let (r, r_ty) = self.lower_cmp_operand(rhs, true)?;
             (snap_l, r, r_ty)
         };
         match op {
