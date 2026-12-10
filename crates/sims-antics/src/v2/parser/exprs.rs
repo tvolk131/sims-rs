@@ -78,7 +78,7 @@ impl Parser {
                 break;
             }
             // `cond && let Some(v) = ..`: the `&&` joins the links of an `if`'s `let` chain.
-            if self.let_chain_depth == Some(self.depth) && self.at_let_pattern_from(1) {
+            if self.let_chain_depth == Some(self.depth) && self.at_let_some_from(1) {
                 match op {
                     V2BinOp::And => break,
                     V2BinOp::Or => {

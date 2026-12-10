@@ -76,24 +76,37 @@ A chain is spelled, at parse time, with the statements it means:
 
   Every failing link falls through to the one `else` body. This is the shape
   `if a && b { .. } else { .. }` already lowers to, so a chain builds the bytes of the
-  `&&` form. The `break` is left out when the `then` body already ends in `return`, `break`,
-  `continue` or an error return.
+  `&&` form.
+- **Where the `break` goes.** A `break` after a statement that always leaves
+  (`analysis::flow::stmt_leaves`: `return`, a jump, an `if` / `else` whose arms both leave, ..)
+  would be dead code: the lint reports it, and a `-> T` function counts it as a path without a
+  `return`. So:
+  - when the `then` arm leaves on its own, the `break` ends the `else` arm instead, where it
+    changes no byte and keeps the label used;
+  - when both arms leave, there is no `break`. If the `else` arm declares nothing (no `let`,
+    no guard), the block is spelled as its statements in the enclosing list (`push_stmt`, as an
+    `unsafe { }` block that declares nothing already is), so no label is left unused. This is
+    done in a block's statements, after `else if`, in a braceless match arm and after a value
+    tail's conversion.
 
 Because no AST variant is added, every exhaustive `match` over `V2Stmt` in the lint, the
 lifter and the verifier stays as it is. Every analysis already understands nested `if`s and
 labelled blocks.
 
 The block's label is `0let_chain_<line>_<column>` (`v2::ast::let_chain_label`). It starts with
-a digit, so no source label can spell it. Three places treat it differently from a written
+a digit, so no source label can spell it. Four places treat it differently from a written
 labelled block:
 
 - **Loop jumps** (`lower/stmt/dispatch.rs`). Rust refuses an unlabelled `break` / `continue` that
   passes through a labelled block, and `.antics` does the same. A chain's block is not written
   by the user: the jumps in its arms leave or restart the enclosing loop, as they would from the
-  nested `if`s.
+  nested `if`s. The `.take(n)` / `.skip(n)` desugar (`lower/stmt/combinators.rs`,
+  `retarget_jumps` and `jumps_to_loop`), which retargets a loop's unlabelled jumps through its
+  counter step, passes through the chain's block for the same reason.
 - **Value tails** (`parser/items.rs`, `tails_to_returns`). In a `-> T` function,
   `if a && let Some(v) = f() { v > 2 } else { false }` as the tail turns both arms' tails into
-  `return`s, and drops the chain's `break` after a `return`.
+  `return`s. The chain's `break` is set aside while an arm's tail is converted, and put back
+  only if control still reaches it.
 - **Divergence** (`lower/ast_facts.rs`, `stmts_diverge_with`). A chain whose arms both diverge
   ends a `let .. else { .. }` body. The block diverges when its last statement does and nothing
   jumps to its label. The rule is limited to chain blocks, so no existing source changes
@@ -103,8 +116,11 @@ labelled block:
 
 - The `if` condition is read link by link. A `let` link's scrutinee is read at the precedence
   just above `&&`, so `let Some(v) = f() && v > 2` ends the scrutinee at `&&`.
-- In a boolean link, `&&` stops when the next tokens are `let` followed by a name or `(`.
-  That `let` starts the next link. A variable named `let` is still read as a name.
+- In a boolean link, `&&` stops when the next tokens are `let Some (`, which no expression
+  spells. That `let` starts the next link. A variable or helper named `let` after `&&` or `||`
+  (`a && let as i16 > 0`, `a && let()`) is still read as part of the expression. The first
+  link keeps the old `if let` rule (`let` followed by a name or `(` is a pattern), so a wrong
+  pattern is still named.
 - **Refused:**
   - `||` at the top level of a chain (`if let Some(v) = f() || b`, `if a || let ..`,
     `if a || b && let ..`, `if let .. && a || b`). Rust 2024 joins the links of a `let` chain
@@ -119,7 +135,9 @@ labelled block:
 
 - **The lint** reads the desugared form. A split link's `if` carries its condition's span, not an
   `if` token, so `collapsible_if` (which needs both levels to sit on `if` tokens) does not
-  propose to collapse a chain into itself. Proposing a chain for a written
+  propose to collapse a chain into itself. With the `break` placement of §2.2, `unused_label`
+  and `unreachable_code` do not fire on a chain. Checked with `sims-antics lint` on chains of
+  each shape in this ADR: the only warning was a real `needless_return` in the sample. Proposing a chain for a written
   `if a { if let Some(v) = f() { .. } }` is left to the lint (§6).
 - **The lifter** does not write chains yet. A lifted `if a { if let Some(v) = f() { .. } }`
   builds the same bytes as the chain, so it can write them once the lint proposes them.
@@ -153,19 +171,31 @@ stricter than the module's own rule and than the `for` form of the same primitiv
 
 ### 3.2 The change
 
-A `SetToNext::..().step(..)` chain now notes a lot read and no runner write. Its arguments are
-still walked:
+A `SetToNext::..().step(..)` chain now notes a lot read and no runner write, when `SetToNext`
+is the built-in noun. Its arguments are still walked:
 
 - a cursor in one of the runner's cells (`.step(&mut me.attr[0])`) is a write to that cell, as
   any `&mut` of it is;
-- every other builder noun (`CreateObject`, `Snap`, ..) still counts as a runner write.
+- every other builder noun (`CreateObject`, `Snap`, ..) still counts as a runner write;
+- a local, enum, bitflags type, object schema or extern module named `SetToNext` makes the
+  chain an ordinary call, as lowering reads it (`builder_noun_is_shadowed`), and it still
+  counts as a runner write.
 
 Contexts cost no byte, so no build changes. `need_neighbors` builds with `me: &Actor` and the
 same bytes.
 
 ### 3.3 Corpus effect
 
-PROBE_PLACEHOLDER
+A probe built against this branch read each v98-7d tree's lowered needs
+(`ExpandedV2Object::context_needs`) and its written signature:
+
+| Corpus | Declarations | Declare `me: &mut Actor` or `&mut Sim` | Of those, need no runner write now | Of those, step a `SetToNext` |
+| --- | --- | --- | --- | --- |
+| `beh` | 26,206 | 12,918 | 522 | 522 |
+| `strict` | 26,205 | 11,710 | 453 | 453 |
+
+Every declaration this frees steps a `SetToNext` cursor (`need_neighbors` is one). The change
+only accepts more signatures, so `check-corpus` stays at 0 failures.
 
 The v98-7d sources are lifter output, so they keep their written `&mut` until they are lifted
 again. The lifter's `explicit_contexts` rewrite reads the same needs
@@ -204,18 +234,32 @@ change to the lifter.
     its `&&`s (no local), several links, a parenthesized `||`;
   - with `else`: one `else` body and no local, the `&&` shape, the `need_neighbors` caller's
     shape, several links, a `then` that returns, `else if` on either side, loop jumps in either
-    arm, value tails, and a chain whose arms both diverge ending a `let .. else` (and one whose
-    `then` falls through, refused);
+    arm (also under `.take(n)`), value tails (also when an arm returns or branches), the
+    `break` placement and splicing of §2.2, and a chain whose arms both diverge ending a
+    `let .. else` (and one whose `then` falls through, refused);
+  - a variable named `let` after `&&` and `||`;
   - scope: a binding is not in the `else`, an outer binding is read there, and a later link reads
     an earlier binding;
   - refused: five `||` forms, `try_lock` links, and `let` in parentheses or under `!`;
   - capabilities: a `SetToNext` step into a local or the stack object builds with
-    `me: &Actor` (same bytes as `&mut Actor`), still needs `lot`, and a step into a runner cell
-    or a `CreateObject` chain still needs `me: &mut Actor`.
+    `me: &Actor` (same bytes as `&mut Actor`), still needs `lot`, and a step into a runner cell,
+    an extern module named `SetToNext` or a `CreateObject` chain still needs `me: &mut Actor`.
 
 ## 6. Review
 
-REVIEW_PLACEHOLDER
+One round (Codex Sol, GPT-6.2 Sol, high effort) on the first commit. Each finding came with a
+reproducer, and was fixed with a regression test.
+
+| # | Finding | Severity | Outcome |
+| --- | --- | --- | --- |
+| 1 | An extern module named `SetToNext` took the read-only exemption: `SetToNext::lookup().run_functional(0)` built under `me: &Actor`, and on the VM changed the runner's person data | High | Fixed (§3.2): the exemption needs the built-in noun. Test `a_set_to_next_step_still_reads_the_lot_and_writes_a_named_runner_cell` |
+| 2 | An unlabelled `continue` in a chain inside `.take(n)` skipped the counter: the retargeting saw the chain's block as a source label | Medium | Fixed (§2.2): the retargeting passes through the chain's block. Test `a_continue_in_a_chain_still_counts_a_take` |
+| 3 | `a && let as i16 > 0`, with a variable named `let`, was read as a `let` link | Low | Fixed (§2.3): only `let Some (` starts a later link. Test `a_variable_named_let_after_and_is_part_of_the_test` |
+| 4 | A `then` arm that leaves through a nested `if` kept a dead `break`: a value tail or `let .. else` failed to build | Low | Fixed (§2.2): the `break` goes only where control reaches it. Tests `value_tails_that_leave_or_branch_need_no_dead_break`, `a_then_arm_that_leaves_through_a_nested_if_ends_a_let_else` |
+
+The lint check of §2.4 found one more problem before the review reported: `unused_label` fired
+on a chain whose arms both leave. It is fixed by the same `break` placement and block
+splicing. Test `the_chain_label_is_used_or_gone`.
 
 ## 7. Follow-ups
 
@@ -224,5 +268,9 @@ REVIEW_PLACEHOLDER
   The bytes are the same (§2.2), so the proposal is byte-verified as `collapsible_if` is.
 - **`while` `let` chains** (`while a && let Some(v) = f() { .. }`). Rust 2024 allows them. Not
   needed by the corpus.
+- **A chain whose arms both leave and whose `else` declares** (`.. else { let w = 3; ..; return; }`)
+  keeps its block, whose label nothing names, and `unused_label` reports it. Splicing it would
+  let the `else` arm's names reach the statements after the chain. Rare: such statements are
+  dead.
 - **Other read-only builder chains.** Only `SetToNext` was audited. Each other noun runs a
   primitive that `sims-vm` would need to show leaves its runner as it was.

@@ -262,6 +262,137 @@ fn a_then_body_that_returns_needs_no_break() {
 }
 
 #[test]
+fn the_chain_label_is_used_or_gone() {
+    // A `then` arm that leaves on its own: the chain's `break` ends the `else` arm instead.
+    let chain = body(
+        "if self.ok(sim) && let Some(v) = self.find(sim) { if v > 2 { return; } else { self.m = v; return; } } else { self.m = 0; } self.n = 1;",
+    );
+    same(
+        "then leaves, break in else",
+        &chain,
+        &body(
+            "if self.ok(sim) { if let Some(v) = self.find(sim) { if v > 2 { return; } else { self.m = v; return; } } } self.m = 0; self.n = 1;",
+        ),
+    );
+    // Both arms leave: no block, no label, no dead `break`.
+    for (case, a, b) in [
+        (
+            "both return",
+            "if self.ok(sim) && let Some(v) = self.find(sim) { self.m = v; return; } else { return; }",
+            "if self.ok(sim) { if let Some(v) = self.find(sim) { self.m = v; return; } } return;",
+        ),
+        (
+            "break / continue",
+            "while self.n < 5 { self.n += 1; if self.ok(sim) && let Some(v) = self.find(sim) { self.m = v; break; } else { continue; } }",
+            "while self.n < 5 { self.n += 1; if self.ok(sim) { if let Some(v) = self.find(sim) { self.m = v; break; } } continue; }",
+        ),
+        (
+            "after else if",
+            "if self.n > 5 { self.m = 5; } else if let Some(v) = self.find(sim) && v > 1 { return; } else { return; }",
+            "if self.n > 5 { self.m = 5; } else { if let Some(v) = self.find(sim) { if v > 1 { return; } } return; }",
+        ),
+    ] {
+        let chain = body(a);
+        same(case, &chain, &body(b));
+        let got = lines(&chain, "t");
+        assert!(
+            got.iter().all(|l| !l.contains("'__l_")),
+            "{case}: no labelled block\n{}",
+            got.join("\n")
+        );
+    }
+}
+
+#[test]
+fn value_tails_that_leave_or_branch_need_no_dead_break() {
+    for (case, chain, nested) in [
+        (
+            "then returns, else tail",
+            "if self.ok(sim) && let Some(v) = self.find(sim) { return v > 2; } else { false }",
+            "if self.ok(sim) { if let Some(v) = self.find(sim) { return v > 2; } } false",
+        ),
+        (
+            "then branches",
+            "if self.ok(sim) && let Some(v) = self.find(sim) { if v > 2 { true } else { false } } else { false }",
+            "if self.ok(sim) { if let Some(v) = self.find(sim) { if v > 2 { return true; } else { return false; } } } false",
+        ),
+    ] {
+        let member = |b: &str| {
+            format!(
+                "    #[bhav(id = 4305)]\n    fn v(&mut self, sim: &mut Sim) -> bool {{\n        {b}\n    }}\n"
+            )
+        };
+        same(case, &obj(&member(chain), ""), &obj(&member(nested), ""));
+    }
+}
+
+#[test]
+fn a_continue_in_a_chain_still_counts_a_take() {
+    // Review finding: the `.take(n)` counter is stepped by the jumps that `continue` the loop,
+    // and a chain's block is no loop between them.
+    let walk = |b: &str| {
+        obj(
+            &format!(
+                "    #[bhav(id = 4306)]\n    fn walk(&mut self, sim: &mut Sim, lot: &Lot) {{\n        {b}\n    }}\n"
+            ),
+            "",
+        )
+    };
+    same(
+        "take + continue",
+        &walk(
+            "for o in lot.objects().take(1) { if self.n < 3 && let Some(v) = self.find(sim) { self.n += 1; continue; } else { self.n += 10; } }",
+        ),
+        &walk(
+            "for o in lot.objects().take(1) { if self.n < 3 { if let Some(v) = self.find(sim) { self.n += 1; continue; } } self.n += 10; }",
+        ),
+    );
+    same(
+        "take + break in the else arm",
+        &walk(
+            "for o in lot.objects().take(2) { if self.ok(sim) && let Some(v) = self.find(sim) { self.m = v; } else { self.n += 1; break; } }",
+        ),
+        &walk(
+            "'outer: for o in lot.objects().take(2) { 'done: { if self.ok(sim) { if let Some(v) = self.find(sim) { self.m = v; break 'done; } } self.n += 1; break 'outer; } }",
+        ),
+    );
+}
+
+#[test]
+fn a_variable_named_let_after_and_is_part_of_the_test() {
+    // Review finding: only `&& let Some(` starts a link.
+    same(
+        "`let` as a name",
+        &body("let let = self.n; if self.m > 0 && let as i16 > 0 { self.n = 7; }"),
+        &body("let let = self.n; if self.m > 0 && (let as i16) > 0 { self.n = 7; }"),
+    );
+    same(
+        "`let` as a name before `||`",
+        &body("let let = self.n; if self.m > 0 || let > 1 { self.n = 7; }"),
+        &body("let let = self.n; if self.m > 0 || (let > 1) { self.n = 7; }"),
+    );
+    same(
+        "`let` as a name after a `let` link",
+        &body("let let = self.n; if let Some(v) = self.find(sim) && let > v { self.n = 7; }"),
+        &body("let let = self.n; if let Some(v) = self.find(sim) { if let > v { self.n = 7; } }"),
+    );
+}
+
+#[test]
+fn a_then_arm_that_leaves_through_a_nested_if_ends_a_let_else() {
+    // Review finding: no dead `break` follows a `then` arm that leaves on every path.
+    same(
+        "let-else, nested leave",
+        &body(
+            "let Some(w) = self.find(sim) else { if let Some(v) = self.find(sim) && v > 0 { if self.n == 1 { return; } else { self.m = v; return; } } else { return; } }; self.n = w;",
+        ),
+        &body(
+            "let Some(w) = self.find(sim) else { if let Some(v) = self.find(sim) { if v > 0 { if self.n == 1 { return; } else { self.m = v; return; } } } return; }; self.n = w;",
+        ),
+    );
+}
+
+#[test]
 fn a_chain_whose_arms_both_diverge_ends_a_let_else() {
     same(
         "let-else chain",
@@ -488,6 +619,17 @@ fn a_set_to_next_step_still_reads_the_lot_and_writes_a_named_runner_cell() {
         &cap(
             "me: &Actor, lot: &Lot",
             "while SetToNext::person().step(&mut me.attr[0]) {} None",
+        ),
+        "declares 'me: &Actor': declare 'me: &mut Actor'",
+    );
+    // An extern module named `SetToNext` is no builder: its calls run on the runner.
+    expect_err(
+        &format!(
+            "extern mod SetToNext {{ #[id(300)] #[ret(temp = 0)] fn lookup(me: &Actor) -> ObjectId; }}\n\n{}",
+            cap(
+                "me: &Actor, lot: &Lot",
+                "SetToNext::lookup().run_functional(0); None",
+            )
         ),
         "declares 'me: &Actor': declare 'me: &mut Actor'",
     );

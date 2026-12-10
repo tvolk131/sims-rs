@@ -343,6 +343,18 @@ impl<'a> Walker<'a, '_> {
         !self.bound.contains(name)
     }
 
+    /// Whether `noun` names something other than the built-in builder noun, as lowering's
+    /// `builder_noun_is_shadowed` decides: a local, an enum, a bitflags type, an object schema
+    /// or an extern module in scope.
+    fn builder_noun_is_shadowed(&self, noun: &str) -> bool {
+        let (m, local) = (self.module.as_str(), self.in_object_scope);
+        !self.free(noun)
+            || self.env.lookup_enum(m, noun, local).is_some()
+            || self.env.lookup_bitflags(m, noun, local).is_some()
+            || self.env.lookup_object_schema(m, noun, local).is_some()
+            || self.env.lookup_extern_mod(m, noun, local).is_some()
+    }
+
     fn stmts(&mut self, list: &[V2Stmt]) {
         for s in list {
             self.stmt(s);
@@ -1028,7 +1040,9 @@ impl<'a> Walker<'a, '_> {
             // pointer, which is not one of the runner's cells (`READ_ONLY_PRIMITIVES`), and
             // mode 4 fills the lot's per-type instance list it reads. Every other noun runs a
             // primitive that may change its runner.
-            if chain.noun != "SetToNext" {
+            // A local, type or extern module named `SetToNext` makes the chain an ordinary
+            // call, as lowering reads it (`builder_noun_is_shadowed`).
+            if chain.noun != "SetToNext" || self.builder_noun_is_shadowed(chain.noun) {
                 self.runner_write(span);
             }
             self.args(chain.ctor_args);

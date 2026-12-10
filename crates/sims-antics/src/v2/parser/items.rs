@@ -161,7 +161,7 @@ impl Parser {
     /// `if` / `match` statement into each of its branches (`if a > b { a } else { b }`,
     /// `match a { 0 => 1, _ => 2 }`) and into a final `unsafe { ..; value }` block. Each
     /// converted span is pushed to `used`.
-    fn tails_to_returns(&self, body: &mut [V2Stmt], used: &mut Vec<Span>) {
+    fn tails_to_returns(&self, body: &mut Vec<V2Stmt>, used: &mut Vec<Span>) {
         match body.last_mut() {
             Some(last @ V2Stmt::Expr { .. }) => {
                 if let V2Stmt::Expr { span, .. } = last
@@ -207,33 +207,22 @@ impl Parser {
                 ..
             }) => self.tails_to_returns(body, used),
             // A `let` chain with an `else` (`if a && let Some(v) = f() { x } else { y }`): the
-            // `else` body ends the block, the `then` body ends the innermost link before the
-            // `break` that leaves the block, which a tail's `return` leaves dead.
+            // `then` body ends the innermost link and the `else` body ends the block, each
+            // before the chain's `break` if it has one, which a tail's `return` leaves dead.
             Some(V2Stmt::Block {
                 label,
                 body,
                 is_unsafe: false,
                 ..
             }) if crate::v2::ast::is_let_chain_label(label) => {
-                let Some((chain, else_body)) = body.split_first_mut() else {
-                    return;
-                };
-                self.tails_to_returns(else_body, used);
-                let Some(then_body) = let_chain_then_body(chain) else {
-                    return;
-                };
-                let leaves = matches!(
-                    then_body.last(),
-                    Some(V2Stmt::Break { label: Some(l), .. }) if l == label
-                );
-                if !leaves {
-                    self.tails_to_returns(then_body, used);
+                if body.is_empty() {
                     return;
                 }
-                let n = then_body.len();
-                self.tails_to_returns(&mut then_body[..n - 1], used);
-                if n >= 2 && matches!(then_body[n - 2], V2Stmt::Return { .. }) {
-                    then_body.pop();
+                let mut else_body = body.split_off(1);
+                self.tail_before_break(&mut else_body, label, used);
+                body.extend(else_body);
+                if let Some(then_body) = let_chain_then_body(&mut body[0]) {
+                    self.tail_before_break(then_body, label, used);
                 }
             }
             Some(V2Stmt::Match { arms, .. }) => {
@@ -252,6 +241,26 @@ impl Parser {
                 }
             }
             _ => {}
+        }
+        // A chain whose arms both end in a tail's `return` now leaves on its own.
+        if let Some(last) = body.pop() {
+            super::branches::push_stmt(body, last);
+        }
+    }
+
+    /// [`Self::tails_to_returns`] on an arm of a `let` chain that may end in the chain's
+    /// `break 'label;`: the tail before it is converted, and the `break` is kept only if
+    /// control still reaches it.
+    fn tail_before_break(&self, list: &mut Vec<V2Stmt>, label: &str, used: &mut Vec<Span>) {
+        let brk = match list.last() {
+            Some(V2Stmt::Break { label: Some(l), .. }) if l == label => list.pop(),
+            _ => None,
+        };
+        self.tails_to_returns(list, used);
+        if let Some(brk) = brk
+            && !list.iter().any(crate::v2::analysis::flow::stmt_leaves)
+        {
+            list.push(brk);
         }
     }
 
