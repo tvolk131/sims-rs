@@ -33,6 +33,12 @@
 //!   statement holding it (an expression statement, `let _ =`, `P?;`, the whole condition of an
 //!   `if`, or a `return`'s value, `!P` too) is `stack_obj = o;` and then the statement with `P`,
 //!   and the cursor holds `o` after it.
+//! - `SetToNext::X(..).first()` (v3.3 Wave 7G-1) is the `Option<Object>` a walk would start
+//!   with: `stack_obj = 0;` and then the step (`.step()`, or `.step(&mut stack_obj)` on a
+//!   statement under `#[stack_obj]`), with no local. It is bound as a handle
+//!   (`if let Some(o) = ..first()`, `let Some(o) = ..first() else { .. };`,
+//!   `let o = ..first()?;`; `Some(mut o)` is a mutable one) or tested as a statement's first
+//!   operand (`..first().is_some()` / `.is_none()`); any other use is refused.
 //!
 //! A handle is not shadowed in its block, and is immutable unless declared `mut` (v3.2 Wave 6C):
 //! `let mut o: Object = E;` or `#[stack_obj] mut o: Object` may also be assigned whole
@@ -220,6 +226,15 @@ impl MovingFns {
             }
             if let Some((_, n, _)) = option_handle(s) {
                 handle_names.insert(n.to_owned());
+                if mut_option_handle(s) {
+                    names.insert(n.to_owned());
+                }
+            }
+            if let Some((_, n, is_mut)) = first_let(s) {
+                handle_names.insert(n.to_owned());
+                if is_mut {
+                    names.insert(n.to_owned());
+                }
             }
             if let V2Stmt::ForEach {
                 binding,
@@ -1024,7 +1039,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
                     );
                 }
                 let sim_caller = t.sim_binding.is_some();
-                desugar_body_in(&mut t.body, params, sim_caller, !sim_caller)?;
+                desugar_body_in(&mut t.body, params, sim_caller, !sim_caller, TryExit::Tree)?;
             }
             ObjectMember::ImplObject(i) => {
                 for h in &mut i.hooks {
@@ -1033,11 +1048,11 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
             }
             // An interaction's or a functional's handlers are entered with a Sim.
             ObjectMember::Interaction(i) => {
-                desugar_body_in(&mut i.run_body, params, true, false)?;
+                desugar_body_in(&mut i.run_body, params, true, false, TryExit::Tree)?;
                 desugar_guard(i.guard.as_mut(), params)?;
             }
             ObjectMember::Functional(f) => {
-                desugar_body_in(&mut f.body, params, true, false)?;
+                desugar_body_in(&mut f.body, params, true, false, TryExit::Tree)?;
                 desugar_guard(f.guard.as_mut(), params)?;
             }
             ObjectMember::Fn(f) => desugar_fn(f, params)?,
@@ -1060,7 +1075,14 @@ fn desugar_fn(f: &mut crate::v2::ast::FnDecl, params: &CursorParams) -> Result<(
     for d in f.params.iter().filter_map(|p| p.default.as_ref()) {
         crate::v2::temp_args::refuse_staged_in(d, "a parameter default")?;
     }
-    desugar_body(&mut f.body, params)?;
+    let ret = f.return_type.clone();
+    desugar_body_in(
+        &mut f.body,
+        params,
+        false,
+        false,
+        TryExit::Helper(ret.as_ref()),
+    )?;
     if !params.is_empty() {
         let strip = Strip {
             params,
@@ -1083,7 +1105,9 @@ fn desugar_guard(
         crate::v2::temp_args::refuse_staged_in(e, "an expression guard")?;
     }
     match kind {
-        Some(crate::v2::ast::GuardBody::Block(b)) => desugar_body_in(b, params, true, false),
+        Some(crate::v2::ast::GuardBody::Block(b)) => {
+            desugar_body_in(b, params, true, false, TryExit::Tree)
+        }
         Some(crate::v2::ast::GuardBody::Expr(e)) if !params.is_empty() => Strip {
             params,
             sim_caller: true,
@@ -1095,7 +1119,7 @@ fn desugar_guard(
 
 /// One body: its handles, then its calls' `#[stack_obj]` arguments.
 fn desugar_body(body: &mut Vec<V2Stmt>, params: &CursorParams) -> Result<()> {
-    desugar_body_in(body, params, false, false)
+    desugar_body_in(body, params, false, false, TryExit::Tree)
 }
 
 /// [`desugar_body`] of a tree entered with a Sim (`sim_caller`) or not. Its `let` bindings
@@ -1108,6 +1132,7 @@ fn desugar_body_in(
     params: &CursorParams,
     sim_caller: bool,
     hoist: bool,
+    try_exit: TryExit<'_>,
 ) -> Result<()> {
     if !crate::v2::lift_syntax_allowed() {
         crate::v2::analysis::check_body_mutability(body)?;
@@ -1130,6 +1155,7 @@ fn desugar_body_in(
         params,
         sim_caller,
         hoist,
+        try_exit,
     };
     desugar_block(
         body,
@@ -1537,14 +1563,16 @@ fn mut_handle(s: &V2Stmt) -> bool {
 }
 
 /// `Some(o: Object)`, a pattern binding a cursor handle: `let Some(o: Object) = P else { .. };`
-/// or `if let Some(o: Object) = P { .. }`.
+/// or `if let Some(o: Object) = P { .. }`; `Some(mut o: Object)` (whose type the parser
+/// records as `&mut Object`, which no pattern spells); and `Some(o)` / `Some(mut o)` of a
+/// [`first_find`], whose `Some` is an `Object`.
 fn option_handle(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
     match s {
         V2Stmt::LetSome {
             span,
             name,
             tuple: None,
-            ty: Some(V2Type::Object),
+            ty,
             init,
             ..
         }
@@ -1552,23 +1580,53 @@ fn option_handle(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
             span,
             name,
             tuple: None,
-            ty: Some(V2Type::Object),
+            ty,
             init,
             ..
-        } => Some((*span, name.as_str(), init)),
+        } if handle_pattern_type(ty.as_ref(), init).is_some() => Some((*span, name.as_str(), init)),
         _ => None,
     }
 }
 
+/// Whether a `Some(..)` pattern of type `ty` (as the parser records it) binding `init`'s value
+/// binds a cursor handle, and if so whether it is mutable ([`option_handle`]).
+fn handle_pattern_type(ty: Option<&V2Type>, init: &V2Expr) -> Option<bool> {
+    match ty {
+        Some(V2Type::Object) => Some(false),
+        Some(V2Type::MutRef(inner)) if **inner == V2Type::Object => Some(true),
+        None if first_find(init).is_some() => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether `s` binds a mutable handle with a `Some(mut o)` pattern ([`option_handle`]).
+fn mut_option_handle(s: &V2Stmt) -> bool {
+    matches!(
+        s,
+        V2Stmt::LetSome { ty, init, .. } | V2Stmt::IfLetSome { ty, init, .. }
+            if option_handle(s).is_some() && handle_pattern_type(ty.as_ref(), init) == Some(true)
+    )
+}
+
 /// The condition that runs `init`, a builtin that leaves the object it finds or makes in the
 /// cursor and returns whether it did: `find_best_object(..)` as written, a
-/// `CreateObject::..spawn()` chain as `..spawn_into_stack()`.
+/// `CreateObject::..spawn()` chain as `..spawn_into_stack()`, a `SetToNext::..first()` as its
+/// step after the statement that starts it ([`first_step`]).
 fn cursor_producer(
     span: Span,
     name: &str,
     init: &V2Expr,
     moving_fns: &MovingFns,
-) -> Result<V2Expr> {
+) -> Result<(Option<V2Stmt>, V2Expr)> {
+    if first_find(init).is_some() {
+        let (start, step) = first_step(init)?;
+        return Ok((Some(start), step));
+    }
+    cursor_builtin(span, name, init, moving_fns).map(|cond| (None, cond))
+}
+
+/// [`cursor_producer`] of a builtin that finds or makes the object.
+fn cursor_builtin(span: Span, name: &str, init: &V2Expr, moving_fns: &MovingFns) -> Result<V2Expr> {
     match init {
         V2Expr::Call {
             callee, type_args, ..
@@ -1612,10 +1670,340 @@ fn cursor_producer(
         _ => Err(Error::at(
             span,
             format!(
-                "'Some({name}: Object)' names the object the cursor holds, so it binds 'find_best_object(..)' or 'CreateObject::..spawn()', which leave the object they find or make in the cursor"
+                "'Some({name}: Object)' names the object the cursor holds, so it binds 'find_best_object(..)', 'CreateObject::..spawn()' or 'SetToNext::..first()', which leave the object they find or make in the cursor"
             ),
         )),
     }
+}
+
+/// `SetToNext::X(..).first()`: the first object the `SetToNext` step finds from the start of
+/// the lot, as an `Option<Object>`. It is `stack_obj = 0;` and then the step, whose `true` leaves
+/// the object in the cursor: `.step()`, or `.step(&mut stack_obj)` under `#[stack_obj]`
+/// ([`FIRST_STACK_OBJ`]).
+pub(crate) const FIRST: &str = "first";
+
+/// `.first()` in a statement under `#[stack_obj]`: its step names its destination
+/// (`.step(&mut stack_obj)`, flag 0x80, as `#[stack_obj] for` steps). The parser spells it so;
+/// no source can, as it starts with a digit.
+pub(crate) const FIRST_STACK_OBJ: &str = "0first_stack_obj";
+
+/// The `SetToNext::X(..)` chain of `e` (without its `.first()`) and whether its step names its
+/// destination, when `e` is `SetToNext::X(..).first()` ([`FIRST`]).
+pub(crate) fn first_find(e: &V2Expr) -> Option<(&V2Expr, bool)> {
+    let V2Expr::MethodCall {
+        receiver, method, ..
+    } = e
+    else {
+        return None;
+    };
+    let dest = match method.as_str() {
+        FIRST => false,
+        FIRST_STACK_OBJ => true,
+        _ => return None,
+    };
+    let chain = crate::v2::lower::extract_builder_chain(e)?;
+    (chain.noun == "SetToNext").then_some((receiver.as_ref(), dest))
+}
+
+/// `SetToNext::X(..).first()` ([`first_find`]) as the statement that starts it
+/// (`stack_obj = 0;`) and the step that then finds the object (`SetToNext::X(..).step()`, or
+/// `.step(&mut stack_obj)`), which is `true` when it leaves one in the cursor.
+fn first_step(e: &V2Expr) -> Result<(V2Stmt, V2Expr)> {
+    let Some((chain, dest)) = first_find(e) else {
+        unreachable!("first_step of a SetToNext::..first()");
+    };
+    let V2Expr::MethodCall {
+        span,
+        type_args,
+        args,
+        ..
+    } = e
+    else {
+        unreachable!("first_find matches a method call");
+    };
+    let span = *span;
+    if !type_args.is_empty() || !args.is_empty() {
+        return Err(Error::at(
+            span,
+            "'SetToNext::..first()' takes no argument: it finds from the start of the lot (step a cursor with '.step(&mut o)' to go on from one)",
+        ));
+    }
+    let cursor = || V2Expr::Ident(span, CURSOR.to_owned());
+    let args = if dest {
+        vec![CallArg {
+            span,
+            value: V2Expr::MutRef {
+                span,
+                inner: Box::new(cursor()),
+            },
+        }]
+    } else {
+        Vec::new()
+    };
+    let start = V2Stmt::Assign {
+        span,
+        target: cursor(),
+        op: V2AssignOp::Set,
+        value: V2Expr::Int(span, 0),
+        pad4: None,
+    };
+    let step = V2Expr::MethodCall {
+        span,
+        receiver: Box::new(chain.clone()),
+        method: "step".to_owned(),
+        type_args: Vec::new(),
+        args,
+    };
+    Ok((start, step))
+}
+
+/// The statement `F.first()?` stands for once its search has started ([`first_step`]),
+/// `step` its step: what `?` does on an `Option` in the body ([`TryExit`]).
+fn first_try(span: Span, try_span: Span, step: V2Expr, try_exit: TryExit<'_>) -> Result<V2Stmt> {
+    match try_exit {
+        TryExit::Tree => Ok(V2Stmt::Expr {
+            span,
+            expr: V2Expr::Try {
+                span: try_span,
+                inner: Box::new(step),
+                assert: false,
+            },
+        }),
+        TryExit::Helper(Some(V2Type::Option(_))) => Ok(V2Stmt::If {
+            span,
+            cond: V2Expr::Unary {
+                span,
+                op: crate::v2::ast::V2UnaryOp::Not,
+                inner: Box::new(step),
+            },
+            then_body: vec![V2Stmt::Return {
+                span,
+                value: Some(V2Expr::Ident(span, "None".to_owned())),
+                bare_error: false,
+            }],
+            else_body: Vec::new(),
+        }),
+        TryExit::Helper(ret) => Err(Error::at(
+            try_span,
+            format!(
+                "cannot use '?' on 'Option<Object>' in a function that returns '{}': declare the function '-> Option<..>', or bind the object with 'let Some(o) = ..first() else {{ .. }};'",
+                ret.map_or_else(|| "()".to_owned(), V2Type::display_name)
+            ),
+        )),
+    }
+}
+
+/// Whether `e` holds a `SetToNext::..first()`: a guard whose body is one such value keeps its
+/// block, which [`expand_first_finds`] rewrites.
+pub(crate) fn mentions_first(e: &V2Expr) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| found |= first_find(x).is_some());
+    found
+}
+
+/// What `SetToNext::..first()` takes, for the message refusing another use of it.
+pub(crate) const FIRST_USES: &str = "'SetToNext::..first()' is an 'Option<Object>': bind it ('if let Some(o) = ..first() { .. }', 'let Some(o) = ..first() else { .. };', 'let o = ..first()?;'), or test it with '.is_some()' / '.is_none()' as the first operand of an 'if' condition, a 'return' value, a 'let' initializer or an expression statement (a later operand would start the search after the ones before it: write a 'let' chain, 'if a && let Some(o) = ..first() { .. }')";
+
+/// `let [mut] o[: Object] = SetToNext::X(..).first()?;`: the handle's name and whether it is
+/// mutable ([`expand_first_finds`]).
+fn first_let(s: &V2Stmt) -> Option<(Span, &str, bool)> {
+    match s {
+        V2Stmt::Let {
+            span,
+            name,
+            tuple: None,
+            ty: None | Some(V2Type::Object),
+            init:
+                V2Expr::Try {
+                    inner,
+                    assert: false,
+                    ..
+                },
+            slot: None,
+            temp: None,
+            is_mut,
+        } if first_find(inner).is_some() => Some((*span, name.as_str(), *is_mut)),
+        _ => None,
+    }
+}
+
+/// The expression of `s` whose first operand (under `!`, `&&`, `||`, `?` and `unsafe`) is
+/// evaluated before anything else `s` does: an `if`'s condition, a `return`'s value, an
+/// expression statement's, a `let` initializer's or an assignment's value.
+fn first_operand_site(s: &mut V2Stmt) -> Option<&mut V2Expr> {
+    fn first_operand(e: &mut V2Expr) -> &mut V2Expr {
+        match e {
+            V2Expr::Unary {
+                op: crate::v2::ast::V2UnaryOp::Not,
+                inner,
+                ..
+            }
+            | V2Expr::Try { inner, .. }
+            | V2Expr::Unsafe { inner, .. } => first_operand(inner),
+            V2Expr::Binary {
+                op: V2BinOp::And | V2BinOp::Or,
+                lhs,
+                ..
+            } => first_operand(lhs),
+            other => other,
+        }
+    }
+    match s {
+        V2Stmt::If { cond: e, .. }
+        | V2Stmt::Return { value: Some(e), .. }
+        | V2Stmt::Expr { expr: e, .. }
+        | V2Stmt::Assign { value: e, .. }
+        | V2Stmt::Let {
+            init: e,
+            slot: None,
+            temp: None,
+            ..
+        } => Some(first_operand(e)),
+        _ => None,
+    }
+}
+
+/// Rewrites the `SetToNext::X(..).first()` of each statement of `list` (not of the lists
+/// nested in it) that takes one outside a `Some(..)` pattern ([`expand_option_handles`]) to the
+/// statement that starts the search (`stack_obj = 0;`, [`first_step`]) and the statement with
+/// the step:
+/// - `let [mut] o[: Object] = F.first()?;` is `stack_obj = 0; F.step()?;` and the handle
+///   `let [mut] o: Object = stack_obj;` (none for `let _`);
+/// - `F.first()?;` is `stack_obj = 0; F.step()?;`;
+/// - `F.first().is_some()` (`.is_none()`) as the first operand of a statement
+///   ([`first_operand_site`]) is the step (`!` the step) after `stack_obj = 0;`.
+///
+/// Any other use is refused when lowered ([`FIRST_USES`]).
+fn expand_first_finds(list: &mut Vec<V2Stmt>, try_exit: TryExit<'_>) -> Result<()> {
+    let mut found = false;
+    for s in list.iter() {
+        for e in stmt_exprs(s) {
+            walk_expr(e, &mut |x| found |= first_find(x).is_some());
+        }
+    }
+    if !found {
+        return Ok(());
+    }
+    let mut out = Vec::with_capacity(list.len() + 1);
+    for mut s in std::mem::take(list) {
+        if let V2Stmt::LetSome {
+            span,
+            init,
+            name,
+            tuple,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            span,
+            init,
+            name,
+            tuple,
+            ..
+        } = &s
+            && first_find(init).is_some()
+            && option_handle(&s).is_none()
+        {
+            let name = if tuple.is_some() { "o" } else { name.as_str() };
+            return Err(Error::at(
+                *span,
+                format!(
+                    "'SetToNext::..first()' finds an 'Object', which names the object the cursor holds: bind it as 'Some({name})' or 'Some(mut {name})' (or 'Some({name}: Object)'), and read a value from it ('let id = {name}.id;')"
+                ),
+            ));
+        }
+        if let Some((span, name, is_mut)) = first_let(&s) {
+            let V2Stmt::Let {
+                init:
+                    V2Expr::Try {
+                        inner,
+                        span: try_span,
+                        ..
+                    },
+                ..
+            } = &s
+            else {
+                unreachable!("first_let matches a 'let' of a '?'");
+            };
+            let (start, step) = first_step(inner)?;
+            out.push(start);
+            out.push(first_try(span, *try_span, step, try_exit)?);
+            if name != "_" {
+                out.push(V2Stmt::Let {
+                    span,
+                    name: name.to_owned(),
+                    tuple: None,
+                    ty: Some(V2Type::Object),
+                    init: V2Expr::Ident(span, CURSOR.to_owned()),
+                    slot: None,
+                    temp: None,
+                    is_mut,
+                });
+            }
+            continue;
+        }
+        if let V2Stmt::Expr {
+            span,
+            expr:
+                V2Expr::Try {
+                    inner,
+                    assert,
+                    span: try_span,
+                },
+        } = &s
+            && first_find(inner).is_some()
+        {
+            if *assert {
+                return Err(Error::at(
+                    *try_span,
+                    "'assert!' takes a 'bool', and 'SetToNext::..first()' is an 'Option<Object>': write 'assert!(..first().is_some())'",
+                ));
+            }
+            let (start, step) = first_step(inner)?;
+            out.push(start);
+            out.push(first_try(*span, *try_span, step, try_exit)?);
+            continue;
+        }
+        // A whole statement `F.first().is_none();` runs the search and drops its result, as
+        // `.is_some();` does: it is the step, whose negation would be a statement that does
+        // nothing.
+        let whole = matches!(
+            &s,
+            V2Stmt::Expr {
+                expr: V2Expr::MethodCall { .. },
+                ..
+            }
+        );
+        if let Some(e) = first_operand_site(&mut s)
+            && let V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } = e
+            && matches!(method.as_str(), "is_some" | "is_none")
+            && first_find(receiver).is_some()
+        {
+            let span = *span;
+            if !type_args.is_empty() || !args.is_empty() {
+                return Err(Error::at(span, format!("'.{method}()' takes no argument")));
+            }
+            let (start, step) = first_step(receiver)?;
+            *e = if method == "is_some" || whole {
+                step
+            } else {
+                V2Expr::Unary {
+                    span,
+                    op: crate::v2::ast::V2UnaryOp::Not,
+                    inner: Box::new(step),
+                }
+            };
+            out.push(start);
+        }
+        out.push(s);
+    }
+    *list = out;
+    Ok(())
 }
 
 /// Rewrites each `Some(o: Object)` pattern of `list` (not of the lists nested in it) to the
@@ -1638,9 +2026,11 @@ fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Resu
             out.push(s);
             continue;
         };
-        let cond = cursor_producer(span, name, init, moving_fns)?;
+        let (start, cond) = cursor_producer(span, name, init, moving_fns)?;
         let name = name.to_owned();
-        let handle = V2Stmt::Let {
+        let is_mut = mut_option_handle(&s);
+        // `Some(_)` binds no handle.
+        let handle = (name != "_").then(|| V2Stmt::Let {
             span,
             name: name.clone(),
             tuple: None,
@@ -1648,8 +2038,9 @@ fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Resu
             init: V2Expr::Ident(span, CURSOR.to_owned()),
             slot: None,
             temp: None,
-            is_mut: false,
-        };
+            is_mut,
+        });
+        out.extend(start);
         match s {
             V2Stmt::LetSome { else_body, .. } => {
                 let wildcard = |_: &V2Expr, arms: &[crate::v2::ast::MatchArm]| {
@@ -1674,14 +2065,16 @@ fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Resu
                     then_body: else_body,
                     else_body: Vec::new(),
                 });
-                out.push(handle);
+                out.extend(handle);
             }
             V2Stmt::IfLetSome {
                 mut then_body,
                 else_body,
                 ..
             } => {
-                then_body.insert(0, handle);
+                if let Some(handle) = handle {
+                    then_body.insert(0, handle);
+                }
                 out.push(V2Stmt::If {
                     span,
                     cond,
@@ -2191,6 +2584,20 @@ struct Callees<'a> {
     /// `self` is the cursor's object (`stack`), so a move would retarget every later `self`;
     /// an inline helper and a hook may be lowered into such a tree.
     hoist: bool,
+    /// What `?` on a `SetToNext::..first()` does here ([`expand_first_finds`]).
+    try_exit: TryExit<'a>,
+}
+
+/// What `?` on a `SetToNext::..first()` does in a body: what it does on any `Option` there
+/// (v3.3 Wave 7A-1, `lower/stmt/option_helper.rs`).
+#[derive(Clone, Copy)]
+enum TryExit<'a> {
+    /// A tree's body (a hook's, an interaction's, a guard's): the error exit, as `?` on a
+    /// tree's call keeps there.
+    Tree,
+    /// An inline helper's, of this return type: `return None;` in one returning `Option`,
+    /// refused in any other, as in Rust.
+    Helper(Option<&'a V2Type>),
 }
 
 /// The expression of `s` at whose root (under `!`, `?` and `unsafe`) a call may pass a
@@ -2436,6 +2843,7 @@ fn desugar_block(
 ) -> Result<()> {
     crate::v2::temp_bindings::expand_temp_bindings(list)?;
     crate::v2::temp_args::expand_staged_temps(list)?;
+    expand_first_finds(list, callees.try_exit)?;
     expand_cursor_targets(list, moving_fns, outer)?;
     expand_stack_obj_args(list, callees, moving_fns, outer, live_after)?;
     expand_cursor_walks(list, moving_fns, outer)?;
@@ -2521,7 +2929,7 @@ fn allocate_handle(
         return Err(Error::at(
             at,
             format!(
-                "cursor handle '{name}' is immutable: declare it 'mut' ('let mut {name}: Object = ..;', or '#[stack_obj] mut {name}: Object' for a parameter) to assign or step it, or bind another handle"
+                "cursor handle '{name}' is immutable: declare it 'mut' ('let mut {name}: Object = ..;', 'Some(mut {name})' in a pattern, or '#[stack_obj] mut {name}: Object' for a parameter) to assign or step it, or bind another handle"
             ),
         ));
     }

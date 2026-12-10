@@ -4,6 +4,11 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_block(&mut self) -> Result<Vec<V2Stmt>> {
+        // `#[stack_obj]` on a statement does not reach the statements of its blocks.
+        self.unpinned(Self::parse_block_stmts)
+    }
+
+    fn parse_block_stmts(&mut self) -> Result<Vec<V2Stmt>> {
         let span = self.expect(&TokenKind::LBrace, "'{'")?;
         self.enter_nesting(span)?;
         let mut items = Vec::new();
@@ -535,19 +540,58 @@ impl Parser {
         Some(op)
     }
 
-    pub(super) fn parse_some_binding(
-        &mut self,
-    ) -> Result<(String, Option<Vec<String>>, Option<V2Type>)> {
+    /// The binding inside `Some(..)`: `name [: T]`, `mut name [: T]`, or a tuple pattern.
+    pub(super) fn parse_some_binding(&mut self) -> Result<SomeBinding> {
         if self.peek().kind == TokenKind::LParen {
-            return Ok((String::new(), Some(self.parse_tuple_binding()?), None));
+            return Ok(SomeBinding {
+                name: String::new(),
+                tuple: Some(self.parse_tuple_binding()?),
+                ty: None,
+                is_mut: false,
+            });
         }
-        let (name, _) = self.expect_binding_ident("binding name")?;
+        let mut_span = self.span();
+        // `mut` is the modifier when a pattern follows it: `Some(mut)` and `Some(mut: T)` bind
+        // a variable named `mut`, as they did before the modifier.
+        let is_mut = self.is_ident("mut")
+            && !matches!(self.peek_at(1).kind, TokenKind::RParen | TokenKind::Colon);
+        if is_mut {
+            self.bump();
+        }
+        if is_mut && self.peek().kind == TokenKind::LParen {
+            return Err(Error::at(
+                mut_span,
+                "'mut' goes on a name ('Some(mut v)'), not on a tuple pattern",
+            ));
+        }
+        let (name, name_span) = self.expect_binding_ident("binding name")?;
+        if is_mut && name == "_" {
+            return Err(Error::at(
+                name_span,
+                "'Some(mut _)' has nothing to mutate: '_' binds no variable",
+            ));
+        }
         let ty = if self.eat(&TokenKind::Colon) {
-            Some(self.parse_type()?)
+            let at = self.span();
+            let ty = self.parse_type()?;
+            if matches!(ty, V2Type::MutRef(_)) {
+                return Err(Error::at(
+                    at,
+                    format!(
+                        "a 'Some(..)' pattern binds a value or a cursor handle, not a reference: write 'Some(mut {name}: T)' to write the binding"
+                    ),
+                ));
+            }
+            Some(ty)
         } else {
             None
         };
-        Ok((name, None, ty))
+        Ok(SomeBinding {
+            name,
+            tuple: None,
+            ty,
+            is_mut,
+        })
     }
 
     fn parse_tuple_binding(&mut self) -> Result<Vec<String>> {
@@ -581,7 +625,7 @@ impl Parser {
         // `let Some(name [: Type]) = expr else { ... };`
         if self.eat_ident("Some") {
             self.expect(&TokenKind::LParen, "'('")?;
-            let (name, tuple, ty) = self.parse_some_binding()?;
+            let binding = self.parse_some_binding()?;
             self.expect(&TokenKind::RParen, "')'")?;
             self.expect(&TokenKind::Assign, "'='")?;
             let init = self.parse_expr()?;
@@ -593,7 +637,7 @@ impl Parser {
             }
             let else_body = self.parse_block()?;
             self.eat(&TokenKind::Semicolon);
-            return let_some_stmt(span, name, tuple, ty, init, else_body);
+            return let_some_stmt(span, binding, init, else_body);
         }
 
         if self.peek().kind == TokenKind::LParen {
@@ -712,19 +756,49 @@ impl Parser {
     }
 }
 
+/// The binding of a `Some(..)` pattern ([`Parser::parse_some_binding`]): one name (its type
+/// and `mut` optional), or the names of a tuple pattern.
+pub(super) struct SomeBinding {
+    pub(super) name: String,
+    pub(super) tuple: Option<Vec<String>>,
+    pub(super) ty: Option<V2Type>,
+    pub(super) is_mut: bool,
+}
+
+impl SomeBinding {
+    /// The name, tuple and type a [`V2Stmt::LetSome`] / [`V2Stmt::IfLetSome`] records for this
+    /// binding of `init`'s value. `Some(mut o)` binding a cursor handle (`Some(mut o: Object)`,
+    /// or `Some(mut o)` of a `SetToNext::..first()`, whose `Some` is an `Object`) records the
+    /// type `&mut Object`, which no pattern spells ([`Parser::parse_some_binding`]): the
+    /// mutable handle `v2::cursor` binds, which may be assigned or stepped as a
+    /// `let mut o: Object` may. A value binding is a local the body may write either way, so
+    /// its `mut` changes nothing.
+    pub(super) fn into_parts(self, init: &V2Expr) -> (String, Option<Vec<String>>, Option<V2Type>) {
+        let handle = match &self.ty {
+            Some(V2Type::Object) => true,
+            None => crate::v2::cursor::first_find(init).is_some(),
+            Some(_) => false,
+        };
+        let ty = if self.is_mut && handle {
+            Some(V2Type::MutRef(Box::new(V2Type::Object)))
+        } else {
+            self.ty
+        };
+        (self.name, self.tuple, ty)
+    }
+}
+
 /// `let Some(name) = init else { else_body };`: a `try_lock` guard when `init` is
 /// `place.try_lock(..)`, else a [`V2Stmt::LetSome`].
 #[inline(never)]
 fn let_some_stmt(
     span: Span,
-    name: String,
-    tuple: Option<Vec<String>>,
-    ty: Option<V2Type>,
+    binding: SomeBinding,
     init: V2Expr,
     else_body: Vec<V2Stmt>,
 ) -> Result<V2Stmt> {
     if let Some((place, holder)) = try_lock_call(&init)? {
-        let name = guard_binding(span, &name, tuple.as_ref(), ty.as_ref())?;
+        let name = guard_binding(span, &binding)?;
         return Ok(V2Stmt::Guard {
             span,
             name,
@@ -736,6 +810,7 @@ fn let_some_stmt(
             body: Vec::new(),
         });
     }
+    let (name, tuple, ty) = binding.into_parts(&init);
     Ok(V2Stmt::LetSome {
         span,
         name,
@@ -865,12 +940,14 @@ pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<TryLockParts>> {
 }
 
 /// The one name a `let Some(name) = ...try_lock() else { .. }` binds.
-pub(super) fn guard_binding(
-    span: Span,
-    name: &str,
-    tuple: Option<&Vec<String>>,
-    ty: Option<&V2Type>,
-) -> Result<String> {
+pub(super) fn guard_binding(span: Span, binding: &SomeBinding) -> Result<String> {
+    let SomeBinding {
+        name,
+        tuple,
+        ty,
+        is_mut,
+    } = binding;
+    reject_guard_mut_or_type(span, *is_mut, None)?;
     if tuple.is_some() || ty.is_some() {
         return Err(Error::at(
             span,

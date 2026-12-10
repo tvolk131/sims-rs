@@ -1680,9 +1680,13 @@ impl ExplicitStackOps {
 /// Whether the node `expr` itself (not its subexpressions) may move the cursor without
 /// assigning it, as [`ExplicitStackOps`] counts for a call that is not one of the object's
 /// trees or inline helpers (a tree runs in a frame of its own): a `SetToNext` step of the
-/// cursor, `CreateObject..spawn_into_stack()`, Find Best Object, Find Best Interaction and
+/// cursor (or a `SetToNext::..first()`, which starts the cursor's search and steps it),
+/// `CreateObject..spawn_into_stack()`, Find Best Object, Find Best Interaction and
 /// Make New Character. For cursor handles (`crate::v2::cursor`).
 pub(crate) fn node_moves_cursor_implicitly(expr: &V2Expr) -> bool {
+    if crate::v2::cursor::first_find(expr).is_some() {
+        return true;
+    }
     if let Some(chain) = extract_builder_chain(expr) {
         return (chain.noun == "SetToNext"
             && chain.terminal == "step"

@@ -930,6 +930,9 @@ impl TreeLowerer<'_> {
                 format!("'.{method}()' takes no type arguments"),
             ));
         }
+        if crate::v2::cursor::first_find(receiver).is_some() {
+            return Err(Error::at(span, crate::v2::cursor::FIRST_USES));
+        }
         if let Some(ty) = self.option_helper_some_type(receiver)? {
             return Ok(Some(ty));
         }

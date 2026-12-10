@@ -14,11 +14,19 @@ impl<'a> TreeLowerer<'a> {
             chain.terminal_span,
             "SetToNext::step()",
         )?;
+        let first =
+            |m: &str| m == crate::v2::cursor::FIRST || m == crate::v2::cursor::FIRST_STACK_OBJ;
+        if first(chain.terminal) || chain.modifiers.iter().any(|(m, ..)| first(m)) {
+            return Err(Error::at(
+                chain.terminal_span,
+                crate::v2::cursor::FIRST_USES,
+            ));
+        }
         if chain.terminal != "step" {
             return Err(Error::at(
                 chain.terminal_span,
                 format!(
-                    "unknown SetToNext terminal '.{}()' (expected '.step()' or '.step(&mut cursor)')",
+                    "unknown SetToNext terminal '.{}()' (expected '.step()', '.step(&mut cursor)' or '.first()')",
                     chain.terminal
                 ),
             ));

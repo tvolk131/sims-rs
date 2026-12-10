@@ -270,15 +270,20 @@ impl Parser {
     }
 
     /// `#[stack_obj] ['label:] for o in SetToNext::..(..) { .. }`: a `SetToNext` walk whose
-    /// step names its destination (`.step(&mut stack_obj)`).
+    /// step names its destination (`.step(&mut stack_obj)`). On another statement, the
+    /// `SetToNext::..first()`s of the statement's own expressions step so
+    /// ([`Self::parse_stack_obj_first`]).
     fn parse_stack_obj_walk(&mut self, span: Span, attr_span: Span) -> Result<V2Stmt> {
         let labelled = matches!(self.peek().kind, TokenKind::Label(_));
         let for_at = if labelled { 2 } else { 0 };
         if !matches!(&self.peek_at(for_at).kind, TokenKind::Ident(kw) if kw == "for") {
-            return Err(Error::at(
-                self.span(),
-                "'#[stack_obj]' on a statement must be followed by a 'SetToNext' walk ('for o in SetToNext::..(..) { .. }')",
-            ));
+            if labelled {
+                return Err(Error::at(
+                    self.span(),
+                    "'#[stack_obj]' on a labelled statement must be followed by a 'SetToNext' walk ('for o in SetToNext::..(..) { .. }')",
+                ));
+            }
+            return self.parse_stack_obj_first(attr_span);
         }
         let for_span = self.span();
         let mut stmt = if labelled {
@@ -300,6 +305,48 @@ impl Parser {
         *dest = true;
         *stmt_span = span;
         Ok(stmt)
+    }
+
+    /// `#[stack_obj] S`, `S` a statement other than a walk: each `SetToNext::..first()` of `S`'s
+    /// own expressions (its condition, value or initializer; not those of its blocks or of an
+    /// `else if`) steps with `.step(&mut stack_obj)`, as `#[stack_obj] for` steps. `S` takes at
+    /// least one.
+    fn parse_stack_obj_first(&mut self, attr_span: Span) -> Result<V2Stmt> {
+        let outer = self.stack_obj_first.replace(0);
+        let stmt = self.parse_stmt();
+        let pinned = std::mem::replace(&mut self.stack_obj_first, outer);
+        let stmt = stmt?;
+        if pinned == Some(0) {
+            return Err(Error::at(
+                attr_span,
+                "'#[stack_obj]' names the destination of a 'SetToNext' step: it goes on a walk ('#[stack_obj] for o in SetToNext::..(..) { .. }') or on a statement taking 'SetToNext::..(..).first()'",
+            ));
+        }
+        Ok(stmt)
+    }
+
+    /// Runs `parse` with no `#[stack_obj]` pin: the attribute names the destination of the
+    /// `first()`s its statement evaluates first, not of a block's, a match arm's, an
+    /// `else if`'s or a closure's ([`Self::parse_stack_obj_first`]).
+    pub(super) fn unpinned<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let pinned = self.stack_obj_first.take();
+        let out = parse(self);
+        self.stack_obj_first = pinned;
+        out
+    }
+
+    /// Under `#[stack_obj]` ([`Self::parse_stack_obj_first`]), spells `expr`, a method call
+    /// just read, [`crate::v2::cursor::FIRST_STACK_OBJ`] when it is `SetToNext::..first()`.
+    pub(super) fn pin_first_destination(&mut self, expr: &mut V2Expr) {
+        let Some(count) = self.stack_obj_first.as_mut() else {
+            return;
+        };
+        if crate::v2::cursor::first_find(expr).is_some_and(|(_, dest)| !dest)
+            && let V2Expr::MethodCall { method, .. } = expr
+        {
+            crate::v2::cursor::FIRST_STACK_OBJ.clone_into(method);
+            *count += 1;
+        }
     }
 
     /// `#[param(N)] let [mut] name: T;`: names the frame's argument word `param[N]`. It takes
