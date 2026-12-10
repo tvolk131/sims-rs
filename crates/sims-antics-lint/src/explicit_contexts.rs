@@ -251,11 +251,27 @@ impl FileLinter<'_> {
             })
             .map(|t| t.ident.as_str())
             .collect();
+        // The words a body names. A statement attribute's name (`#[stack_obj]`, `#[temp(3)]`)
+        // is no use of what it spells: `#[stack_obj]` pins where a step leaves its object,
+        // and lowering checks that store as it checks any other (v3.3 Wave 7H-2). A tree taking
+        // the cursor as a `#[stack_obj]` parameter is the exception: its caller may pass `self`
+        // in it, so a pinned step there still counts as a use of the object.
         let names = |sig: &Signature| -> BTreeSet<&str> {
-            self.tokens[sig.close..sig.end]
-                .iter()
-                .filter_map(|t| match &t.kind {
-                    K::Ident(w) => Some(w.as_str()),
+            let cursor_param = self.tokens[sig.open..sig.close].windows(2).any(|w| {
+                matches!(w[0].kind, K::HashBracket)
+                    && matches!(&w[1].kind, K::Ident(n) if n == "stack_obj")
+            });
+            let body = &self.tokens[sig.close..sig.end];
+            body.iter()
+                .enumerate()
+                .filter_map(|(k, t)| match &t.kind {
+                    K::Ident(w)
+                        if cursor_param
+                            || k == 0
+                            || !matches!(body[k - 1].kind, K::HashBracket) =>
+                    {
+                        Some(w.as_str())
+                    }
                     _ => None,
                 })
                 .collect()

@@ -584,6 +584,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             cursor_handles: mode == LintMode::CursorHandles,
             cursor_walks: mode == LintMode::CursorWalks,
             narrow_contexts: mode == LintMode::NarrowContexts,
+            invert_tails: mode != LintMode::CommonTailHoists,
             cursor_targets: mode == LintMode::CursorTargets,
             temp_args: mode == LintMode::TempArgs,
             temp_bindings: mode == LintMode::TempBindings,
