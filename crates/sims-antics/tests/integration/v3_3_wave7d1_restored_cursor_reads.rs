@@ -251,3 +251,28 @@ fn a_bare_handle_in_a_closure_after_a_move_is_refused() {
         "let h: Object = 11;\n        stack_obj = self.id;\n        if self.maybe().unwrap_or_else(|| h == 11) {\n            self.n = 2;\n        }",
     );
 }
+
+/// The check's observer walk visits each statement once: a chain of nested diverging
+/// `let y = if ..` branches (whose blocks two walks reach) builds at once. (A handle bound
+/// around such a chain still walks it once per enclosing walk in `mentions`, as before.)
+#[test]
+fn nested_diverging_branches_are_walked_once() {
+    fn nest(k: usize, depth: usize) -> String {
+        if k == depth {
+            return "return false;".to_owned();
+        }
+        format!(
+            "let y{k}: i16 = if c == {k} {{ {} }} else {{ 1 }}; self.n = y{k}; return false;",
+            nest(k + 1, depth)
+        )
+    }
+    let body = format!(
+        "let y: i16 = if c == 99 {{ {} }} else {{ 1 }};\n        self.n = y;",
+        nest(0, 28)
+    );
+    let lines = tree_t(&ledger("", &body));
+    assert!(
+        lines.iter().any(|l| l == "my.attr[0] := __v_y_0;"),
+        "{lines:#?}"
+    );
+}

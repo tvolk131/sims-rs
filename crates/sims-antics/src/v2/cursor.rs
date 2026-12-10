@@ -2441,6 +2441,9 @@ fn desugar_block(
     expand_cursor_walks(list, moving_fns, outer)?;
     expand_option_handles(list, moving_fns)?;
     let mut bound = outer.clone();
+    // What each statement observes, decided once for the list, before its nested lists are
+    // rewritten ([`Observers::nested`]).
+    let flags: Vec<ObserverFlags> = list.iter().map(ObserverFlags::of).collect();
     for i in 0..list.len() {
         // The handles bound around a nested list that are read after it ends: from the
         // statement holding it on (a loop runs it again), or after `list`.
@@ -2449,7 +2452,7 @@ fn desugar_block(
             .filter(|h| live_after.contains(*h) || list[i..].iter().any(|t| mentions(t, h)))
             .cloned()
             .collect();
-        let nested = after.nested(list, i);
+        let nested = after.nested(&flags, i);
         for b in handle_blocks_mut(&mut list[i]) {
             desugar_block(b, spills, callees, moving_fns, &bound, &live, nested)?;
         }
@@ -2800,36 +2803,56 @@ struct Observers {
     exit: Option<Span>,
 }
 
-impl Observers {
-    /// What observes the cursor after the lists nested in `list[i]`.
-    fn nested(self, list: &[V2Stmt], i: usize) -> Self {
-        let s = &list[i];
-        // A guard's glue runs as its scope ends, by any way out.
-        let glue = matches!(s, V2Stmt::Guard { .. }) && guard_glue_observes(s);
-        let glue = glue.then(|| stmt_span(s));
-        let mut fall = glue;
-        if fall.is_none()
-            && matches!(s, V2Stmt::While { .. } | V2Stmt::ForEach { .. })
-            && observes_cursor(s)
-        {
-            fall = Some(stmt_span(s));
+/// What a statement of a list observes, for [`Observers::nested`]: computed once per list.
+#[derive(Debug, Clone, Copy)]
+struct ObserverFlags {
+    span: Span,
+    /// [`observes_cursor`].
+    observes: bool,
+    /// A loop that observes the cursor: it runs its body again.
+    looping: bool,
+    /// A guard whose glue observes the cursor ([`guard_glue_observes`]).
+    glue: bool,
+    /// `stack_obj = E;`.
+    moves: bool,
+}
+
+impl ObserverFlags {
+    fn of(s: &V2Stmt) -> Self {
+        let observes = observes_cursor(s);
+        Self {
+            span: stmt_span(s),
+            observes,
+            looping: observes && matches!(s, V2Stmt::While { .. } | V2Stmt::ForEach { .. }),
+            glue: matches!(s, V2Stmt::Guard { .. }) && guard_glue_observes(s),
+            moves: matches!(s, V2Stmt::Assign { target, op: V2AssignOp::Set, .. } if is_cursor(target)),
         }
+    }
+}
+
+impl Observers {
+    /// What observes the cursor after the lists nested in the `i`th statement of a list, whose
+    /// statements `flags` describes.
+    fn nested(self, flags: &[ObserverFlags], i: usize) -> Self {
+        let s = flags[i];
+        // A guard's glue runs as its scope ends, by any way out.
+        let glue = s.glue.then_some(s.span);
+        let mut fall = glue.or(s.looping.then_some(s.span));
         if fall.is_none() {
             fall = self.fall;
-            for t in &list[i + 1..] {
-                if observes_cursor(t) {
-                    fall = Some(stmt_span(t));
+            for t in &flags[i + 1..] {
+                if t.observes {
+                    fall = Some(t.span);
                     break;
                 }
-                if matches!(t, V2Stmt::Assign { target, op: V2AssignOp::Set, .. } if is_cursor(target))
-                {
+                if t.moves {
                     fall = None;
                     break;
                 }
             }
         }
         let escape = glue
-            .or_else(|| list[i..].iter().find(|t| observes_cursor(t)).map(stmt_span))
+            .or_else(|| flags[i..].iter().find(|t| t.observes).map(|t| t.span))
             .or(self.escape);
         Self {
             fall,
@@ -3153,19 +3176,33 @@ fn surely_reads(e: &V2Expr, name: &str) -> bool {
     }
 }
 
-/// The expressions of `list` (nested statements, closure bodies and diverging blocks included),
-/// each passed to `f`.
-fn each_expr<'a>(list: &'a [V2Stmt], f: &mut dyn FnMut(&'a V2Expr)) {
-    walk_stmts(list, &mut |st| {
-        for e in stmt_exprs(st) {
-            walk_expr(e, &mut |x| {
-                f(x);
-                if let V2Expr::Closure { body, .. } | V2Expr::Block { body, .. } = x {
-                    each_expr(body, f);
-                }
-            });
-        }
-    });
+/// The statements of `list` (nested lists, closure bodies and diverging blocks included), each
+/// passed to `f` once with each of its expressions (nested ones included), linear in the size of
+/// `list`. [`walk_stmts`] reaches the closure bodies and diverging blocks of some positions
+/// through [`stmt_blocks`](crate::v2::analysis::ast_walk::stmt_blocks) as well as through the
+/// expression that holds them, so a statement already seen is skipped (a chain of nested
+/// diverging `let x = if ..` would otherwise be walked once per enclosing walk).
+fn each_expr<'a>(list: &'a [V2Stmt], f: &mut dyn FnMut(&'a V2Stmt, &'a V2Expr)) {
+    fn go<'a>(
+        list: &'a [V2Stmt],
+        seen: &mut BTreeSet<*const V2Stmt>,
+        f: &mut dyn FnMut(&'a V2Stmt, &'a V2Expr),
+    ) {
+        walk_stmts(list, &mut |st| {
+            if !seen.insert(std::ptr::from_ref(st)) {
+                return;
+            }
+            for e in stmt_exprs(st) {
+                walk_expr(e, &mut |x| {
+                    f(st, x);
+                    if let V2Expr::Closure { body, .. } | V2Expr::Block { body, .. } = x {
+                        go(body, seen, f);
+                    }
+                });
+            }
+        });
+    }
+    go(list, &mut BTreeSet::new(), f);
 }
 
 /// Whether `s` (nested statements, closures and raw code included) may observe the cursor: it
@@ -3174,10 +3211,15 @@ fn each_expr<'a>(list: &'a [V2Stmt], f: &mut dyn FnMut(&'a V2Expr)) {
 /// may read it through any operand, or branch).
 fn observes_cursor(s: &V2Stmt) -> bool {
     let list = std::slice::from_ref(s);
-    let mut found = reads_handle(s, CURSOR);
+    let mut found = false;
     walk_stmts(list, &mut |st| found |= matches!(st, V2Stmt::RawAir { .. }));
-    each_expr(list, &mut |x| {
-        found |= matches!(x, V2Expr::Call { .. } | V2Expr::MethodCall { .. });
+    each_expr(list, &mut |st, x| {
+        let moved = matches!(
+            st,
+            V2Stmt::Assign { target, op: V2AssignOp::Set, .. } if std::ptr::eq(target, x)
+        );
+        found |= matches!(x, V2Expr::Call { .. } | V2Expr::MethodCall { .. })
+            || (is_ident(x, CURSOR) && !moved);
     });
     found
 }
@@ -3195,7 +3237,7 @@ fn guard_glue_observes(s: &V2Stmt) -> bool {
 /// Whether `s` may leave before its end through a `?` or a diverging branch of a value.
 fn leaves_early(s: &V2Stmt) -> bool {
     let mut found = false;
-    each_expr(std::slice::from_ref(s), &mut |x| {
+    each_expr(std::slice::from_ref(s), &mut |_, x| {
         found |= matches!(x, V2Expr::Try { .. } | V2Expr::Block { .. });
     });
     found

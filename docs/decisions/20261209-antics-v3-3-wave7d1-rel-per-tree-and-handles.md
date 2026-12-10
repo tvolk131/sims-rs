@@ -208,7 +208,10 @@ The orders that were already right still build as before:
 - a straight-line use before the read.
 
 The check only refuses. It places nothing and changes no bytes. It runs only for a handle whose
-plan has a restore. Counting every call and every raw block as an observer is conservative: a
+plan has a restore. What each statement of a list observes is decided once per list, and the
+walk behind it visits each statement once: `walk_stmts` reaches the diverging blocks and closure
+bodies of a `let` both through the statement and through its initializer, so a walk that follows
+both is exponential in a chain of nested diverging `let y = if ..` branches. Counting every call and every raw block as an observer is conservative: a
 call of a tree that never reads its cursor is refused too. The corpus has no such site (§5).
 
 ### 4.3 Why here, and not in `mir::cursor`
@@ -246,7 +249,8 @@ refusing would change the bytes of sources that build today. It is not needed by
     the move, a labelled `break` and `continue` past the move, and a guard's glue (at the
     scope's end and on a `?` before the use);
   - the §3 closure forms, with and without a constant of the same name, and after a move
-    (refused).
+    (refused);
+  - 28 nested diverging `let y = if ..` branches, which build at once.
 
 ## 6. Review
 
@@ -261,6 +265,11 @@ against a probe build before it was fixed.
 | 4 | A guard's glue observes the cursor at the scope's end, or on an early `?` before the use | High | Fixed: a guard whose glue observes the cursor is an observer for its body's ends and exits, and `?` is an exit. Test `a_guard_s_glue_after_the_restore_is_refused` |
 | 5 | An arm that returns, and a value `if` reading the handle in both arms, were refused | Low | Fixed: only arms that reach their end join, and `surely_reads` takes a value branch that reads in every arm. Cases in `a_use_on_every_path_or_a_move_before_the_read_builds` |
 | 6 | §2 overstated the probe: its eligibility filter, and build failures against byte differences | Low | Fixed (§2.1) |
+
+The gates after the fixes found one more problem. The first fix computed what each statement
+observes with a walk that reached a `let`'s diverging blocks twice per level, so a lift test with
+28 nested diverging branches did not finish. The walk now visits each statement once (§4.2), and
+test `nested_diverging_branches_are_walked_once` pins it.
 
 ## 7. Follow-ups
 
@@ -278,5 +287,9 @@ against a probe build before it was fixed.
   call's arguments, or a `SetToNext` step of the handle, does not end the §4.2 fact. A summary
   of which trees read their cursor on entry, and of the calls whose arguments are always
   evaluated, would accept more sources. The corpus does not need it.
+- **One walk per statement in `mentions` and `reads_handle`.** These existing helpers follow
+  both ways into a `let`'s diverging blocks too. With a handle bound around a chain of nested
+  diverging branches, they walk it once per enclosing walk, as on `main`. The corpus has no such
+  chain.
 - **Restores inside a step.** §4.3: placing the restore at the use instead of before the step
   would accept the refused orders, at the cost of bytes that sources build today.
