@@ -37,6 +37,7 @@ mod events;
 mod input;
 mod launch;
 mod pacing;
+mod present;
 mod redraw;
 mod shell;
 mod startup;
@@ -56,11 +57,11 @@ use pacing::{
     RedrawPacer, SIM_BUDGET, STARTUP_POLL, TITLE_INTERVAL, TitleState, TitleThrottle, WakeClock,
     within_step_budget,
 };
-use redraw::blit_canvas;
+use present::{PresentSig, Presenter};
 use startup::{Session, Sound, StartupLoading, StartupResult};
 #[cfg(target_os = "macos")]
 use window::live_macos_cursor_point;
 use window::{
-    App, FocusFilter, PresentSig, canvas_point, canvas_size, unclamped_canvas_point,
-    window_attributes, window_scale,
+    App, FocusFilter, canvas_point, canvas_size, unclamped_canvas_point, window_attributes,
+    window_scale,
 };

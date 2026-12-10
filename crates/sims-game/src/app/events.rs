@@ -16,12 +16,9 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        let surface =
-            Context::new(window.clone()).and_then(|context| Surface::new(&context, window.clone()));
-        match surface {
-            Ok(s) => {
-                *self.surface.borrow_mut() = Some(s);
-                self.surface_size.set(None);
+        match Presenter::new(&window) {
+            Ok(presenter) => {
+                *self.presenter.borrow_mut() = Some(presenter);
             }
             Err(e) => {
                 eprintln!("sims-game: could not draw into the window: {e}");
@@ -112,6 +109,17 @@ impl ApplicationHandler for App {
             WindowEvent::Moved(_) => {
                 self.refresh_monitor_rate();
             }
+            WindowEvent::Occluded(occluded) => {
+                let whole_frame = self
+                    .presenter
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|presenter| presenter.set_occluded(occluded));
+                if whole_frame {
+                    self.redraw_pacer.request_immediate();
+                    self.changed(true, false);
+                }
+            }
             WindowEvent::Resized(size) => {
                 self.refresh_monitor_rate();
                 self.sync_size(size);
@@ -120,7 +128,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale.set(window_scale(scale_factor));
-                self.surface_size.set(None);
+                if let Some(presenter) = self.presenter.borrow_mut().as_mut() {
+                    presenter.invalidate();
+                }
                 self.refresh_monitor_rate();
                 if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
                     self.sync_size(size);
