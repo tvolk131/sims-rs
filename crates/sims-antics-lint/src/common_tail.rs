@@ -1,21 +1,42 @@
-//! `hoist_common_tail`: a tail `if` / `else if` / `else` chain or `match` whose every branch
-//! ends in the same `return X;` (or tail `X`), instead of that statement once after it.
+//! `hoist_common_tail`: an `if` / `else if` / `else` chain or `match` whose every branch
+//! ends in the same statement (`return X;`, `x = 0;`, `break;`, a tail `X`), instead of that
+//! statement once after it (v3.3 Wave 7D-2: any such statement, anywhere in a block).
 
 use super::*;
 
+/// What a branch of a chain ends in, for [`FileLinter::hoist_common_tail`].
+enum BranchEnd {
+    /// The shared statement, on the line `from..to` of the source.
+    Tail { from: usize, to: usize },
+    /// A statement that leaves the chain (`return ..`, `break ..`, `continue ..`,
+    /// `panic!()`) other than the shared one: no path through the branch reaches what
+    /// follows the chain, so the branch keeps its statements.
+    Leaves,
+}
+
 impl FileLinter<'_> {
-    /// `hoist_common_tail`: `s`, the last statement of a list nothing runs after (a function's
-    /// tail), an `if` chain ending in `else { }` or a `match` with a `_` arm whose every
-    /// branch ends in the same `return X;` (or tail `X`), written with that statement once
-    /// after it: each branch loses its last line, an `else` left empty goes, and a `match` arm
-    /// left empty is `{}`. Every path through the chain reaches that statement, as each
-    /// branch did, so the rewrite builds the same tests and exits; it is reported only where
-    /// it builds the same bytes (the rewrite is the fix).
+    /// `hoist_common_tail`: `s`, an `if` chain ending in `else { }` or a `match` with a `_`
+    /// arm whose branches end in the same one-line statement `T` (an assignment, a call,
+    /// `return ..`, `break ..`, `continue ..`, `panic!()`; at a body's tail, `tail`, also the
+    /// tail value `X`), written with `T` once after it: each branch loses its last line, an
+    /// `else` left empty goes, and a `match` arm left empty is `{}`. A branch may instead
+    /// end in another statement that leaves the chain (`return`, `break`, `continue`,
+    /// `panic!()`): it never reaches `T` after the chain, so it keeps its statements. Every
+    /// path that ran `T` at a branch's end runs it right after the chain instead, so the
+    /// rewrite does what the chain did; it is reported only where it builds the same bytes
+    /// (the rewrite is the fix).
     ///
-    /// A chain that does not start its line, a branch whose last statement shares a line,
-    /// a branch other than a `match` arm or the last `else` that holds only that statement
-    /// (`if c {}` says nothing), and a `match` arm written without braces are left alone.
-    pub(super) fn hoist_common_tail(&mut self, s: &V2Stmt) {
+    /// Left alone: a chain that does not start its line, a `T` that shares its line or has a
+    /// comment on the line above it, a `T` naming a binding a branch declares (`let`, a
+    /// guard, a `match` arm's name: after the chain it would name another binding or none),
+    /// a `let` (or any statement opening a block), a bare `return;` at a body's tail (a
+    /// `needless_return`), a branch other than a `match` arm or the last `else` left with
+    /// nothing (`if c {}` says nothing), and a `match` arm written without braces.
+    pub(super) fn hoist_common_tail(&mut self, s: &V2Stmt, tail: bool) {
+        // Nothing moves within a guard's scope (`on_drop`, `try_lock`).
+        if self.in_guard > 0 {
+            return;
+        }
         let Some(bodies) = chain_branches(s) else {
             return;
         };
@@ -24,50 +45,91 @@ impl FileLinter<'_> {
             return;
         }
         let is_match = matches!(s, V2Stmt::Match { .. });
-        // Each branch's last line, which every branch shares.
-        let mut tail: Option<String> = None;
-        let mut lines: Vec<(usize, usize)> = Vec::new();
-        for (k, body) in bodies.iter().enumerate() {
-            let Some(
-                last @ V2Stmt::Return {
-                    value: Some(_),
-                    bare_error: false,
-                    ..
-                },
-            ) = body.last()
-            else {
-                return;
-            };
-            // Only a `match` arm or the last `else` may be left empty.
-            if body.len() == 1 && !is_match && k + 1 != bodies.len() {
-                return;
+        // The names a branch binds for its own statements: a `T` naming one is that branch's.
+        let mut local: BTreeSet<&str> = BTreeSet::new();
+        if let V2Stmt::Match { arms, .. } = s {
+            for arm in arms {
+                pattern_names(&arm.pattern, &mut local);
             }
-            let Some(at) = self.offset(stmt_span(last)) else {
-                return;
-            };
-            let from = self.source[..at].rfind('\n').map_or(0, |n| n + 1);
-            let to = self.source[at..]
-                .find('\n')
-                .map_or(self.source.len(), |n| at + n);
-            let text = self.source[from..to].trim();
-            if self.source[from..at].trim() != "" || tail.as_deref().is_some_and(|t| t != text) {
-                return;
-            }
-            // The branch's `}` (`} else {` in a chain) closes on the next line.
-            if !self
-                .source
-                .get(to + 1..)
-                .and_then(|rest| rest.lines().next())
-                .is_some_and(|l| l.trim_start().starts_with('}'))
-            {
-                return;
-            }
-            tail = Some(text.to_owned());
-            lines.push((from, to));
         }
-        let Some(tail) = tail else {
+        for body in &bodies {
+            for st in body.iter() {
+                local.extend(st.binding_names().map(String::as_str));
+                if let V2Stmt::Guard { name, .. } = st {
+                    local.insert(name);
+                }
+            }
+        }
+        // Each branch's last statement: its own line and text where it has one and may be
+        // hoisted, and whether it leaves the chain.
+        struct Last<'s> {
+            line: Option<(usize, usize, String)>,
+            leaves: bool,
+            stmt: &'s V2Stmt,
+        }
+        let mut lasts: Vec<Last> = Vec::new();
+        for body in &bodies {
+            let Some(last) = body.last() else {
+                return;
+            };
+            let line = self.own_line(last).and_then(|(from, to)| {
+                let text = self.source[from..to].trim();
+                hoistable(last, text, tail).then(|| (from, to, text.to_owned()))
+            });
+            lasts.push(Last {
+                line,
+                leaves: leaves_chain(last),
+                stmt: last,
+            });
+        }
+        // `T`: the text the most branches end in, the first such on a tie; every other
+        // branch must leave the chain.
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for l in &lasts {
+            if let Some((_, _, t)) = &l.line {
+                match counts.iter_mut().find(|(c, _)| c == t) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((t, 1)),
+                }
+            }
+        }
+        let Some(&(tail_text, tails)) = counts.iter().rev().max_by_key(|(_, n)| *n) else {
             return;
         };
+        // At least two branches share it.
+        if tails < 2 {
+            return;
+        }
+        let tail_text = tail_text.to_owned();
+        let mut ends: Vec<BranchEnd> = Vec::new();
+        let mut shared: Option<&V2Stmt> = None;
+        for (k, (l, body)) in lasts.iter().zip(&bodies).enumerate() {
+            match &l.line {
+                Some((from, to, t)) if *t == tail_text => {
+                    // Only a `match` arm or the last `else` may be left empty.
+                    if body.len() == 1 && !is_match && k + 1 != bodies.len() {
+                        return;
+                    }
+                    ends.push(BranchEnd::Tail {
+                        from: *from,
+                        to: *to,
+                    });
+                    shared.get_or_insert(l.stmt);
+                }
+                _ if l.leaves => ends.push(BranchEnd::Leaves),
+                _ => return,
+            }
+        }
+        // `T` names no binding a branch declares, nor a block `const` (one a branch declares
+        // would stand for another value after the chain; the parser has already put in the
+        // values, so the names are judged as written).
+        if shared.is_some_and(|st| {
+            self.line_idents(st)
+                .iter()
+                .any(|n| local.contains(n) || self.block_const_names.contains(*n))
+        }) {
+            return;
+        }
         let Some(at) = self.token_at(stmt_span(s)) else {
             return;
         };
@@ -78,20 +140,33 @@ impl FileLinter<'_> {
         if self.source[line_start..start].trim() != "" {
             return;
         }
+        // An `else if` written over two lines (`} else` / `if ..`) is the tail of the chain
+        // above, not a chain of its own: what follows it is not what follows its branches.
+        if at > 0 && matches!(&self.tokens[at - 1].kind, TokenKind::Ident(w) if w == "else") {
+            return;
+        }
         let pad = " ".repeat(start - line_start);
         let close = if is_match {
             self.head_brace(at)
                 .and_then(|open| self.closing_brace(open))
         } else {
-            self.rest_of_chain(at, &pad).map(|(_, close)| close)
+            syntax::if_chain_end(self.tokens, at)
         };
         let Some(end) = close.and_then(|c| self.offset(self.tokens[c].span)) else {
             return;
         };
-        let hoisted = format!("\n{pad}{tail}");
+        // The chain's `}` ends its line. One that does not closes a block in a test
+        // (`if unsafe { .. } == 1 {`), read as the chain's: such a chain is left alone.
+        if !self.source[end + 1..].starts_with('\n') {
+            return;
+        }
+        let hoisted = format!("\n{pad}{tail_text}");
         let mut edits = Vec::new();
         let mut inserted = false;
-        for (k, (&(from, to), body)) in lines.iter().zip(&bodies).enumerate() {
+        for (k, (branch_end, body)) in ends.iter().zip(&bodies).enumerate() {
+            let BranchEnd::Tail { from, to } = *branch_end else {
+                continue;
+            };
             if body.len() > 1 {
                 edits.push(TextEdit {
                     start: from,
@@ -138,15 +213,132 @@ impl FileLinter<'_> {
         } else {
             "branch of this `if` chain"
         };
+        // Its trial often builds other bytes (the original's duplicate nodes merge): built
+        // after every other rule's, so it never takes a build one of them needs.
+        self.secondary = true;
         self.propose(
             HOIST_COMMON_TAIL,
             stmt_span(s),
-            format!("every {what} ends in `{tail}`"),
-            format!("write `{tail}` once after it; it builds the same nodes"),
-            tail.clone(),
+            format!("every {what} that goes on past it ends in `{tail_text}`"),
+            format!("write `{tail_text}` once after it; it builds the same nodes"),
+            tail_text.clone(),
             edits,
             None,
         );
+        self.secondary = false;
+    }
+
+    /// The line `from..to` (its `\n` excluded) that statement `st` has to itself: `st`
+    /// starts it after its indent, ends it, and the branch's `}` (`} else {` in a chain)
+    /// opens the next line, with no comment on the line above it. `None` otherwise.
+    fn own_line(&self, st: &V2Stmt) -> Option<(usize, usize)> {
+        let at = self.offset(stmt_span(st))?;
+        let from = self.source[..at].rfind('\n').map_or(0, |n| n + 1);
+        let to = self.source[at..]
+            .find('\n')
+            .map_or(self.source.len(), |n| at + n);
+        if self.source[from..at].trim() != "" {
+            return None;
+        }
+        let text = self.source[from..to].trim();
+        // One whole statement: its braces close on the line.
+        if text.matches('{').count() != text.matches('}').count() || has_comment(text) {
+            return None;
+        }
+        if !self
+            .source
+            .get(to + 1..)
+            .and_then(|rest| rest.lines().next())
+            .is_some_and(|l| l.trim_start().starts_with('}'))
+        {
+            return None;
+        }
+        // A comment right above the statement (a line comment, or the end of a block
+        // comment) speaks of it: it would stay in the branch.
+        let above = self.source[..from.saturating_sub(1)]
+            .rsplit('\n')
+            .next()
+            .unwrap_or("");
+        if from > 0 && (has_comment(above) || above.contains("*/")) {
+            return None;
+        }
+        Some((from, to))
+    }
+
+    /// The names on statement `st`'s line (its identifier tokens).
+    fn line_idents(&self, st: &V2Stmt) -> Vec<&str> {
+        let span = stmt_span(st);
+        let Some(first) = self.token_at(span) else {
+            return Vec::new();
+        };
+        self.tokens[first..]
+            .iter()
+            .take_while(|t| t.span.line == span.line)
+            .filter_map(|t| match &t.kind {
+                TokenKind::Ident(n) => Some(n.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Whether `last`, a branch's last statement written `text` on a line of its own, may be
+/// hoisted: a plain statement ending in `;` (an assignment, a call, `return ..;`, `break`,
+/// `continue`, `panic!()`), a one-line `unsafe { .. }`, or at a body's tail (`tail`) the tail
+/// value `X`. Never a `let` (its binding would outlive the branch), a guard's `drop`, a raw
+/// block, or a statement opening a block of its own; nor, at a body's tail, a bare `return;`.
+fn hoistable(last: &V2Stmt, text: &str, tail: bool) -> bool {
+    match last {
+        V2Stmt::Return {
+            value,
+            bare_error: false,
+            ..
+        } => {
+            if text.ends_with(';') {
+                value.is_some() || !tail
+            } else {
+                value.is_some() && tail
+            }
+        }
+        V2Stmt::Assign { .. }
+        | V2Stmt::Expr { .. }
+        | V2Stmt::Break { .. }
+        | V2Stmt::Continue { .. }
+        | V2Stmt::ReturnError {
+            via: ErrorExit::Panic,
+            ..
+        } => text.ends_with(';'),
+        V2Stmt::Block {
+            is_unsafe: true, ..
+        } => text.starts_with("unsafe {") && text.ends_with('}'),
+        _ => false,
+    }
+}
+
+/// Whether statement `st` always leaves the chain it ends a branch of: `return`, `break`,
+/// `continue` or `panic!()`.
+fn leaves_chain(st: &V2Stmt) -> bool {
+    matches!(
+        st,
+        V2Stmt::Return { .. }
+            | V2Stmt::Break { .. }
+            | V2Stmt::Continue { .. }
+            | V2Stmt::ReturnError {
+                via: ErrorExit::Panic,
+                ..
+            }
+    )
+}
+
+/// The plain names in `pattern` (`Ident` arms, which name a constant; treated as names a
+/// tail may not read across the chain).
+fn pattern_names<'a>(pattern: &'a MatchPattern, out: &mut BTreeSet<&'a str>) {
+    match pattern {
+        MatchPattern::Ident(_, n) => {
+            out.insert(n);
+        }
+        MatchPattern::Or(_, alts) => alts.iter().for_each(|p| pattern_names(p, out)),
+        _ => {}
     }
 }
 

@@ -130,10 +130,17 @@ fn strict_lift_joins_the_tails_the_original_shares() {
     let plain = nodes_of(&object(0x7E00_01A1, "", SHARED_ARMS), 4300);
     let source = object(0x7E00_01A1, ", share_tails", SHARED_ARMS);
     assert!(nodes_of(&source, 4300) < plain);
-    // The arms `break` to the tail they share, written once: no `share_tails` pin.
+    // The arms chain into the tail they share, written once after the chain (v3.3
+    // `hoist_common_tail`): no `share_tails` pin, and no `loop` to `break` out of.
     let (lifted, trees) = lift(&source, false);
-    has(&lifted, &["loop {", "break;"]);
-    lacks(&lifted, &["share_tails"]);
+    has(
+        &lifted,
+        &[
+            "} else if self.attr_1 == 2 {",
+            "self.attr_1 = 1;\n            return false;\n        }\n        self.attr_0 += 1;",
+        ],
+    );
+    lacks(&lifted, &["share_tails", "break;"]);
     idiomatic_and_identical(&trees, 4300, &lifted);
 }
 

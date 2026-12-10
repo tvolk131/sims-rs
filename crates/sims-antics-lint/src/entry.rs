@@ -79,6 +79,10 @@ pub(super) enum LintMode {
     /// [`Self::AstOnly`]'s walk, returning only the rewrites a behavioral lift may verify and
     /// apply (`prefer_std_rng`): changes that build different bytes, never reported by `lint`.
     BehavioralIdioms,
+    /// [`Self::AstOnly`]'s walk, returning `hoist_common_tail`'s and `collapsible_if`'s
+    /// proposals untried and `collapsible_else_if`'s findings: the candidates a behavioral
+    /// lift proves by tree where they build other bytes.
+    CommonTailCandidates,
 }
 
 /// Runs only the `untyped_engine_field` verification path of [`lint_v2_source`] on one file,
@@ -260,6 +264,19 @@ pub fn lint_v2_ast_only(source: &str, filename: &str) -> Result<Vec<LintDiagnost
     lint_one(source, filename, LintMode::AstOnly)
 }
 
+/// The `hoist_common_tail` and `collapsible_if` rewrites of one file as proposed, without the
+/// build that decides whether `lint` reports them, and its `collapsible_else_if` findings
+/// (v3.3 Wave 7D-2): the candidates a behavioral lift keeps where the tree they rewrite is
+/// proven to behave as before (a hoist merging two copies of a statement builds other
+/// bytes). No lowering or compiling.
+///
+/// # Errors
+///
+/// When the file does not parse or tokenize.
+pub fn lint_v2_common_tail_candidates(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_one(source, filename, LintMode::CommonTailCandidates)
+}
+
 /// Lints the `.antics` files named by `paths` (directories walked for `*.antics`)
 /// together. Returns the diagnostics and each file's source, keyed by its shown name.
 pub fn lint_v2_paths(paths: &[PathBuf]) -> Result<(Vec<LintDiagnostic>, BTreeMap<String, String>)> {
@@ -345,7 +362,10 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let fast_single = input.pack_dir.is_none()
             && !matches!(
                 mode,
-                LintMode::NoByteTrials | LintMode::AstOnly | LintMode::BehavioralIdioms
+                LintMode::NoByteTrials
+                    | LintMode::AstOnly
+                    | LintMode::BehavioralIdioms
+                    | LintMode::CommonTailCandidates
             )
             && ast
                 .items
@@ -359,7 +379,10 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             frames,
             (self_attr_indices, quiet_negations, context_needs),
             compiled,
-        ) = if matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms) {
+        ) = if matches!(
+            mode,
+            LintMode::AstOnly | LintMode::BehavioralIdioms | LintMode::CommonTailCandidates
+        ) {
             (
                 None,
                 false,
@@ -467,7 +490,10 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let mut self_attr_indices = self_attr_indices;
         if !ast.tests.is_empty()
             && compiles
-            && !matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms)
+            && !matches!(
+                mode,
+                LintMode::AstOnly | LintMode::BehavioralIdioms | LintMode::CommonTailCandidates
+            )
         {
             let built = match pack_config(input) {
                 Some(Ok((label, config))) => {
@@ -538,6 +564,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             body_has_glue: false,
             void_tail: None,
             in_block: 0,
+            in_guard: 0,
             in_unsafe: 0,
             in_cancel_loop: 0,
             consts: file_consts(ast),
@@ -609,10 +636,20 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let layout_trials = std::mem::take(&mut cx.layout_trials);
         let unwrap_trials = std::mem::take(&mut cx.unwrap_trials);
         let behavioral = std::mem::take(&mut cx.behavioral);
-        let mut diags = if mode == LintMode::BehavioralIdioms {
-            behavioral
-        } else {
-            cx.diags
+        let mut diags = match mode {
+            LintMode::BehavioralIdioms => behavioral,
+            LintMode::CommonTailCandidates => cx
+                .diags
+                .into_iter()
+                .filter(|d| d.rule == COLLAPSIBLE_ELSE_IF)
+                .chain(
+                    pending
+                        .iter()
+                        .filter(|p| [HOIST_COMMON_TAIL, COLLAPSIBLE_IF].contains(&p.diag.rule))
+                        .map(|p| p.diag.clone()),
+                )
+                .collect(),
+            _ => cx.diags,
         };
         // The two errors that cannot be allowed stand only where `check` rejects the file
         // (the lint reads lowering's rules approximately): lowering stops on the line of one
@@ -653,7 +690,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         }
         if let Some(original) = compiled.as_deref() {
             match mode {
-                LintMode::AstOnly | LintMode::BehavioralIdioms => {}
+                LintMode::AstOnly | LintMode::BehavioralIdioms | LintMode::CommonTailCandidates => {
+                }
                 LintMode::EngineFieldsOnly => {
                     let pending: Vec<Pending> = pending
                         .into_iter()
