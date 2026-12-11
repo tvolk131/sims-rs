@@ -49,4 +49,5 @@ mod v3_3_wave7h3_lint;
 mod v3_3_wave7j2_lint;
 mod v3_3_wave8a2_lint;
 mod v3_3_wave8b1_lint;
+mod v3_3_wave8d_lint;
 mod v3_stage1_contexts_and_range_match;

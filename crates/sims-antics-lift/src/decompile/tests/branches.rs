@@ -158,6 +158,55 @@ impl SynthUnit {
 }
 
 #[test]
+fn inline_selector_spellings_leaves_an_if_its_parent_joins_with_and() {
+    // `if a { if b { x = 0; } else { x = 1; } } else { x = 1; }` is `if a && b`
+    // (`collapsible_duplicate_else`), a logic test the idiom floors keep: the inner `if` is
+    // not folded into `x = if b { 0 } else { 1 }`, which would leave no shape to join (v3.3
+    // Wave 8D). Where the parent's `else` differs, the inner `if` folds as before.
+    let object = |other: u8| {
+        format!(
+            r#"#[derive(Default)]
+struct SynthJoin {{
+    g: i16,
+}}
+
+impl Object for SynthJoin {{
+    const NAME: &str = "Synth Join";
+    const GUID: u32 = 0x7E36_0D8D;
+}}
+
+impl SynthJoin {{
+    #[bhav(id = 4300, locals = 0)]
+    fn f(&mut self) {{
+        if temp[0] >= 7 {{
+            if temp[0] < 18 {{
+                self.g = 0;
+            }} else {{
+                self.g = 1;
+            }}
+        }} else {{
+            self.g = {other};
+        }}
+    }}
+}}
+"#
+        )
+    };
+    let joined = object(1);
+    assert!(
+        inline_selector_spellings(&joined, &BTreeSet::new()).is_empty(),
+        "{joined}"
+    );
+    let other = object(2);
+    let rewrites = inline_selector_spellings(&other, &BTreeSet::new());
+    assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+    assert_eq!(
+        rewrites[0].rewrite.text,
+        "            self.g = if temp[0] < 18 { 0 } else { 1 };"
+    );
+}
+
+#[test]
 fn inline_selector_spellings_writes_a_match_ending_in_a_wildcard() {
     let src = r#"#[derive(Default)]
 struct FableMatch {}

@@ -481,6 +481,33 @@ pub(super) fn inline_selector_spellings(
                                 .collect()
                         })
                         .collect();
+                    // `if a { <this if> } else { Y }` whose `else` is this one's (`Y`):
+                    // `collapsible_duplicate_else` joins the pair as `if a && b`, a logic test
+                    // the idiom floors keep, which this fold would leave it no shape to join
+                    // (v3.3 Wave 8D).
+                    let joins_as_and = indent >= 4 && i >= 1 && {
+                        let outer = indent - 4;
+                        let at = |k: usize| lines.get(k).map(|l| l.trim_end_matches('\n'));
+                        let opens_if = at(i - 1).is_some_and(|l| {
+                            indent_of(l) == outer
+                                && l.trim_start().starts_with("if ")
+                                && !l.trim_start().starts_with("if let ")
+                                && l.ends_with(" {")
+                        });
+                        let else_line = format!("{}}} else {{", " ".repeat(outer));
+                        let close_line = format!("{}}}", " ".repeat(outer));
+                        let mut k = end + 2;
+                        while at(k).is_some_and(|l| l.trim().is_empty() || indent_of(l) > outer) {
+                            k += 1;
+                        }
+                        opens_if
+                            && at(end + 1) == Some(else_line.as_str())
+                            && at(k) == Some(close_line.as_str())
+                            && lines[end + 2..k]
+                                .iter()
+                                .map(|l| strip_indent(l.trim_end_matches('\n'), indent))
+                                .eq(arm_bodies.last().into_iter().flatten().cloned())
+                    };
                     let diverging: Vec<bool> = arm_bodies.iter().map(|b| diverges(b)).collect();
                     let value_bodies: Vec<Vec<String>> = arm_bodies
                         .iter()
@@ -506,6 +533,7 @@ pub(super) fn inline_selector_spellings(
                         sel
                     };
                     if value_bodies.len() >= 2
+                        && !joins_as_and
                         && let Some(body) = inline_selector_body(&value_bodies, &syms, &selector)
                         && let Some(rewritten) = render(&pad, body, None)
                         && end - i + 1 >= rewritten.len() + 2

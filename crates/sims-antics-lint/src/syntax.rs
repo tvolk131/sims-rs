@@ -491,6 +491,54 @@ pub(super) fn if_chain_end(toks: &[sims_antics::v2::lexer::Token], mut at: usize
     }
 }
 
+/// The `//` and `/* */` comments of `text` outside its strings, in order, each without the
+/// spaces that end its line (a block comment runs to the `*/` closing it, nested ones
+/// included, as the lexer reads it).
+pub(super) fn comments(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += usize::from(b[i] == b'\\') + 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                let end = text[i..].find('\n').map_or(b.len(), |n| i + n);
+                out.push(text[i..end].trim_end());
+                i = end;
+                continue;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                // Block comments nest, as the lexer reads them.
+                let (start, mut depth) = (i, 0usize);
+                while i < b.len() {
+                    if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push(&text[start..i.min(b.len())]);
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Whether `text` holds a `//` or `/*` comment outside its strings.
 pub(super) fn has_comment(text: &str) -> bool {
     let b = text.as_bytes();
