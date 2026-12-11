@@ -237,9 +237,7 @@ fn a_reset_sharing_its_block_splits_off_its_start_or_end() {
         }
 ",
         false,
-        "        unsafe {
-            temp[0] = 1;
-        }
+        "        unsafe { temp[0] = 1; }
         #[stack_obj] for mut obj in SetToNext::all() {
             let s = obj;
             obj = self.n;
@@ -267,9 +265,7 @@ fn a_reset_sharing_its_block_splits_off_its_start_or_end() {
             obj.attr[1] = 1;
             obj = s;
         }
-        unsafe {
-            temp[0] = 1;
-        }
+        unsafe { temp[0] = 1; }
 ",
     );
 }

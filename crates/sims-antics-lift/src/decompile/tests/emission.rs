@@ -293,7 +293,7 @@ impl FableKiln {
         &[
             "#[slot(0)] let slot_0: i16 = unsafe { temp[0] };",
             "#[slot(1)] let slot_1: i16 = slot_0;",
-            "unsafe {\n            temp[1] = slot_1;\n        }",
+            "unsafe { temp[1] = slot_1; }",
             "self.attr_2 = slot_0;",
         ],
     );

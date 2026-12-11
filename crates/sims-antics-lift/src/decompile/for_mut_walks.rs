@@ -567,7 +567,7 @@ impl Model {
             }
             let kept: Vec<Vec<Rewrite>> = kept.iter().map(rewrites).collect();
             let applied = apply_groups(&text, &kept);
-            text = sims_antics::v2::fmt::format_v2_source(&applied).unwrap_or(applied);
+            text = sims_antics::v2::fmt::format_v2_source_expanded(&applied).unwrap_or(applied);
         }
         text
     }

@@ -2,6 +2,47 @@
 
 use super::*;
 
+/// The error for a `;` or an operator after an `unsafe { .. }` block that starts a statement.
+const UNSAFE_BLOCK_ENDS_STMT: &str = "an 'unsafe { .. }' block of statements ends its \
+     statement, as in Rust: no ';' or operator follows its '}'. For a value, write all of it \
+     inside one 'unsafe { .. }' ('unsafe { a + b }'), or wrap the block in parentheses \
+     ('(unsafe { a }) + b')";
+
+/// A token that can only continue a value, never start a statement: after an `unsafe { .. }`
+/// block among a block's statements it was always an error.
+fn continues_value(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Semicolon
+            | TokenKind::Dot
+            | TokenKind::DotDot
+            | TokenKind::DotDotEq
+            | TokenKind::Question
+            | TokenKind::AndAnd
+            | TokenKind::OrOr
+            | TokenKind::EqEq
+            | TokenKind::BangEq
+            | TokenKind::LtEq
+            | TokenKind::GtEq
+            | TokenKind::Lt
+            | TokenKind::Gt
+            | TokenKind::Assign
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::StarEq
+            | TokenKind::SlashEq
+            | TokenKind::PercentEq
+            | TokenKind::AmpEq
+            | TokenKind::PipeEq
+            | TokenKind::CaretEq
+            | TokenKind::Plus
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Pipe
+            | TokenKind::Caret
+    )
+}
+
 impl Parser {
     pub(super) fn parse_block(&mut self) -> Result<Vec<V2Stmt>> {
         // `#[stack_obj]` on a statement does not reach the statements of its blocks.
@@ -57,7 +98,20 @@ impl Parser {
                 }
                 continue;
             }
-            match self.parse_stmt() {
+            let stmt = self.parse_stmt();
+            // In a block, the next statement starts after it: an arm's `}` may be followed by
+            // its next pattern (`+1 =>`, `..0 =>`), so this is checked here, not in `parse_stmt`.
+            if matches!(
+                stmt,
+                Ok(V2Stmt::Block {
+                    is_unsafe: true,
+                    ..
+                })
+            ) && continues_value(&self.peek().kind)
+            {
+                break Err(Error::at(self.span(), UNSAFE_BLOCK_ENDS_STMT));
+            }
+            match stmt {
                 // The lowering parse spells an `unsafe { }` block that declares nothing as
                 // its statements, which build the same nodes: the cursor desugar then sees
                 // each of them, as it would unwrapped.
@@ -142,13 +196,19 @@ impl Parser {
         })
     }
 
-    /// `unsafe { expr }?;`: an expression statement whose `unsafe { }` holds one expression
-    /// (as [`Self::at_unsafe_tail`] reads it) and is followed by `?` (v3.2 Wave 6G-1, for
-    /// `unsafe { call_with_temps!(self.f(sim)) }?;`). A statement block followed by `?` was
-    /// refused, so no statement block parses differently.
+    /// `unsafe { expr }?;` or `unsafe { expr };`: an expression statement whose `unsafe { }`
+    /// holds one expression (as [`Self::at_unsafe_tail`] reads it) and is followed by `?`
+    /// (v3.2 Wave 6G-1, for `unsafe { call_with_temps!(self.f(sim)) }?;`) or by its `;` (v3.3
+    /// Wave 9D-1, as Rust reads `unsafe { f() };`: the statement `(unsafe { f() });`). A
+    /// statement block followed by `?` or `;` was refused, so no statement block parses
+    /// differently.
     fn at_unsafe_try(&self) -> bool {
-        self.unsafe_expr_close()
-            .is_some_and(|k| self.peek_at(k + 1).kind == TokenKind::Question)
+        self.unsafe_expr_close().is_some_and(|k| {
+            matches!(
+                self.peek_at(k + 1).kind,
+                TokenKind::Question | TokenKind::Semicolon
+            )
+        })
     }
 
     /// At `unsafe {`, the offset of its `}` when the braces hold one expression: no `;`

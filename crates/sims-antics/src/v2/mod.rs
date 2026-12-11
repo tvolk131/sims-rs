@@ -45,7 +45,7 @@ pub mod temp_args;
 pub mod temp_bindings;
 pub mod visibility;
 
-pub use fmt::{format_v2_source, is_v2_formatted};
+pub use fmt::{format_v2_source, format_v2_source_expanded, is_v2_formatted};
 pub use loader::{PackResolverConfig, ResolvedModule, resolve_v2_file, resolve_v2_source};
 pub use lower::{ExpandedV2Object, VariantSpec, lower_resolved_module};
 pub use parser::parse_v2_file;

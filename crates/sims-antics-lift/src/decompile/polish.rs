@@ -687,7 +687,7 @@ impl Model {
         // The chains' `match` is written at a chain's indent, each body one deeper: the
         // canonical layout, which the passes before it (an `else { if .. }` written
         // `else if`) do not keep; the lift's output gets it anyway.
-        if let Ok(formatted) = format_v2_source(&text) {
+        if let Ok(formatted) = format_v2_source_expanded(&text) {
             text = formatted;
         }
         let chained = self.match_chains(text.clone(), recompiled, POLISH_FINAL_GATED_BUILDS);
@@ -785,7 +785,7 @@ impl Model {
                     );
                     if text != before {
                         // The dropped braces leave the statements one level too deep.
-                        text = format_v2_source(&text).unwrap_or(text);
+                        text = format_v2_source_expanded(&text).unwrap_or(text);
                     }
                 }
             }
@@ -910,7 +910,7 @@ impl Model {
         if flat == text {
             return flat;
         }
-        format_v2_source(&flat).unwrap_or(flat)
+        format_v2_source_expanded(&flat).unwrap_or(flat)
     }
 
     /// `text` with each tail chain (an `if` chain ending in `else`, a `match` with a `_` arm)

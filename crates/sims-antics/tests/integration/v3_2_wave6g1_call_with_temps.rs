@@ -483,7 +483,7 @@ fn call_with_temps_formats_as_a_macro_around_its_call() {
     let src = obj(body);
     let once = format_v2_source(&src).expect("format");
     for want in [
-        "unsafe {\n            call_with_temps!(self.poke(sim));\n        }",
+        "unsafe { call_with_temps!(self.poke(sim)); }",
         "if !unsafe { call_with_temps!(self.snap(sim)) } {",
         "let Some(v) = unsafe { call_with_temps!(g::pick()) } else {",
     ] {

@@ -24,10 +24,23 @@ use std::collections::BTreeSet;
 /// The input must parse as v2 (`parse_v2_file`). Comments are preserved verbatim and the
 /// output is checked to lex to the same token sequence as the input.
 pub fn format_v2_source(source: &str) -> Result<String> {
+    format_with(source, true)
+}
+
+/// Formats like [`format_v2_source`] in the layout before v3.3 Wave 9D-1: every `unsafe {
+/// stmt; }` statement block spans lines, and a `fn`'s last attribute keeps the line the
+/// source gave it. For tools that rewrite the text line by line and look for an `unsafe {`
+/// line; their result goes through [`format_v2_source`] after.
+pub fn format_v2_source_expanded(source: &str) -> Result<String> {
+    format_with(source, false)
+}
+
+/// `compact`: one-line `unsafe { stmt; }` blocks and a `fn`'s attributes on their own lines.
+fn format_with(source: &str, compact: bool) -> Result<String> {
     let (_, syntax) = parse_v2_with_expr_syntax(source)?;
     let mut scanned = scan(source)?;
-    reattach_end_of_line_comments(&mut scanned, &syntax.unsafe_openers);
-    let out = Printer::new(&scanned, &syntax.unsafe_openers).print();
+    reattach_end_of_line_comments(&mut scanned, &syntax.unsafe_openers, compact);
+    let out = Printer::new(&scanned, &syntax.unsafe_openers, compact).print();
 
     // Self-checks: identical tokens (modulo raw-body indentation) and identical comments.
     let before = tokenize(source)?;
@@ -252,7 +265,7 @@ fn scan(source: &str) -> Result<Scanned> {
 /// The comment moves only past tokens without comments of their own, so the comment order
 /// is unchanged; once moved it follows a `{` whose block spans lines, so a second pass
 /// leaves it alone.
-fn reattach_end_of_line_comments(s: &mut Scanned, unsafe_openers: &BTreeSet<usize>) {
+fn reattach_end_of_line_comments(s: &mut Scanned, unsafe_openers: &BTreeSet<usize>, compact: bool) {
     let toks = &s.tokens;
     let n = toks.len();
     if n == 0 {
@@ -270,7 +283,7 @@ fn reattach_end_of_line_comments(s: &mut Scanned, unsafe_openers: &BTreeSet<usiz
             + t.raw_lines;
         line.push(Some(at));
     }
-    let a = analyze(toks, unsafe_openers);
+    let a = analyze(toks, unsafe_openers, compact);
     let mut moves: Vec<(usize, usize)> = Vec::new(); // (from token j, to token o + 1)
     for j in 1..=n {
         let first_comment = if j == n {
@@ -552,7 +565,14 @@ enum Frame {
     InlineUnsafe,
     /// A multiline `unsafe { expr }` whose closing brace can be followed by more expression.
     ExprBlock,
+    /// An `unsafe { stmt; }` statement block printed on one line (see [`one_line_unsafe`]).
+    /// Every rule that reads an enclosing frame treats it as a [`Frame::Block`], and the
+    /// printer turns it into one when its line would pass [`MAX_WIDTH`].
+    UnsafeLine,
 }
+
+/// The widest line a one-line `unsafe { stmt; }` block may end, in characters.
+const MAX_WIDTH: usize = 100;
 
 impl Frame {
     fn indents(self) -> bool {
@@ -607,7 +627,7 @@ struct Analysis {
     dead_footer: Vec<bool>,
 }
 
-fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
+fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>, compact: bool) -> Analysis {
     let n = toks.len();
     let text = |i: usize| toks[i].text.as_str();
     let is_punct = |i: usize, s: &str| toks[i].class == Class::Punct && toks[i].text == s;
@@ -741,7 +761,12 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
                     toks[k].leading.is_empty()
                         && !matches!(
                             frame[k],
-                            Some(Frame::Block | Frame::ExprBlock | Frame::BrokenGroup)
+                            Some(
+                                Frame::Block
+                                    | Frame::ExprBlock
+                                    | Frame::UnsafeLine
+                                    | Frame::BrokenGroup
+                            )
                         )
                 }) && toks[o..=c].iter().map(|t| t.text.len() + 1).sum::<usize>()
                     <= 88;
@@ -750,6 +775,8 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
                 } else {
                     Frame::ExprBlock
                 }
+            } else if compact && one_line_unsafe(toks, &partner, &frame, o, c) {
+                Frame::UnsafeLine
             } else {
                 Frame::Block
             }
@@ -792,7 +819,10 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
                     break;
                 }
                 if k < c
-                    && matches!(frame[k], Some(Frame::Block | Frame::ExprBlock))
+                    && matches!(
+                        frame[k],
+                        Some(Frame::Block | Frame::ExprBlock | Frame::UnsafeLine)
+                    )
                     && partner[k].is_some_and(|kc| non_empty(k, kc))
                 {
                     broken = true;
@@ -975,6 +1005,49 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
     a
 }
 
+/// Whether the `{` at `o` (closing at `c`) opens an `unsafe { stmt; }` statement block that
+/// may print on one line: `unsafe` before it, one statement ending at its `}` (the only `;`
+/// in it), no brace, raw block or attribute inside (so no nested `if`, `match`, loop or
+/// closure body), no group that breaks over lines, and no comment from `{` through the
+/// line's end after `}` and the `,`, `;` or `)` it takes (a comment there stays with the
+/// statement's line). Each fact is kept by the output, so the choice is the same on every
+/// pass; the line's width and any `antics-lint:` directive above it are checked when it
+/// is printed.
+fn one_line_unsafe(
+    toks: &[Tok],
+    partner: &[Option<usize>],
+    frame: &[Option<Frame>],
+    o: usize,
+    c: usize,
+) -> bool {
+    let punct = |k: usize, s: &str| toks[k].class == Class::Punct && toks[k].text == s;
+    // The line's end: past the `,`, `;` or `)` that `}` takes on its line.
+    let mut after = c + 1;
+    while toks.get(after).is_some_and(|t| {
+        t.leading.is_empty()
+            && t.class == Class::Punct
+            && matches!(t.text.as_str(), "," | ";" | ")")
+    }) {
+        after += 1;
+    }
+    o > 0
+        && toks[o - 1].class == Class::Ident
+        && toks[o - 1].text == "unsafe"
+        && toks[o].leading.is_empty()
+        && c >= o + 3
+        && punct(c - 1, ";")
+        && (o + 1..=c).all(|k| toks[k].leading.is_empty())
+        && (o + 1..c - 1).all(|k| {
+            toks[k].class != Class::Raw
+                && !(toks[k].class == Class::Punct
+                    && matches!(toks[k].text.as_str(), "{" | "}" | ";" | "#["))
+                && !(partner[k].is_some() && frame[k] == Some(Frame::BrokenGroup))
+        })
+        && toks
+            .get(after)
+            .is_some_and(|t| t.leading.first().is_none_or(|cm| cm.newlines_before > 0))
+}
+
 /// Walks the members of one container (`start..end`, exclusive) and marks forced blank lines.
 fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &mut [bool]) {
     let is_punct = |i: usize, s: &str| toks[i].class == Class::Punct && toks[i].text == s;
@@ -1000,9 +1073,10 @@ fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &m
                     j += 1;
                     continue;
                 };
-                let non_empty_block = (a.frame[j] == Some(Frame::Block)
-                    || (kind == "strings" && a.frame[j] == Some(Frame::BrokenGroup)))
-                    && (c > j + 1 || !toks[c].leading.is_empty());
+                let non_empty_block =
+                    (matches!(a.frame[j], Some(Frame::Block | Frame::UnsafeLine))
+                        || (kind == "strings" && a.frame[j] == Some(Frame::BrokenGroup)))
+                        && (c > j + 1 || !toks[c].leading.is_empty());
                 if a.frame[j] == Some(Frame::Block) && kind == "impl" && !seen_container_body {
                     seen_container_body = true;
                     scan_members(toks, a, j + 1, c, forced);
@@ -1120,14 +1194,17 @@ struct Printer<'a> {
     at_line_start: bool,
     /// The last emitted item opened an indenting frame (no blank line may follow).
     after_opener: bool,
+    /// The layout [`format_v2_source`] writes (not [`format_v2_source_expanded`]'s).
+    compact: bool,
 }
 
 impl<'a> Printer<'a> {
-    fn new(s: &'a Scanned, unsafe_openers: &BTreeSet<usize>) -> Self {
+    fn new(s: &'a Scanned, unsafe_openers: &BTreeSet<usize>, compact: bool) -> Self {
         Self {
+            compact,
             toks: &s.tokens,
             trailing: &s.trailing,
-            a: analyze(&s.tokens, unsafe_openers),
+            a: analyze(&s.tokens, unsafe_openers, compact),
             out: String::new(),
             indent: 0,
             at_line_start: true,
@@ -1216,7 +1293,7 @@ impl<'a> Printer<'a> {
             && pt == "{"
             && matches!(
                 self.frame(p),
-                Some(Frame::InlineBlock | Frame::InlineUnsafe)
+                Some(Frame::InlineBlock | Frame::InlineUnsafe | Frame::UnsafeLine)
             )
         {
             return Sep::Space;
@@ -1225,7 +1302,7 @@ impl<'a> Printer<'a> {
             && nt == "}"
             && matches!(
                 self.frame(i),
-                Some(Frame::InlineBlock | Frame::InlineUnsafe)
+                Some(Frame::InlineBlock | Frame::InlineUnsafe | Frame::UnsafeLine)
             )
         {
             return Sep::Space;
@@ -1264,7 +1341,7 @@ impl<'a> Printer<'a> {
         if self.is_closer(i) && self.frame(i) == Some(Frame::BrokenGroup) {
             return Sep::Newline;
         }
-        if p_punct && pt == "}" && self.frame(p) == Some(Frame::Block) {
+        if p_punct && pt == "}" && matches!(self.frame(p), Some(Frame::Block | Frame::UnsafeLine)) {
             if self.toks[i].class == Class::Ident && nt == "else" {
                 return Sep::Space;
             }
@@ -1296,7 +1373,11 @@ impl<'a> Printer<'a> {
             return Sep::Newline;
         }
         if self.a.attr_close[p] {
-            return Sep::Preserve;
+            return if self.ends_item_attrs(i) {
+                Sep::Newline
+            } else {
+                Sep::Preserve
+            };
         }
         // Use-import braces.
         if (self.frame(i) == Some(Frame::UseBrace) || self.frame(p) == Some(Frame::UseBrace))
@@ -1373,16 +1454,114 @@ impl<'a> Printer<'a> {
         Sep::Space
     }
 
+    /// Whether an attribute closing just before `i` is the last before a `fn` (or `pub fn`) at `i`
+    /// that has a body: it ends its line, as an item's attributes do (a declaration's
+    /// `#[id(..)] fn f();` keeps its one line).
+    fn ends_item_attrs(&self, i: usize) -> bool {
+        let word = |k: usize, w: &str| {
+            self.toks
+                .get(k)
+                .is_some_and(|t| t.class == Class::Ident && t.text == w)
+        };
+        let at_fn = if word(i, "pub") { i + 1 } else { i };
+        if !self.compact || !word(at_fn, "fn") {
+            return false;
+        }
+        let mut k = at_fn + 1;
+        while let Some(t) = self.toks.get(k) {
+            if t.class == Class::Punct {
+                match t.text.as_str() {
+                    "{" => return true,
+                    ";" | "}" => return false,
+                    "(" | "[" | "#[" => {
+                        let Some(c) = self.a.partner[k] else {
+                            return false;
+                        };
+                        k = c;
+                    }
+                    _ => {}
+                }
+            }
+            k += 1;
+        }
+        false
+    }
+
+    /// Whether the one-line `unsafe { stmt; }` block opening at `o` (the separator before
+    /// it already written) ends its line within [`MAX_WIDTH`], counting the tokens that
+    /// follow its `}` on the line (`,`, `;`, `)`).
+    fn unsafe_line_fits(&self, o: usize) -> bool {
+        let Some(c) = self.a.partner[o] else {
+            return false;
+        };
+        let line = self.out.rsplit('\n').next().unwrap_or("");
+        let mut width = if self.at_line_start {
+            self.indent * 4
+        } else {
+            line.chars().count()
+        };
+        width += self.toks[o].text.chars().count();
+        let mut k = o + 1;
+        while let Some(t) = self.toks.get(k) {
+            let sep = self.sep(k);
+            if k > c && (sep != Sep::None || !t.leading.is_empty()) {
+                break;
+            }
+            match sep {
+                Sep::None => {}
+                Sep::Space => width += 1,
+                Sep::Newline | Sep::Preserve => return false,
+            }
+            width += t.text.chars().count();
+            k += 1;
+        }
+        width <= MAX_WIDTH
+    }
+
+    /// Whether the line being written is the one an own-line `// antics-lint: allow(..)`
+    /// directive above it covers (the next line holding code). A one-line block there would
+    /// put its statement under the directive, so it keeps its lines.
+    fn under_lint_directive(&self) -> bool {
+        let done = &self.out[..self.out.rfind('\n').map_or(0, |k| k + 1)];
+        for line in done.lines().rev() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("//") else {
+                return false;
+            };
+            if !rest.starts_with('!')
+                && rest
+                    .strip_prefix('/')
+                    .unwrap_or(rest)
+                    .trim_start()
+                    .starts_with("antics-lint:")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn print(mut self) -> String {
         let n = self.toks.len();
         for i in 0..n {
             let tsep = if i == 0 { Sep::Newline } else { self.sep(i) };
             let forced_blank = self.a.forced_blank[i];
             let closer = self.is_closer(i);
-            let tok_newlines = self.toks[i].newlines_before;
-            let leading = self.toks[i].leading.clone();
+            let mut tok_newlines = self.toks[i].newlines_before;
+            let mut leading = self.toks[i].leading.clone();
+            // No blank line parts an item's attributes from its `fn`, comments or not.
+            let glued = i > 0 && self.a.attr_close[i - 1] && self.ends_item_attrs(i);
+            if glued {
+                tok_newlines = tok_newlines.min(1);
+                for c in &mut leading {
+                    c.newlines_before = c.newlines_before.min(1);
+                }
+            }
             let emitted_comment =
-                self.emit_comments(&leading, forced_blank && tsep == Sep::Newline);
+                self.emit_comments(&leading, forced_blank && tsep == Sep::Newline && !glued);
 
             // Dedent before an indenting closer.
             if closer && self.frame(i).is_some_and(Frame::indents) {
@@ -1412,12 +1591,21 @@ impl<'a> Printer<'a> {
                         let blank = i > 0
                             && (forced_blank || tok_newlines >= 2)
                             && !closer
-                            && !self.after_opener;
+                            && !self.after_opener
+                            && !glued;
                         self.newline(blank);
                     }
                 },
             }
 
+            if self.frame(i) == Some(Frame::UnsafeLine)
+                && self.is_opener(i)
+                && (!self.unsafe_line_fits(i) || self.under_lint_directive())
+            {
+                let c = self.a.partner[i].expect("an opener");
+                self.a.frame[i] = Some(Frame::Block);
+                self.a.frame[c] = Some(Frame::Block);
+            }
             if self.toks[i].class == Class::Raw {
                 self.write_raw(i);
             } else {
