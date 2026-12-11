@@ -467,7 +467,8 @@ fn other_uses_of_first_are_refused() {
             "a later operand would start the search after the ones before it",
         ),
         (
-            format!("while {f}.is_some() {{ self.n = 1; }} true"),
+            // v3.3 Wave 9C-1: a `while` takes the test as its first operand only.
+            format!("while self.n > 0 && {f}.is_some() {{ self.n = 1; }} true"),
             "'SetToNext::..first()' is an 'Option<Object>': bind it",
         ),
         (

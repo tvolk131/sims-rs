@@ -354,10 +354,10 @@ pub struct CursorParams {
     /// The file declares or imports a callable named `random`, which `random(..)` may then
     /// run instead of the draw ([`crate::v2::temp_bindings::UserDrawGuard`]).
     user_draw: bool,
-    /// The file declares or imports a callable named `intersects` or `is_empty`, which
-    /// `x.<name>()` may then run instead of the bitflags test
+    /// The names among `intersects`, `is_empty`, `min` and `max` the file declares or imports a
+    /// callable of, one bit each, which `x.<name>(..)` may then run instead of the builtin
     /// ([`crate::v2::temp_bindings::UserFlagTestGuard`]).
-    user_flag_test: bool,
+    user_flag_test: u8,
     /// The names among `Rel` and `std::rel`'s try helpers the file may give a meaning of its
     /// own, one bit each ([`may_rebind_rel`], [`crate::v2::temp_bindings::UserRelGuard`]).
     user_rel: u8,
@@ -572,11 +572,11 @@ impl CursorParams {
 
     /// A scope whose calls may resolve to helpers another file declares (an object made from
     /// an imported template, a `pub` template): no name a guard of `temp_bindings` checks is
-    /// taken as the builtin (`random`, the bitflags tests, `Rel` and `std::rel`'s try
+    /// taken as the builtin (`random`, the bitflags tests, `min` and `max`, `Rel` and `std::rel`'s try
     /// helpers, the step tests and the other `&mut` place builtins).
     fn trust_no_builtin_name(&mut self) {
         self.user_draw = true;
-        self.user_flag_test = true;
+        self.user_flag_test = crate::v2::temp_bindings::ALL_PURE_METHODS;
         self.user_rel = crate::v2::temp_bindings::ALL_REL_NAMES;
         self.user_place = true;
     }
@@ -650,8 +650,8 @@ fn file_params(
     top.note_fns(&file_fns(file));
     let guards = FileGuards::of(file);
     top.user_draw = guards.draw;
-    let flag_test = |n: &str| crate::v2::temp_bindings::UNRESERVED_FLAG_TESTS.contains(&n);
-    top.user_flag_test = guards.flag_test || imported.iter().any(|n| flag_test(n));
+    top.user_flag_test = guards.flag_test
+        | crate::v2::temp_bindings::pure_method_bits(|m| imported.iter().any(|n| n == m));
     top.user_rel = guards.rel;
     let place = |n: &str| crate::v2::temp_bindings::PLACE_BUILTINS.contains(&n);
     top.user_place = guards.place || imported.iter().any(|n| place(n));
@@ -995,7 +995,7 @@ fn declares_callable(file: &V2File, named: impl Fn(&str) -> bool) -> bool {
 
 /// What the guards of `temp_bindings` read off `file` alone, without its imports' modules:
 /// whether it declares or imports a callable named `random`
-/// ([`crate::v2::temp_bindings::UserDrawGuard`]) or named as a bitflags test
+/// ([`crate::v2::temp_bindings::UserDrawGuard`]) or named as an unreserved pure method
 /// ([`crate::v2::temp_bindings::UserFlagTestGuard`]), and the names among `Rel` and the
 /// `std::rel` try helpers it may give a meaning of its own ([`may_rebind_rel`]), and whether it
 /// declares or imports one named as a builtin whose `&mut` place it trusts by name
@@ -1005,14 +1005,13 @@ fn declares_callable(file: &V2File, named: impl Fn(&str) -> bool) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileGuards {
     draw: bool,
-    flag_test: bool,
+    flag_test: u8,
     rel: u8,
     place: bool,
 }
 
 impl FileGuards {
     pub(crate) fn of(file: &V2File) -> Self {
-        let flag_test = |n: &str| crate::v2::temp_bindings::UNRESERVED_FLAG_TESTS.contains(&n);
         let place = |n: &str| crate::v2::temp_bindings::PLACE_BUILTINS.contains(&n);
         // A glob of a module outside `std` may bind any of the names (`std` is the bundled
         // modules' alone, and binds none of them).
@@ -1027,7 +1026,9 @@ impl FileGuards {
         };
         Self {
             draw: declares_callable(file, |n| n == "random") || glob,
-            flag_test: declares_callable(file, flag_test) || extern_fn(&flag_test) || glob,
+            flag_test: crate::v2::temp_bindings::pure_method_bits(|m| {
+                declares_callable(file, |n| n == m) || extern_fn(&|n| n == m) || glob
+            }),
             rel: may_rebind_rel(file),
             place: declares_callable(file, place) || extern_fn(&place) || glob,
         }
@@ -2090,7 +2091,7 @@ pub(crate) fn mentions_first(e: &V2Expr) -> bool {
 }
 
 /// What `SetToNext::..first()` takes, for the message refusing another use of it.
-pub(crate) const FIRST_USES: &str = "'SetToNext::..first()' is an 'Option<Object>': bind it ('if let Some(o) = ..first() { .. }', 'let Some(o) = ..first() else { .. };', 'let o = ..first()?;'), or test it with '.is_some()' / '.is_none()' as the first operand of an 'if' condition, a 'return' value, a 'let' initializer or an expression statement (a later operand would start the search after the ones before it: write a 'let' chain, 'if a && let Some(o) = ..first() { .. }')";
+pub(crate) const FIRST_USES: &str = "'SetToNext::..first()' is an 'Option<Object>': bind it ('if let Some(o) = ..first() { .. }', 'let Some(o) = ..first() else { .. };', 'let o = ..first()?;'), or test it with '.is_some()' / '.is_none()' as the first operand of an 'if' or 'while' condition, a 'return' value, a 'let' initializer or an expression statement (a later operand would start the search after the ones before it: write a 'let' chain, 'if a && let Some(o) = ..first() { .. }')";
 
 /// `let [mut] o[: Object] = P?;`, `P` an [`object_option`] (`SetToNext::X(..).first()` or
 /// `CreateObject::new(..)..spawn()`): the handle's name and whether it is mutable
@@ -2776,7 +2777,7 @@ fn expand_cursor_targets(
         if let Some(at) = stray {
             return Err(Error::at(
                 at,
-                "'.on(o)' moves the cursor before its whole statement: write it on the primitive of an expression statement, 'let _ =', an 'if's whole condition or a 'return's value (under '!' or '?'), or move the cursor first ('stack_obj = o;')",
+                "'.on(o)' moves the cursor before its whole statement: write it on the primitive of an expression statement, 'let _ =', an 'if' or 'while' test's whole condition or a 'return's value (under '!' or '?'), or move the cursor first ('stack_obj = o;')",
             ));
         }
         if let Some((_, h, _)) = handle_let(&s) {
@@ -3187,6 +3188,120 @@ fn check_stack_obj_arg(
     Ok(())
 }
 
+/// Rewrites each `while` of `list` (not of the lists nested in it) whose test needs a
+/// statement before it, as an `if` does, to the loop it stands for (v3.3 Wave 9C-1):
+/// `['l:] while C { B }` is `['l:] loop { if !C { break; } B }`, whose `if` the passes after
+/// this one take as any other. The test is a `.on(o)` primitive (under `!`), which moves the
+/// cursor first ([`expand_cursor_targets`]), or has a `SetToNext::..first()` test as its first
+/// operand, which starts the search first ([`expand_first_finds`]). The statement then runs
+/// before each test, as the loop's first statement, after a `continue` too, which is what the
+/// `loop` spelling runs. `!C` drops a leading `!` and flips a `first()` test (`.is_some()` /
+/// `.is_none()`), so it is the `if` that loop is written with. A `cancel_on_abort` loop is
+/// left as it is.
+fn expand_staged_while_heads(list: &mut [V2Stmt], moving_fns: &MovingFns) {
+    for s in list.iter_mut() {
+        let V2Stmt::While {
+            span,
+            cond,
+            cancel_on_abort: false,
+            body,
+            ..
+        } = s
+        else {
+            continue;
+        };
+        if !staged_head(cond, moving_fns) {
+            continue;
+        }
+        let span = *span;
+        let test = std::mem::replace(cond, V2Expr::Bool(span, true));
+        body.insert(
+            0,
+            V2Stmt::If {
+                span,
+                cond: negate_head(test),
+                then_body: vec![V2Stmt::Break { span, label: None }],
+                else_body: Vec::new(),
+            },
+        );
+    }
+}
+
+/// Whether a `while` test needs a statement before it ([`expand_staged_while_heads`]).
+fn staged_head(cond: &V2Expr, moving_fns: &MovingFns) -> bool {
+    let mut on = cond;
+    while let V2Expr::Unary {
+        op: crate::v2::ast::V2UnaryOp::Not,
+        inner,
+        ..
+    } = on
+    {
+        on = inner;
+    }
+    let mut cur = on;
+    while let V2Expr::MethodCall { receiver, .. } = cur {
+        if is_on_step(cur, moving_fns) {
+            return targets_by_name(on);
+        }
+        cur = receiver;
+    }
+    let mut first = cond;
+    loop {
+        match first {
+            V2Expr::Unary {
+                op: crate::v2::ast::V2UnaryOp::Not,
+                inner,
+                ..
+            }
+            | V2Expr::Unsafe { inner, .. } => first = inner,
+            V2Expr::Binary {
+                op: V2BinOp::And | V2BinOp::Or,
+                lhs,
+                ..
+            } => first = lhs,
+            _ => break,
+        }
+    }
+    first_test(first)
+}
+
+/// Whether `e` is `SetToNext::..first().is_some()` / `.is_none()`.
+fn first_test(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::MethodCall { receiver, method, args, type_args, .. }
+        if args.is_empty()
+            && type_args.is_empty()
+            && matches!(method.as_str(), "is_some" | "is_none")
+            && first_find(receiver).is_some())
+}
+
+/// `!cond` for [`expand_staged_while_heads`]: a leading `!` dropped, a `first()` test
+/// flipped, any other test under `!`.
+fn negate_head(mut cond: V2Expr) -> V2Expr {
+    if first_test(&cond)
+        && let V2Expr::MethodCall { method, .. } = &mut cond
+    {
+        let flipped = if method == "is_some" {
+            "is_none"
+        } else {
+            "is_some"
+        };
+        flipped.clone_into(method);
+        return cond;
+    }
+    match cond {
+        V2Expr::Unary {
+            op: crate::v2::ast::V2UnaryOp::Not,
+            inner,
+            ..
+        } => *inner,
+        other => V2Expr::Unary {
+            span: other.span(),
+            op: crate::v2::ast::V2UnaryOp::Not,
+            inner: Box::new(other),
+        },
+    }
+}
+
 /// Rewrites the handles bound in `list` and in every list nested in it. `outer` names the
 /// handles of the enclosing lists bound before it.
 ///
@@ -3204,6 +3319,7 @@ fn desugar_block(
     live_after: &BTreeSet<String>,
     after: Observers,
 ) -> Result<()> {
+    expand_staged_while_heads(list, moving_fns);
     crate::v2::temp_bindings::expand_temp_bindings(list)?;
     crate::v2::temp_args::expand_staged_temps(list)?;
     expand_first_finds(list, callees.try_exit)?;

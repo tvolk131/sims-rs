@@ -4,6 +4,14 @@
 //! own lowering: a draw into a fresh local, then an assignment (with an assignment's rules, a
 //! motive's clamp among them).
 //!
+//! The offset draw `place = random(n) + c;` / `let x = random(n) - c;` (v3.3 Wave 9C-1), with `c`
+//! an operand that does not read the place, lowers as the draw straight into the place
+//! and then `place += c` (`-=`), with no scratch local: the draw lands in a word nothing reads
+//! before the add, and `c` reads the same word before or after it. `c` is read after the
+//! draw's store, so it is one whose read can neither fault nor run a node (a literal, a file
+//! constant, a local or `temp[N]`): an attribute past the object's count, read there, would
+//! fault with the draw already in the place.
+//!
 //! `random` never fails: the Random Number node draws or faults (a zero range) and never takes
 //! its false branch (`crates/sims-vm/src/primitives/random.rs`), so `random(..)?` and `random`
 //! as a condition are refused ([`RANDOM_NEVER_FAILS`]).
@@ -169,6 +177,101 @@ impl<'a> TreeLowerer<'a> {
             },
         );
         self.lower_random_draw(&V2Expr::Ident(span, name.to_owned()), draw)?;
+        Ok(true)
+    }
+
+    /// `random(n) + c` / `random(n) - c`: the draw, the store operator and `c`, where `n` is a
+    /// plain range and `c` an `i16` read safely after a store
+    /// ([`Self::after_store_operand`]: a literal, a file constant, a local or `temp[N]`).
+    /// Nothing is emitted.
+    fn builtin_random_offset<'e>(
+        &mut self,
+        value: &'e V2Expr,
+    ) -> Result<Option<(RandomValue<'e>, V2AssignOp, &'e V2Expr)>> {
+        let V2Expr::Binary { lhs, op, rhs, .. } = value else {
+            return Ok(None);
+        };
+        let op = match op {
+            V2BinOp::Add => V2AssignOp::Add,
+            V2BinOp::Sub => V2AssignOp::Sub,
+            _ => return Ok(None),
+        };
+        let Some(draw) = self.builtin_random_value(lhs)? else {
+            return Ok(None);
+        };
+        // `c` is read after the draw has stored into the place, so a read that could fault
+        // (or run a node) there would leave the draw behind where the value's lowering leaves
+        // the place as it was.
+        if !self.plain_range(&draw) || !self.after_store_operand(rhs)? {
+            return Ok(None);
+        }
+        Ok(Some((draw, op, rhs)))
+    }
+
+    /// `let name[: i16] = random(n) + c;` (or `- c`): the draw into `name`
+    /// ([`Self::lower_random_let`]), then `name += c`. `Ok(false)` (nothing emitted) for the
+    /// value's own lowering: no such value, or a `c` that reads the `name` the binding shadows.
+    pub(super) fn lower_random_offset_let(
+        &mut self,
+        span: Span,
+        name: &str,
+        ty: Option<&V2Type>,
+        slot: Option<u8>,
+        init: &V2Expr,
+    ) -> Result<bool> {
+        let Some((draw, op, offset)) = self.builtin_random_offset(init)? else {
+            return Ok(false);
+        };
+        if plain_random_range_reads(offset, name)
+            || !self.lower_random_let(span, name, ty, slot, &draw)?
+        {
+            return Ok(false);
+        }
+        self.lower_desugared_stmt(&V2Stmt::Assign {
+            span,
+            target: V2Expr::Ident(span, name.to_owned()),
+            op,
+            value: offset.clone(),
+            pad4: None,
+        })?;
+        Ok(true)
+    }
+
+    /// `target = random(n) + c;` (or `- c`) after the assignment's own checks: the draw into
+    /// `target` (an `i16` local or `temp[0..=7]`, as [`Self::lower_random_assign`] takes),
+    /// then `target += c`, where `c` does not read the target's binding. `Ok(false)` (nothing
+    /// emitted) for the value's own lowering.
+    pub(in crate::v2::lower) fn lower_random_offset_assign(
+        &mut self,
+        target: &V2Expr,
+        op: V2AssignOp,
+        value: &V2Expr,
+    ) -> Result<bool> {
+        if op != V2AssignOp::Set {
+            return Ok(false);
+        }
+        let root = match target {
+            V2Expr::Ident(_, n) => n,
+            V2Expr::Index { base, .. } => match base.as_ref() {
+                V2Expr::Ident(_, b) => b,
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        let Some((draw, add, offset)) = self.builtin_random_offset(value)? else {
+            return Ok(false);
+        };
+        if plain_random_range_reads(offset, root) || !self.random_draws_into(target) {
+            return Ok(false);
+        }
+        self.lower_random_draw(target, &draw)?;
+        self.lower_desugared_stmt(&V2Stmt::Assign {
+            span: value.span(),
+            target: target.clone(),
+            op: add,
+            value: offset.clone(),
+            pad4: None,
+        })?;
         Ok(true)
     }
 }
