@@ -13753,7 +13753,8 @@ through their public interfaces only; the simulation never depends on it.
       mean; about 15% at 1728×1117), the overall p95 about 1 ms lower;
       plain pans unchanged. Many first draws in hover pans still miss
       (the cutaway mask moves with the view, the clock changes objects;
-      #954 patches the cutaway case, Batch 75).
+      #954 patches the cutaway case, Batch 75, and #964 the clock case,
+      Batch 76).
     - **Dropped (measured noise):** avoiding the HUD's `Frame::draw`
       during pans (about 0.25 ms of a 2.6 ms render). Skipping the
       restore under opaque panel pixels saves nothing; a HUD cache keyed
@@ -13947,8 +13948,8 @@ through their public interfaces only; the simulation never depends on it.
       (`RedrawPacer` has no bug).
     - **Left:** a frame whose objects the clock moved still misses (1–17%
       of pan frames; scrolling with the old objects and patching would
-      take it), and the rayon spin, about 13% of panning CPU (#958
-      removed it).
+      take it; Batch 76, #964, closed: it patches, then scrolls), and the
+      rayon spin, about 13% of panning CPU (#958 removed it).
   - **`.antics` v3.3 Wave 8B-1: control-flow cleanup (#955,
     `705197f6f`,
     `docs/decisions/20261210-antics-v3-3-wave8b1-control-flow-cleanup.md`):**
@@ -14108,8 +14109,227 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
     and the open-pack save slot key `open-pack:v8:` are unchanged across
     the batch.
+- **Done (Batch 76 — Roadmap Batch 75, Boot and Lot Load Perf, Pans That Patch the Objects the Clock Moved, and `.antics` v3.3 Waves 9A-1, 9B-1 and 8D: Wider In-Place `if` Values, `while let` over Finds and Proven `else` Drops, #960–#965):**
+  - **Roadmap Batch 75 (#960, `847878f6f`; no ADR):** the Batch 75 entry
+    above.
+  - **Batch-wide bounds:** the `.antics` compiler waves (#961, #963)
+    change no IFF, WAV, PACK entry or `.air` line in `v108-8c2` `beh`,
+    `strict` or the open pack; `check-corpus` stays at 0 failures with
+    the warning counts unchanged, and the open-pack specs pass 515 / 515.
+    The lift wave (#965) relifts all 1,191 objects v108-8c2 → v109-8d,
+    keeping behavioral at 26,206 / 26,206 proven (2,395 identical,
+    23,811 equivalent; 0 inconclusive, omitted or different) and strict
+    at 24,278 identical, 1,917 equivalent, 10 inconclusive, 1 omitted and
+    0 different; `check-corpus` at 0 failures, 0 unformatted files, 0
+    lint errors and 0 `lint --fix` changes; 0 per-file idiom floor
+    regressions in either mode; and the open pack byte-identical (93
+    files, 0 `verify` violations). The engine PRs keep lots 5 and 7's
+    headless PNGs bit-exact and the strict sim pins passing (#962), and
+    pixels, depth, IDs, pen, drawn rectangles, `Stats` and
+    `Game::under` bit for bit an uncached pass (#964). None of the five
+    adds Rust `unsafe`.
+  - **`.antics` v3.3 Wave 9A-1: wider in-place `if` values; `Inventory`
+    builder and engine words surveyed (#961, `abc8fb55f`,
+    `docs/decisions/20261211-antics-v3-3-wave9a1-inventory-if-expr-words.md`):**
+    - `place op= if c { a } else { b };` (and `= match`) stores each
+      value straight into the place, with no `__ifv` copy, for two more
+      kinds of place: the running object's own `my.data[N]` below 64
+      except words 2, 3 and 11 (they trap on a changed value) and 25 (the
+      lockout, whose resolve wakes the object), read on the canonical
+      cell; and `bool`, enum and bitflags places (v2.21 took only
+      `i16`). On the new places a folded test or a constant `match`
+      scrutinee keeps the scratch form, so a staging cannot empty a
+      tree's frame and send the whole object back to copies; v2.21's
+      `i16` places lower as before. Other objects' words (including
+      `self` in a tree a Sim runs), person words, motives, globals, `/=`,
+      `%=`, flag operations, a call or block in the test or a value, and
+      `copy_staging` keep the scratch copy.
+    - Measured by rewriting every one-assign `if` / `else` chain to the
+      expression form: same bytes 35 → 86 of 1,572 behavioral sites and
+      1 → 2 of 1,249 strict. The rest have a call in the test or a value
+      (about 680), store to another object's word (about 480) or keep an
+      observable copy (about 270). A prototype taking every direct place
+      reached 180 and was dropped: stores to the stack object, the Sim
+      and motives can trap.
+    - **Known limits (shared with v2.21):** a Run Tree By Name call in
+      mode 0 onto a caller with fewer attributes or data words traps on
+      the store in either form (now also for `bool`, enum and bitflags
+      attributes and the data words); the fallback when a layout turns
+      out observable is object-wide (no corpus object changes).
+    - **Discarded / nothing named:** a typed `Inventory` builder (3,447
+      behavioral and 3,485 strict Manage Inventory sites; none sets only
+      the bits its operation reads, so a byte-exact spelling would name
+      fields the call never reads); names for person words 9, 28, 35,
+      59, 66 and 74 and `global[31]` (no single meaning in `sims-vm`;
+      person 58 and 65 and data 1, 11 and 29 are already `age`,
+      `gender_kind`, `facing`, `id` and `room`, whose raw sites are
+      lifter typing); `while` false-edge reads (4 sites, none reads a
+      binding); a compiler cast form for `let` + `op=` on an enum
+      (already builds; lifter work). One Sol round's findings fixed with
+      tests (a folded-test regression, a folded `match` that staged,
+      data words 25 and 64–71).
+  - **Boot and lot load: a kept directory table, a link work queue, lot
+    prices read once (#962, `b051c19a3`,
+    `docs/decisions/20261211-boot-and-load-perf.md`):**
+    - `sims-content`'s `Directory` keeps its file table (a
+      `OnceLock<Table>`, dropped when a name is added); `files_by_key`
+      reads it, filters by suffix and borrows the names. One-pass walks
+      (`list`, `list_all`, `list_with_dir_keys`) still build a fresh
+      table and keep nothing; `Entry::resource` replaces five copies of
+      one match.
+    - `sims-vm`'s program link runs `load_libraries` on
+      `map_on_threads`, a work queue of up to eight threads, instead of
+      fixed per-thread chunks (the thread holding the global library
+      finished last). Results keep input order, so the libraries and
+      the first error reported are the same.
+    - `LotPrices` is read once per install cache, lazily at the first
+      lot entry, and carried by `StoreRuntime` and `CachedTransition`
+      next to `surfaces`; `evict` reuses the booted lot's prices. A warm
+      cache now keeps the prices as it keeps the index and catalog (an
+      install edited after the first entry needs the cache loaded
+      again; the splice tests assert price parity). Uncached `evict`
+      reads the prices before it can return `LotUnoccupied` (same
+      results).
+    - Measured (interleaved medians, shared machine): avatar registry
+      102.2 → 70.2 ms (−31%), ordered wardrobe 89.2 → 62.7 ms (−30%),
+      program link 68.9 → 57.0 ms (−17%); cached lot entry on lot 5 on
+      the final code 76.1 → 55.3 ms (base house) and 63.8 → 41.2 ms
+      (saved lot); headless boot of lots 5 and 7 −8% before review
+      (359.6 → 329.7 and 335.5 → 307.5 ms) and −5–6% on the final code
+      under heavier load. One Sol round's findings fixed.
+    - **Discarded:** building every directory's table as names are added
+      (the surfaces scan 2.7 ms slower, footstep floors 12.7 → 15.3 ms),
+      a lazy table that is not kept (lost most of the win), and decoding
+      animations on a parallel map (58 → 66 ms).
+    - **Left (outside these crates):** dropping `Game` at exit (55–65 ms
+      of a headless run, `sims-game`); the first boot still reading the
+      floor categories once more through `boot_preloaded` (needs
+      `sims-game` and `sims-ui` / `sims-sim` test literals to change);
+      `save_and_leave_lot` still computing prices from `install_root`
+      (public API).
+  - **`.antics` v3.3 Wave 9B-1: `while let` over `find_best_object`;
+    cursor effects, sprite flags and event sinks surveyed (#963,
+    `862d02f33`,
+    `docs/decisions/20261211-antics-v3-3-wave9b1-cursor-effects-sprite-flags.md`):**
+    - `while let Some(p) = init { body }` is a parser desugar to
+      `loop { let Some(p) = init else { break; }; body }`, so every later
+      pass reads the spelled-out loop. With `Some(o: Object)`, `init`
+      must leave the object it finds in the cursor
+      (`find_best_object(..)`, `CreateObject::..spawn()`,
+      `SetToNext::..first()`); a walk's `.step()` is refused (a walk is
+      `for o in SetToNext::..`). `Some(mut ..)`, `Some(_)`, tuple
+      patterns, labels (`continue` runs `init` again) and `#[stack_obj]`
+      behave as on the spelled-out loop; `p` goes out of scope after the
+      loop; only `let`, a pattern and `=` open the form. Refused, each
+      with an error naming the fix: a second `&&` / `||` link, a
+      `try_lock` guard, `cancel_on_abort`, and a pattern other than
+      `Some(..)`. The loop is spanned at its `let`, so `while_true` stays
+      quiet.
+    - Prototype (no corpus file rewritten): 34 of the 37 behavioral
+      `find_best_object` loops build the same bytes; the other 3 are
+      refused soundly (a call that reads the cursor sits between the
+      head and a nested read). Renaming the reads in find loops with no
+      other producer adds 4 behavioral and 41 of 80 strict loops.
+    - **Discarded:** callee cursor-effect signatures (`sims-vm` copies
+      the caller's stack object into a new frame and `pop_frame` drops
+      it, so a call never moves its caller's cursor; none of the 2,560
+      behavioral `let x = unsafe { stack_obj };` reads follows a tree
+      call); an event-sink Animate (the raw Animates without flag 0x20
+      sit in trees that declare no arguments, so the event store to
+      parameter 0 fails with native error 8, and a sink form would need
+      a dead-byte pad). **Skipped:** nested `#[temp(k)]` re-binding (4–5
+      sites; needs a scope model for registers).
+    - **No compiler gap:** the 135 behavioral (511 strict)
+      `scope(27, 0)` sprite-flag sites; a `#[temp(0)] let mut index`
+      with `obj.sprite_flags[index]` (or `obj.sprite_flags[temp[0]]`)
+      builds the raw blocks' bytes, so the rewrite is the lift's.
+      `unused_label` offers no fix on `'l: while let` (lint follow-up).
+      One Sol round's four findings fixed with tests.
+  - **`sims-render`: a pan patches the objects the clock moved, then
+    scrolls (#964, `f2d29f15f`,
+    `docs/decisions/20261211-scroll-plus-patch-moving-objects.md`):**
+    - When a frame would scroll but the clock has moved, stepped or
+      restacked an object since the cached surface was drawn, `LotCache`
+      first patches the surface to the current objects at its own camera
+      (`paint_lot_patched` with the surface's marks, cutaway mask and
+      `Before::Tail`), then takes the existing scroll and the remask and
+      marks patches; the hit is `CacheHit::Patch`. No command or
+      rectangle is translated between cameras. `LotKey` keeps the
+      level-1 wall openings it was drawn with (`wall_openings0`), so a
+      frame whose openings changed (a moved door) still misses; floor
+      shadows stay checked by `shadows_ok`. Phase changes, jumps too far
+      to scroll, shadow changes and same-origin (Tier 1) changes behave
+      as before.
+    - Measured (headless census on lots 5 and 7, unpaused Live Mode, 480
+      frames a case): full misses 6–16 → 0–1 per 480 pan frames (the one
+      left appears only where the camera stood at its scroll limit; not
+      investigated); mean CPU a frame 2.83 → 2.44 ms over 64 runs, and on
+      lot 5 over 32 runs 3.59 → 2.91 ms CPU, 3.29 → 2.93 ms wall, p95 6.20
+      → 5.99 ms, p99 10.36 → 9.78 ms. A patch-then-scroll frame costs
+      3.3–5.2 ms where its miss cost 6.8–9.3 ms at 1024×768 (4.2–7.5 vs
+      10–14 ms at 1728×1117), more than a plain scroll (2–4 ms), since it
+      generates the commands at both origins. `sims-game`'s live-pan test
+      keeps 39–40 of 40 frames (36–39 before). One Sol round found no
+      correctness bug; its gap (nothing exercised the openings check)
+      became the moved-doors test.
+    - **What would reopen it:** a profile where the second command
+      generation matters (sharing one means translating commands between
+      origins, avoided on purpose); object changes that also change
+      level-1 openings or floor shadows turning out common in pans
+      (`Before::All` would cover them); scroll-phase misses, now most of
+      the remaining pan misses.
+  - **`.antics` v3.3 Wave 8D: empty `while` heads, `match` chains with
+    comments, proven `else` drops (#965, `71c376345`,
+    `docs/decisions/20261211-antics-v3-3-wave8d-while-match-and-sprite-flags.md`):**
+    - `manual_while`: a loop holding only its `if c { break; }` becomes
+      `while !c {}` (same bytes; one object in each mode).
+    - `collapsible_if_chain`: a chain whose bodies hold comments becomes
+      a `match` where the replacement writes every replaced comment
+      again, in order (`propose_keeping_comments`; `syntax::comments`
+      nests `/* */` as the lexer does): 4 behavioral files, 1 strict.
+    - Behavioral `else` drops: `final_common_tails` runs proven rounds
+      that apply the lint's `redundant_else` fixes where the tree's
+      per-tree proof holds and no gated rule reports more, then take the
+      hoists and joins the drops expose, until nothing changes;
+      `floored_elses` keeps a tree's `else`s where the drops would cost
+      it an idiom floor (a merged hoist losing an `.on(o)`, for one).
+      `redundant_else` 164 → 2 behavioral; strict stays byte-checked
+      (29).
+    - The inline-selector fold leaves an `if` that its parent joins as
+      `&&` (`collapsible_duplicate_else`): #961's wider in-place form had
+      let the fold take one such site and cost a logic-test floor in
+      both modes.
+    - v108-8c2 → v109-8d: `match` 2,750 → 2,756 behavioral / 705 → 706
+      strict; `loop {` 7,987 → 7,986 / 6,445 → 6,444; `= if` values 297
+      → 311 / 25 → 25 (the base predates #961); 106 behavioral and 2
+      strict files changed. One Sol round's three findings fixed with
+      tests.
+    - **Left:** 58 behavioral and 37 strict head-break loops (`.on(o)`
+      in a `while` test, 28 per mode, and an `Option<Object>` `first()`
+      head, 7 behavioral, are compiler refusals; `a && b` tests, 22 / 8,
+      need De Morgan, refused by the 7H-2 rule; tail breaks are
+      do-whiles); 109 behavioral `if` / `else if` chains of three or
+      more arms (40 on an orientation enum the compiler does not know and
+      about 16 with `library_consts::G*` patterns, which its `match`
+      refuses; 23 with a dead duplicate arm, which must stay a chain; 6
+      testing expressions, which need match guards; 4 trailing
+      compiler-blocked arms; 6 whose `match` builds other bytes; and 4
+      `x == a || x == b` arms, held because an or-pattern drops the
+      logic-test floor, a floors decision for the coordinator); the 135
+      behavioral `scope(27, 0)` sites in 28 raw blocks of 6 objects (a
+      typed build declares too few locals, `plan.air_fallback` drops
+      wave 3 for the whole tree and its tests go raw; needs a
+      statement-level locals fallback in the ladder); 2 behavioral
+      `redundant_else` sites (one floor-gated, one not kept) and the 29
+      strict; the 2 `if c { return false; } true` sites (both test
+      `!a && !b`: De Morgan); and the 3 `} else if` stores (need a
+      literal or `#[temp(N)]` pattern in `let Some(..)`, compiler).
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
+    and the open-pack save slot key `open-pack:v8:` are unchanged across
+    the batch.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–75):**
+  - **Closed parity waves (Batches 46–76):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -14439,6 +14659,23 @@ through their public interfaces only; the simulation never depends on it.
       back-edge rule (#957) written by the lift with raw Animates as
       `event_local` (#959: 198 behavioral / 109 strict walks): all
       landed.
+    - **Batch 76:** a pan whose objects the clock moved patches the
+      cached surface at its own camera and then scrolls, instead of
+      repainting whole (#964: full misses 6–16 → 0–1 per 480 pan frames
+      on lots 5 and 7, panning CPU 3.59 → 2.91 ms a frame on lot 5); boot
+      and lot load keep a directory's file table, link the libraries on a
+      work queue and read lot prices once (#962: avatar registry −31%,
+      program link −17%, cached lot entry −27% to −35%, headless boot
+      −5–8%); and `.antics` v3.3's next waves: wider in-place `if` values
+      in the compiler (#961: own data words and `bool`, enum and bitflags
+      places; 35 → 86 of 1,572 behavioral sites build the same bytes),
+      `while let` over `find_best_object` (#963: 34 of 37 behavioral find
+      loops) with callee cursor effects, event-sink Animates and a typed
+      `Inventory` builder surveyed and dropped, and the lift's empty
+      `while` heads, comment-keeping `match` chains and proven behavioral
+      `else` drops (#965: `redundant_else` 164 → 2), relifting all 1,191
+      objects v108-8c2 → v109-8d with behavioral parity held at 26,206 /
+      26,206 proven: all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -14614,8 +14851,9 @@ through their public interfaces only; the simulation never depends on it.
         `object_version` was released from `UNPROPOSED_OBJECT_WORDS`
         and is written by the lift (Batch 72, #931, closed).
       - **Language:** `match` on an `Option` and `while let Some(v)`
-        (helpers and trees), and `if !helper()` on a helper inlined in
-        its loop form testing the flag instead of four nodes (#921).
+        (helpers and trees; `while let` landed in Batch 76, #963, as a
+        one-link parser desugar), and `if !helper()` on a helper inlined
+        in its loop form testing the flag instead of four nodes (#921).
       - **Compiler and verifier:** drop a Sim tree's entry save when no
         raw op may read it, or prove an `Expression`'s scratch-pointer
         state dead before the next reader overwrites it, so the 190
@@ -14708,7 +14946,9 @@ through their public interfaces only; the simulation never depends on it.
         branch written once never builds the same bytes, #936);
         `Option<Object>` locals (no `None` object word, and every read or
         step would need an unwrap, #939) and `while let Some(o) =
-        ..first()` (a walk is `for o in SetToNext::..`, #939);
+        ..first()` (a walk is `for o in SetToNext::..`, #939; #963's
+        general `while let`, Batch 76, takes `first()` but refuses a
+        walk's `.step()`);
         interpolating on every read in the MP3 cursor, a separate
         cross-patch decoded cache and cloning `Pcm` out of the cache
         (#938).
@@ -14748,8 +14988,9 @@ through their public interfaces only; the simulation never depends on it.
         binding used past the very next statement, and commutes of
         non-constant initializations (#940).
       - **Compiler and lint:** `while` `let` chains (#935; the corpus
-        needs none); a chain whose arms both leave and whose `else`
-        declares keeps a label `unused_label` reports (#935); other
+        needs none; #963's `while let`, Batch 76, refuses a second
+        link); a chain whose arms both leave and whose `else` declares
+        keeps a label `unused_label` reports (#935); other
         read-only builder chains, each needing `sims-vm` to show its
         primitive leaves the runner as it was (#935; only `SetToNext`
         audited); a byte-verified lint proposal of `first()` for a
@@ -14802,9 +15043,9 @@ through their public interfaces only; the simulation never depends on it.
         2,048 edits is exact but slow, and many first draws in hover pans
         still miss on the moving cutaway mask and the running clock
         (#949; Batch 75, #954, patches a cutaway change under a scroll,
-        and frames whose objects the clock moved still miss); up to four
-        Tier-2 surfaces (about 15 MB each at
-        1728×1117) if memory pressure shows at large windows (#946).
+        and Batch 76, #964, the objects the clock moved, closed); up to
+        four Tier-2 surfaces (about 15 MB each at 1728×1117) if memory
+        pressure shows at large windows (#946).
         `LOW_WATER` trades about 20 ms of the ring's lowest level for
         three quarters fewer wakes; an underrun report (very large
         device chunks, a stall over about 150 ms) would reopen it (#949).
@@ -14825,33 +15066,87 @@ through their public interfaces only; the simulation never depends on it.
         cached band count (#958).
       - **Compiler:** `x = if c { a } else { b };` storing each arm in
         place instead of through a scratch local (3 of 112 sample sites
-        build the same bytes today), and a cast form so a `let` + `op=`
-        fold can take an enum operand (#955); a `#[temp(k)]` binding
-        inside the range of another of the same register ("bound
-        again", 4 sites by #952's count, 5 in #956's census); an
-        event-sink Animate form that keeps the tree's declared argument
-        count, for the 14 raw Animates per mode without flag `0x20`
-        (#957); false-edge reads in `while` loops (#953).
+        build the same bytes today; Batch 76, #961, widened it to own
+        data words and `bool`, enum and bitflags places, 35 → 86 of 1,572
+        behavioral sites; calls, other objects' words and observable
+        copies keep the scratch), and a cast form so a `let` + `op=`
+        fold can take an enum operand (#955; #961: it already builds,
+        lifter work); a `#[temp(k)]` binding inside the range of another
+        of the same register ("bound again", 4 sites by #952's count, 5
+        in #956's census; #963 skipped it: it needs a scope model for
+        registers); an event-sink Animate form that keeps the tree's
+        declared argument count, for the 14 raw Animates per mode without
+        flag `0x20` (#957; #963 dropped it: those trees declare no
+        arguments, so there is no parameter 0); false-edge reads in
+        `while` loops (#953; #961 dropped it: 4 sites, none reads a
+        binding).
       - **Lift and lint:** the trees whose raw Animates the floor gate
         keeps raw (a floor that weighs a raw block's content is the
         coordinator's call), the other structural raw blocks, the
         `unsafe { stack_obj = .. }` cursor stores (the `self.id` cluster
         is call-argument ABI) and the `let obj: Object = unsafe {
         stack_obj };` reads after a call that moved the cursor (needs the
-        callee's cursor effect in the library signatures), and the 12
-        unflagged walks (#959); 164 behavioral and 29 strict
-        `redundant_else` sites that build other bytes flattened, and a
-        per-tree behavioral proof of `!c` for `if c { return false; }
-        true` (not tried, #955); stores tested in an `} else if` header
-        (3 sites, #952).
+        callee's cursor effect in the library signatures; Batch 76, #963,
+        closed: a call never moves its caller's cursor, and none of the
+        2,560 behavioral reads follows one), and the 12 unflagged walks
+        (#959); 164 behavioral and 29 strict `redundant_else` sites that
+        build other bytes flattened (#965: behavioral 164 → 2 by proven
+        drops; the strict 29 stay byte-checked), and a per-tree
+        behavioral proof of `!c` for `if c { return false; } true` (not
+        tried, #955; #965: both sites test `!a && !b`, so De Morgan); stores
+        tested in an `} else if` header (3 sites, #952; #965: they need a
+        literal or `#[temp(N)]` pattern in `let Some(..)`, compiler).
       - **Engine:** pan frames whose objects the clock moved still miss
         (1–17% of pan frames; scroll with the old objects, then patch,
-        #954); the 0.5 ms Metal upload a frame (zero-copy needs a
+        #954; Batch 76, #964, closed: 6–16 → 0–1 misses per 480 pan
+        frames); the 0.5 ms Metal upload a frame (zero-copy needs a
         page-aligned canvas and `unsafe` outside `metal.rs`, #954); a
         faster `Pass::People` rasterizer (0.25–0.3 ms a frame at high
         bit-exact risk) and the boot time outside `sims-render` /
         `sims-game` (`sims-vm` library load, string tables, archive scans,
-        `enter_lot`, #958).
+        `enter_lot`, #958; Batch 76, #962, sped up the program link,
+        −17%, and reads lot prices once, cached entry −27% to −35%).
+    - **Queued from Batch 76's ADRs and PRs:**
+      - **Not to re-attempt (measured, unsound or not worth it):** a
+        typed `Inventory` builder (no site sets only the bits its
+        operation reads), in-place `if` values for every direct place
+        (stores to the stack object, the Sim and motives can trap), and
+        names for person words 9, 28, 35, 59, 66 and 74 and `global[31]`
+        (#961); callee cursor-effect signatures (a call never moves its
+        caller's cursor) and an event-sink Animate for the trees with no
+        arguments (no parameter 0; it would need a dead-byte pad, #963);
+        building every directory's table eagerly, a lazy table that is
+        not kept, and decoding animations on a parallel map (#962).
+      - **Compiler:** `.on(o)` in a `while` test (28 head-break loops per
+        mode) and an `Option<Object>` `first()` in a `while` head (7
+        behavioral); `match` on the unknown orientation enum and
+        `library_consts::G*` patterns (about 56 behavioral chains); match
+        guards (6 chains); a literal or `#[temp(N)]` pattern in
+        `let Some(..)` (the 3 `} else if` stores, #965); nested
+        `#[temp(k)]` re-binding, which needs a scope model for registers
+        (4–5 sites, #963); calls in an in-place `if` value (about 680
+        behavioral sites; the trial lowering does not restore every
+        fact, and a call may move the cursor, #961).
+      - **Lift:** write `while let Some(o: Object) =
+        find_best_object(f)` for the 34 behavioral find loops that build
+        the same bytes and, byte-checked, the renamed ones (4 behavioral,
+        41 strict, #963); a statement-level locals fallback in the ladder
+        (restore wave 3 for every statement but the one that needs the
+        locals), so the 135 behavioral `scope(27, 0)` sites can take the
+        `#[temp(0)] let mut index` spelling (#963, #965); the
+        `let` + `op=` enum cast form, and typed reads of `gender_kind`
+        and `facing` in arithmetic and of a neighbor's person word 58
+        (#961).
+      - **Lint and floors:** `unused_label`'s fix on a labelled
+        `while let` (#963); whether an or-pattern arm counts as the logic
+        test it replaces, for the 4 `x == a || x == b` chains (the
+        coordinator's call, #965).
+      - **Engine:** dropping `Game` at exit (55–65 ms of a headless run,
+        `sims-game`), the first boot's second floor-category read through
+        `boot_preloaded`, and `save_and_leave_lot`'s prices from
+        `install_root` (public API, #962); the one pan miss left where the
+        camera stands at its scroll limit (not investigated) and the
+        scroll-phase misses, now most of the remaining pan misses (#964).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
