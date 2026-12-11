@@ -791,7 +791,7 @@ impl SomeBinding {
 /// `let Some(name) = init else { else_body };`: a `try_lock` guard when `init` is
 /// `place.try_lock(..)`, else a [`V2Stmt::LetSome`].
 #[inline(never)]
-fn let_some_stmt(
+pub(super) fn let_some_stmt(
     span: Span,
     binding: SomeBinding,
     init: V2Expr,
