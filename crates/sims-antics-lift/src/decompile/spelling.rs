@@ -32,6 +32,15 @@ pub(super) const POLISH_ELSE_IF_BUILDS: usize = 16;
 /// Builds [`Model::final_gated_fixes`] may spend halving each of its passes when the fixes
 /// it writes do not all build the same.
 pub(super) const POLISH_FINAL_GATED_BUILDS: usize = 16;
+/// Passes [`Model::redundant_elses`] may take: each keeps the `else`s that build the same
+/// bytes together, the next tries those its builds did not reach.
+pub(super) const REDUNDANT_ELSE_PASSES: usize = 4;
+/// Rounds of [`Model::final_tails_bytes`]: the joins, the dropped `else`s and the loops that
+/// never go round again, until a round changes nothing.
+pub(super) const FINAL_TAIL_ROUNDS: usize = 4;
+/// Builds each pass of [`Model::redundant_elses`] may spend halving the `else`s it drops when
+/// they do not all build the same (as many as `lint --fix` spends on a round).
+pub(super) const REDUNDANT_ELSE_BUILDS: usize = 32;
 
 /// The most builds [`Model::polish`] may take to find the cells and flag operations it can
 /// write by name with the same bytes.

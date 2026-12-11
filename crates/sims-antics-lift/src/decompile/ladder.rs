@@ -763,9 +763,14 @@ pub(super) fn finish_finalize_lift(
     let typed_from = text.clone();
     let (text, recompiled, checks) = model.typed_temp_calls(text, (recompiled, checks), cache);
     let text = model.with_temps_calls(text, &recompiled.iff_bytes);
-    // A call that no longer stages words before its statement may let a lint fix build that
-    // did not (the guards around it join, a comparison flips), and may show the lint a
-    // negated compare the lift keeps, which takes its `allow`.
+    // Strict: a labelled block's guard exits as `if` / `else`, each kept where the object
+    // builds the same bytes (v3.3 Wave 8B-1), after the passes that spell a guard's cursor
+    // move or temp; the fixes below tidy what it writes.
+    let text = model.same_bytes_label_blocks(text, &recompiled);
+    // A call that no longer stages words before its statement (or an `if` in a labelled
+    // block's place) may let a lint fix build that did not (the guards around it join, a
+    // comparison flips), and may show the lint a negated compare the lift keeps, which takes
+    // its `allow`.
     let text = if text == typed_from {
         text
     } else {
@@ -792,6 +797,32 @@ pub(super) fn finish_finalize_lift(
     // `let` folds (a hoist may leave `let x; if c { x = a; } else { x = b; }`).
     let before_tails = text.clone();
     let (text, recompiled, checks) = model.final_common_tails(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // What these rounds changed (v3.3 Wave 8B-1): an `else` dropped after a block that leaves
+    // may set two guards side by side with the same jump (`collapsible_guard_chain`, a build
+    // here) or end a void body in the `return;` its block ended in (`needless_return`), which
+    // the gated and late fixes take as `lint --fix` would; and a loop they leave never going round again is an `if` whose test may negate a
+    // comparison (`while c { if a == b { break; } .. }` is `if c && !(a == b) { .. }`):
+    // behavioral, each flipped where its tree's proof holds, as above. In both modes the
+    // negations kept take their `allow`, and an `allow` whose compare went is dropped.
+    let (text, recompiled, checks) = if text == before_tails {
+        (text, recompiled, checks)
+    } else {
+        let text = model.final_gated_fixes(text, &recompiled);
+        let text = model.late_lint_fixes(text, &recompiled);
+        let (text, recompiled, checks) = if model.behavioral
+            && frames::negated_comparisons(&text).len()
+                > frames::negated_comparisons(&before_tails).len()
+        {
+            model.flip_negations(text, (recompiled, checks), cache)
+        } else {
+            (text, recompiled, checks)
+        };
+        let text = model.allow_kept_negations(text);
+        (model.drop_stale_negation_allows(text), recompiled, checks)
+    };
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -841,6 +872,13 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Each handle of this object read once as a call's argument right after it, as `self.id`
+    // in that call (v3.3 Wave 8B-1): after the folds that move a read, before the contexts
+    // are narrowed.
+    let text = model.self_id_args(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each `&mut self` and `&mut` context a signature no longer needs, as `&` (v3.3 Wave
     // 7E-2): last, after every pass that drops a raw write (the contexts were declared before
     // them).
@@ -851,6 +889,8 @@ pub(super) fn finish_finalize_lift(
     // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
     // final build asks (the same bytes).
     let text = polish::with_needed_mut(&text).unwrap_or(text);
+    // Each `extern` declaration's temps note its parameters now say (v3.3 Wave 8B-1).
+    let text = polish::settled_temp_arg_notes(&text);
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.

@@ -85,6 +85,7 @@ mod slot_params;
 use quarantine::raw_register_place;
 mod raw_forms;
 mod raw_native;
+mod redundant_else;
 mod render;
 mod symbols;
 mod syntax;
@@ -307,6 +308,8 @@ pub const FRAME_NODE_WARN: usize = 200;
 pub const FRAME_LOCAL_WARN: u16 = 12;
 pub const WHILE_TRUE: &str = "while_true";
 pub const REDUNDANT_BOOL_RETURN: &str = "redundant_bool_return";
+/// `if c { ..; return; } else { B }` instead of `if c { ..; return; } B` (v3.3 Wave 8B-1).
+pub const REDUNDANT_ELSE: &str = "redundant_else";
 pub const COLLAPSIBLE_IF_CHAIN: &str = "collapsible_if_chain";
 pub const HOIST_COMMON_TAIL: &str = "hoist_common_tail";
 pub const COLLAPSIBLE_ELSE_IF: &str = "collapsible_else_if";
@@ -433,16 +436,17 @@ pub const LIFT_SPELLING_RULES: &[&str] = &[
 /// Whether a finding of `rule` refuses a lift's rewrite that brings it out: every rule but the
 /// advisory ones ([`is_advisory_rule`]), a `let`'s needless `mut` ([`NEEDLESS_MUT`]) and the
 /// chain shapes the lift's common-tail rounds settle for whatever the rewrites leave
-/// ([`HOIST_COMMON_TAIL`], [`COLLAPSIBLE_DUPLICATE_ELSE`], [`COLLAPSIBLE_SAME_ARMS`]): a
-/// rewrite keeps a `mut` the compiler may need, and the pass drops the ones it does not; a
-/// rewrite that turns a guard into a chain whose branches end alike, or repeat one another,
-/// leaves them to the late rounds.
+/// ([`HOIST_COMMON_TAIL`], [`REDUNDANT_ELSE`], [`COLLAPSIBLE_DUPLICATE_ELSE`],
+/// [`COLLAPSIBLE_SAME_ARMS`]): a rewrite keeps a `mut` the compiler may need, and the pass
+/// drops the ones it does not; a rewrite that turns a guard into a chain whose branches end
+/// alike, repeat one another, or whose `then` block leaves, leaves them to the late rounds.
 #[must_use]
 pub fn gates_lift_rewrites(rule: &str) -> bool {
     !is_advisory_rule(rule)
         && ![
             NEEDLESS_MUT,
             HOIST_COMMON_TAIL,
+            REDUNDANT_ELSE,
             COLLAPSIBLE_DUPLICATE_ELSE,
             COLLAPSIBLE_SAME_ARMS,
         ]
@@ -518,6 +522,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         REDUNDANT_BOOL_RETURN,
         "`if c { return true; } return false;` instead of `return c;`",
+    ),
+    warn(
+        REDUNDANT_ELSE,
+        "an `else` after a block that always leaves (`return`, `break`, `continue`, `panic!()`)",
     ),
     warn(
         COLLAPSIBLE_IF_CHAIN,
@@ -932,6 +940,10 @@ struct FileLinter<'a> {
     /// How many `cancel_on_abort` loops the list being linted is in: `single_pass_loop_ok` is
     /// false there, so `||` guards lower through `__cond`.
     in_cancel_loop: usize,
+    /// The bodies of the `while` / `loop`s being linted with a guard `never_loop` would write
+    /// negated as `!(T)` (`if a == b { break; }`): `redundant_else` leaves the `else` ending
+    /// such a body, whose drop would end the loop's only round there (v3.3 Wave 8B-1).
+    negating_loops: Vec<*const V2Stmt>,
     /// The file's `const` names (top level and object members).
     consts: BTreeSet<String>,
     /// Where each `raw { }` body starts in the source ([`Directives::raw_bodies`]).
