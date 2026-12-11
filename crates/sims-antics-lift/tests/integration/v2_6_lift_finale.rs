@@ -124,7 +124,7 @@ fn a_local_left_by_number_is_written_as_local_n() {
         "local[0] = 5;",
         "local[1] = stack_obj;",
         "local[0] += 2;",
-        "#[temp(0)]\n        let value = unsafe { local[0] };",
+        "#[temp(0)] let value = unsafe { local[0] };",
         "stack_obj = local[1];",
     ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);

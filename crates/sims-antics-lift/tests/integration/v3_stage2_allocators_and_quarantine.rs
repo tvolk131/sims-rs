@@ -382,7 +382,7 @@ fn lifted_behavioral_sources_quarantine_their_registers() {
     let lifted = lift_source(&src, true);
     assert!(
         lifted.contains(
-            "#[temp(0)]\n        let value = 3;\n        if value > self.attr_0 {\n            self.attr_0 = 1;"
+            "#[temp(0)] let value = 3;\n        if value > self.attr_0 {\n            self.attr_0 = 1;"
         ),
         "{lifted}"
     );
@@ -407,9 +407,7 @@ fn a_let_reading_a_register_stays_outside_unsafe() {
     let src = act("        temp[0] = 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains(
-            "#[temp(0)]\n        let value = 3;\n        self.attr_0 = value + self.attr_0;"
-        ),
+        lifted.contains("#[temp(0)] let value = 3;\n        self.attr_0 = value + self.attr_0;"),
         "{lifted}"
     );
     assert!(!lifted.contains("unsafe"), "{lifted}");

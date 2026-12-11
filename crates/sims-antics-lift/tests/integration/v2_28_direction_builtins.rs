@@ -410,7 +410,7 @@ fn the_lift_spells_a_distance_from_an_id_word() {
             assert!(
                 crate::common::spells(
                     lifted,
-                    "#[temp(0)]\n        let value = unsafe { Distance::to(obj).from(self.data[6]).get() };"
+                    "#[temp(0)] let value = unsafe { Distance::to(obj).from(self.data[6]).get() };"
                 ),
                 "{lifted}"
             );

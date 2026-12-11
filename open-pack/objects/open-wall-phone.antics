@@ -181,9 +181,7 @@ impl OpenWallPhone {
                     return false;
                 }
             }
-            No => {
-                self.last_outcome = CallOutcome::Cancelled;
-            }
+            No => { self.last_outcome = CallOutcome::Cancelled; }
         }
         true
     }
@@ -398,9 +396,7 @@ impl OpenWallPhone {
                 self.last_outcome = CallOutcome::JobLeft;
                 self.completed_calls += 1;
             }
-            No => {
-                self.last_outcome = CallOutcome::Cancelled;
-            }
+            No => { self.last_outcome = CallOutcome::Cancelled; }
         }
     }
 }

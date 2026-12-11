@@ -148,8 +148,7 @@ impl OpenStudioEasel {
     #[bhav(id = 4251)]
     fn sell_here(&mut self, sim: &mut Sim) {
         // The price the dialog shows as `$$Local:0`.
-        #[slot(0)]
-        let price = BASE_PRICE + self.quality * TIER_BONUS;
+        #[slot(0)] let price = BASE_PRICE + self.quality * TIER_BONUS;
         credit_funds(price, SALE_CATEGORY);
         self.last_sale = price;
         self.paintings_sold = min(self.paintings_sold + 1, MAX_TALLY);

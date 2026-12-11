@@ -869,10 +869,10 @@ fn lifter_stage2_behavioral_eliminates_dead_temps_and_preserves_live_out_temps()
         // Named (v3.1 Wave 4B), a store is still a store.
         strict
             .source
-            .contains("#[temp(0)]\n        let value = self.attr_0;")
+            .contains("#[temp(0)] let value = self.attr_0;")
             && strict
                 .source
-                .contains("#[temp(1)]\n        let value_1 = self.attr_0;"),
+                .contains("#[temp(1)] let value_1 = self.attr_0;"),
         "strict mode must preserve dead temp assignments:\n{}",
         strict.source
     );

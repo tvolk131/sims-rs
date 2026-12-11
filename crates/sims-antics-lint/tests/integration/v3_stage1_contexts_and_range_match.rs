@@ -76,7 +76,7 @@ fn a_tail_match_hoists_its_bare_tail() {
     assert_eq!(
         out,
         act_f(
-            "        match temp[0] {\n            ..5 => {\n                temp[1] = 1;\n            }\n            5..10 => {\n                let _ = self.f();\n            }\n            _ => {}\n        }\n        true\n"
+            "        match temp[0] {\n            ..5 => { temp[1] = 1; }\n            5..10 => { let _ = self.f(); }\n            _ => {}\n        }\n        true\n"
         )
     );
 }
@@ -119,7 +119,7 @@ fn a_chain_with_differing_tails_or_no_wildcard_stays() {
 
 /// A `<` ladder on `temp[0]` with arms `a..`, the `match` with half-open arms.
 const LT_LADDER: &str = "        if temp[0] < 5 {\n            temp[1] = 1;\n        } else if temp[0] < 10 {\n            temp[1] = 2;\n        } else if temp[0] < 15 {\n            temp[1] = 3;\n        } else if temp[0] < 20 {\n            temp[1] = 4;\n        }\n        true\n";
-const LT_MATCH: &str = "        match temp[0] {\n            ..5 => {\n                temp[1] = 1;\n            }\n            5..10 => {\n                temp[1] = 2;\n            }\n            10..15 => {\n                temp[1] = 3;\n            }\n            15..20 => {\n                temp[1] = 4;\n            }\n            _ => {}\n        }\n        true\n";
+const LT_MATCH: &str = "        match temp[0] {\n            ..5 => { temp[1] = 1; }\n            5..10 => { temp[1] = 2; }\n            10..15 => { temp[1] = 3; }\n            15..20 => { temp[1] = 4; }\n            _ => {}\n        }\n        true\n";
 
 #[test]
 fn half_open_range_arms_build_the_lt_ladder() {
@@ -193,10 +193,7 @@ fn a_le_ladder_with_an_else_collapses_to_inclusive_arms() {
     assert!(out.contains("..=5 => {"), "{out}");
     assert!(out.contains("6..=10 => {"), "{out}");
     assert!(out.contains("11..=20 => {"), "{out}");
-    assert!(
-        out.contains("_ => {\n                temp[1] = 4;"),
-        "{out}"
-    );
+    assert!(out.contains("_ => { temp[1] = 4; }"), "{out}");
 }
 
 #[test]
@@ -205,14 +202,8 @@ fn a_ladder_guarded_fallback_is_its_last_rung() {
         "        if temp[0] < 5 {\n            temp[1] = 1;\n        } else if temp[0] < 10 {\n            temp[1] = 2;\n        } else {\n            if !(temp[0] < 15) {\n                return false;\n            }\n            temp[1] = 3;\n        }\n        true\n",
     );
     let (_, out) = fixed(&src, COLLAPSIBLE_IF_CHAIN);
-    assert!(
-        out.contains("10..15 => {\n                temp[1] = 3;"),
-        "{out}"
-    );
-    assert!(
-        out.contains("_ => {\n                return false;"),
-        "{out}"
-    );
+    assert!(out.contains("10..15 => { temp[1] = 3; }"), "{out}");
+    assert!(out.contains("_ => { return false; }"), "{out}");
 }
 
 #[test]

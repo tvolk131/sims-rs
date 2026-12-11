@@ -417,8 +417,7 @@ fn a_run_of_sprite_flag_blocks_binds_temp_0_once() {
         body_of(&after.replace("#[bhav(id = 4300, locals = 2)]", "#[bhav(id = 4300)]")),
         "        let mut obj: Object = self.a;
         obj = 0;
-        #[temp(0)]
-        let mut index = 0;
+        #[temp(0)] let mut index = 0;
         if unsafe { local[1] == 1 } {
             obj.sprite_flags[index] = 1;
             index = 1;

@@ -126,7 +126,7 @@ fn neighbor_advertisement_and_fame_cells_lift_to_their_names() {
                 "temp[1] = self.neighbor.field[3];",
                 "temp[2] = self.neighbor.person[10];",
                 // Read by the next store, the register is named (v3.1 Wave 4B).
-                "#[temp(3)]\n        let value_3 = sim.fame;",
+                "#[temp(3)] let value_3 = sim.fame;",
                 "advert.delta[2] = 5;",
                 "temp[4] = advert.personality[1];",
                 "temp[5] = advert.minimum[15];",
