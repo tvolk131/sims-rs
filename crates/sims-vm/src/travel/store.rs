@@ -81,6 +81,8 @@ pub(super) struct StoreRuntime {
     pub(super) catalog: Catalog,
     pub(super) program: Program,
     pub(super) surfaces: Surfaces,
+    /// [`LotPrices::load`] of `install` and `surfaces`.
+    pub(super) prices: LotPrices,
     pub(super) stored: StoredNeighborhood,
 }
 
@@ -111,6 +113,7 @@ impl StoreRuntime {
             catalog,
             mut program,
             surfaces,
+            prices,
             stored,
         } = cache
             .transition(stored, character_files)
@@ -123,6 +126,7 @@ impl StoreRuntime {
             catalog,
             program,
             surfaces,
+            prices,
             stored,
         })
     }
@@ -185,12 +189,14 @@ impl StoreRuntime {
             .character_files
             .extend(stored.made_characters.made.values().map(|c| c.file));
         let surfaces = Surfaces::build(&install).map_err(|e| TravelError::Lot(e.to_string()))?;
+        let prices = LotPrices::load(&install, &surfaces);
         Ok(Self {
             install,
             index: std::sync::Arc::new(index),
             catalog,
             program,
             surfaces,
+            prices,
             stored,
         })
     }

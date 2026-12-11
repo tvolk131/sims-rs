@@ -15,11 +15,12 @@ use super::*;
 ///
 /// The cache holds what it read when it was loaded (the install's detected
 /// expansions, archives, index, catalog and linked base program), plus
-/// what it reads once when first needed (the ordered wardrobe). Cached
-/// calls use those, and the `*_with_cache` travel transitions check
-/// expansions against them. Other files a call reads, such as a
-/// destination's description, still come from disk at the time. Load the
-/// cache again after the install changes.
+/// what it reads once when first needed (the ordered wardrobe, and the lot
+/// prices and floor categories from `GameData/Build.iff` and the floor
+/// files). Cached calls use those, and the `*_with_cache` travel
+/// transitions check expansions against them. Other files a call reads,
+/// such as a destination's description, still come from disk at the time.
+/// Load the cache again after the install changes.
 #[derive(Clone)]
 pub struct VmInstallCache {
     pub(super) inner: Arc<VmInstallCacheInner>,
@@ -40,6 +41,9 @@ pub(super) struct VmInstallCacheInner {
     pub(super) icon_frames: Option<BTreeMap<u16, i32>>,
     pub(super) wardrobe: sims_content::Wardrobe,
     pub(super) surfaces: Surfaces,
+    /// [`LotPrices::load`] of `install` and `surfaces`, read at the first
+    /// lot entry ([`VmInstallCacheInner::prices`]).
+    prices: std::sync::OnceLock<LotPrices>,
     pub(super) tuning: Option<NeighborhoodTuning>,
     pub(super) default_character_name: String,
     /// The appearance inputs a travel arrival refreshes outfits from
@@ -57,6 +61,7 @@ pub(crate) struct CachedTransition {
     pub(crate) catalog: Catalog,
     pub(crate) program: Program,
     pub(crate) surfaces: Surfaces,
+    pub(crate) prices: LotPrices,
     pub(crate) stored: StoredNeighborhood,
 }
 
@@ -74,6 +79,16 @@ impl fmt::Debug for VmInstallCache {
                     .map_or(0, |p| p.libraries.len()),
             )
             .finish()
+    }
+}
+
+impl VmInstallCacheInner {
+    /// The install's lot prices ([`LotPrices::load`]), read at the first
+    /// lot entry and kept.
+    pub(super) fn prices(&self) -> LotPrices {
+        self.prices
+            .get_or_init(|| LotPrices::load(&self.install, &self.surfaces))
+            .clone()
     }
 }
 
@@ -197,6 +212,7 @@ impl VmInstallCache {
                 icon_frames,
                 wardrobe,
                 surfaces,
+                prices: std::sync::OnceLock::new(),
                 tuning,
                 default_character_name,
                 ordered_wardrobe: std::sync::OnceLock::new(),
@@ -220,6 +236,7 @@ impl VmInstallCache {
             catalog: runtime.catalog,
             program: runtime.program,
             surfaces: runtime.surfaces,
+            prices: runtime.prices,
             stored: runtime.stored,
         })
     }

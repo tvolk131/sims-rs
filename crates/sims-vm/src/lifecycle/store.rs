@@ -10,6 +10,8 @@ pub(super) struct StoreRuntime {
     pub(super) program: Program,
     pub(super) unresolved_people: BTreeMap<u32, String>,
     pub(super) surfaces: Surfaces,
+    /// [`LotPrices::load`] of `install` and `surfaces`.
+    pub(super) prices: LotPrices,
     pub(super) tuning: NeighborhoodTuning,
     pub(super) default_character_name: String,
     pub(super) stored: StoredNeighborhood,
@@ -125,6 +127,7 @@ impl StoreRuntime {
             .character_files
             .extend(stored.made_characters.made.values().map(|c| c.file));
         let surfaces = Surfaces::build(&install).map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        let prices = LotPrices::load(&install, &surfaces);
         let tuning = NeighborhoodTuning::from_program(&program);
         let default_character_name = crate::boot::read_default_character_name(&install);
         Ok(Self {
@@ -134,6 +137,7 @@ impl StoreRuntime {
             program,
             unresolved_people,
             surfaces,
+            prices,
             tuning,
             default_character_name,
             stored,
@@ -301,6 +305,7 @@ impl StoreRuntime {
             program,
             unresolved_people,
             surfaces: inner.surfaces.clone(),
+            prices: inner.prices(),
             tuning,
             default_character_name: inner.default_character_name.clone(),
             stored,

@@ -201,7 +201,6 @@ fn evict_or_bulldoze(
 
     let mut stored = runtime.stored.clone();
     let tuning = runtime.tuning;
-    let prices = LotPrices::load(&runtime.install, &runtime.surfaces);
 
     // Load the lot (from saved lot if present, else base HouseXX.iff).
     let mut lot = if let Some(saved_bytes) = saved_lot {
@@ -429,7 +428,7 @@ fn evict_or_bulldoze(
 
     // Refresh lot statistics (0x416085) so the cleared/bulldozed lot saves
     // accurate remaining `objects_value` and `architecture_value`.
-    let _ = update_lot_values(&mut lot.world, &interpreter, &prices)?;
+    let _ = update_lot_values(&mut lot.world, &interpreter, &lot.architecture_prices)?;
     let remaining_objects_value = lot.world.budget.objects_value;
     let remaining_architecture_value = lot.world.budget.architecture_value;
 

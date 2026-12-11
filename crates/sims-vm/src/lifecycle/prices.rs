@@ -5,7 +5,7 @@ use crate::footsteps::FootstepFloors;
 
 /// Architecture surface prices (`Build.iff` + pattern catalogs) needed by
 /// `0x47b006` (`architecture_value`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LotPrices {
     pub(super) styles: BTreeMap<u16, i32>,
     pub(super) pool: i32,

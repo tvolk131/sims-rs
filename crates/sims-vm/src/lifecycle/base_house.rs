@@ -20,12 +20,12 @@ pub(super) fn boot_from_base_house(
     handoff: Option<&crate::boot::Handoff>,
 ) -> Result<Lot, LifecycleError> {
     let StoreRuntime {
-        install,
         index,
         catalog,
         mut program,
         unresolved_people,
         surfaces,
+        prices,
         tuning,
         default_character_name,
         mut stored,
@@ -478,7 +478,7 @@ pub(super) fn boot_from_base_house(
         auto_save_requested: false,
         fast,
         catalog: std::sync::Arc::new(catalog),
-        architecture_prices: LotPrices::load(&install, &surfaces),
+        architecture_prices: prices,
         surfaces,
         world,
         tuning: None,
