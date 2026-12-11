@@ -6,6 +6,79 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     iff: &Iff,
     options: &DecompileV2Options,
 ) -> Result<DecompileV2Report> {
+    use raw_animates::RawAnimates;
+    // The Animates the decoder leaves raw (events past the frame) are read typed only where
+    // that costs a tree none of its idiom floors against the lift that leaves them raw
+    // ([`raw_animates`], v3.3 Wave 8C-2): a typed op can take apart the raw region around it.
+    let typed = lift_file(iff, options, &RawAnimates::All)?;
+    if !options.validate || !mentions_event_local(&typed.source) {
+        return Ok(typed);
+    }
+    let base = lift_file(iff, options, &RawAnimates::None)?;
+    let no_worse = |cand: &DecompileV2Report| {
+        no_worse_standing(cand, &base, options.behavioral)
+            && match (
+                raw_animates::file_floors(&cand.source),
+                raw_animates::file_floors(&base.source),
+            ) {
+                (Some(c), Some(b)) => !c.worse_than(&b),
+                _ => false,
+            }
+    };
+    let Some(worse) = raw_animates::worse_trees(&typed.source, &base.source) else {
+        return Ok(base);
+    };
+    if worse.is_empty() {
+        return Ok(if no_worse(&typed) { typed } else { base });
+    }
+    // A worse stretch outside any tree (the declarations) has no tree to leave raw.
+    if worse.contains(&None) {
+        return Ok(base);
+    }
+    let off: BTreeSet<u16> = worse.into_iter().flatten().collect();
+    let mixed = lift_file(iff, options, &RawAnimates::Except(off))?;
+    let mixed_clean =
+        raw_animates::worse_trees(&mixed.source, &base.source).is_some_and(|w| w.is_empty());
+    Ok(if mixed_clean && no_worse(&mixed) {
+        mixed
+    } else {
+        base
+    })
+}
+
+/// Whether `source` spells `event_local` outside a comment or string (a lexed identifier).
+fn mentions_event_local(source: &str) -> bool {
+    sims_antics::v2::lexer::tokenize(source).is_ok_and(|tokens| {
+        tokens.iter().any(|t| {
+            matches!(&t.kind, sims_antics::v2::lexer::TokenKind::Ident(x) if x == "event_local")
+        })
+    })
+}
+
+/// Whether `cand` stands where `best` does for every tree: none loses its omission or
+/// verdict standing (in behavioral mode `Identical` and `Equivalent` are one), none `best`
+/// wrote idiomatic is written raw, and it writes no more raw statements.
+fn no_worse_standing(cand: &DecompileV2Report, best: &DecompileV2Report, behavioral: bool) -> bool {
+    let (c, b) = (&cand.trees, &best.trees);
+    c.len() == b.len()
+        && c.iter().zip(b).all(|(c, b)| {
+            c.id == b.id
+                && (b.style != TreeStyle::Idiomatic || c.style == TreeStyle::Idiomatic)
+                && c.raw_statements <= b.raw_statements
+                && (!matches!(c.check, TreeCheck::Different(_))
+                    || matches!(b.check, TreeCheck::Different(_)))
+        })
+        && inherit::preserves_report_standing(c, b, behavioral)
+}
+
+/// One lift of the file with the raw-op Animates of `raw_animates`'s trees read typed: the
+/// lift, then its retries with the trees whose Sim context failed in the object's and with
+/// the inherit trees that wrote raw calls in a fixed context.
+fn lift_file(
+    iff: &Iff,
+    options: &DecompileV2Options,
+    raw_animates: &raw_animates::RawAnimates,
+) -> Result<DecompileV2Report> {
     // The generated text names argument words `param[N]` until its last pass names them
     // (`name_param_words`): every build before then accepts them.
     let _ambient = sims_antics::v2::AmbientParamsGuard::set(true);
@@ -19,7 +92,7 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     // Every lint below runs in these modes, outside any trial budget but where paused.
     let _lint_memo = lint_memo::LintMemoScope::open();
     let none = BTreeSet::new();
-    let (mut report, mut retry, fallbacks) = lift(iff, options, &none, &none)?;
+    let (mut report, mut retry, fallbacks) = lift(iff, options, &none, &none, raw_animates)?;
     // A tree whose Sim context failed is written in the object's (`Level::IdiomaticObject`),
     // but the trees it calls and the trees calling it were given their contexts before that:
     // each call between it and a Sim tree builds only raw. Lift the file again with those
@@ -30,7 +103,7 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     if options.behavioral && !fallbacks.is_empty() {
         let mut tried = fallbacks;
         for _ in 0..OBJECT_FALLBACK_LIFTS {
-            match lift(iff, options, &none, &tried) {
+            match lift(iff, options, &none, &tried, raw_animates) {
                 Ok((cand, cand_retry, more))
                     if fewer_raw_statements(&cand, &report, options.behavioral) =>
                 {
@@ -53,7 +126,7 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     if retry.is_empty() {
         return Ok(report);
     }
-    match lift(iff, options, &retry, &object_trees) {
+    match lift(iff, options, &retry, &object_trees, raw_animates) {
         Ok((cand, _, _)) if fewer_raw_statements(&cand, &report, options.behavioral) => Ok(cand),
         _ => Ok(report),
     }
@@ -140,8 +213,10 @@ fn lift(
     options: &DecompileV2Options,
     blocked: &BTreeSet<u16>,
     object_trees: &BTreeSet<u16>,
+    raw_animates: &raw_animates::RawAnimates,
 ) -> Result<(DecompileV2Report, BTreeSet<u16>, BTreeSet<u16>)> {
     let mut model = Model::build_with(iff, options, object_trees)?;
+    model.raw_animates = raw_animates.clone();
     let mut plan = Plan::initial_blocking(&model, blocked);
     if !options.validate {
         // No `polish` runs here, so a GUID constant kept for its raw-block step goes.
@@ -802,6 +877,14 @@ pub(super) fn finish_finalize_lift(
     // keeping what builds other bytes. After the passes that may make the shape, before the
     // `let` folds (a hoist may leave `let x; if c { x = a; } else { x = b; }`).
     let before_tails = text.clone();
+    // Each `SetToNext` step loop after its handle's reset (`x = 0; while S.step(&mut x)`,
+    // `unsafe { stack_obj = 0; while .. }`), as the resuming walk `for mut x in S` (v3.3 Wave
+    // 8C-2): after the cursor handles and first finds, whose handles it steps, and counted
+    // as the tails' change, so the gated and late lint fixes run again.
+    let text = model.for_mut_walks(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each spawn no one reads in the cursor after it, in its `Option` form (v3.3 Wave 8A-2):
     // `.spawn().is_some()` / `.is_none()` in a test, `let _ = S.spawn();` as a last statement.
     // After the cursor handles and first finds, before the final joins (which may take the

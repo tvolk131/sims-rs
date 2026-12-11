@@ -840,12 +840,12 @@ fn drop_stale_negation_allows(text: String) -> String {
 
 /// One body's findings of a rule a handle's rewrite may add, each `(rule, message)` (the
 /// message names the binding) with how often it is reported.
-type BodyFindings = BTreeMap<(String, String), usize>;
+pub(super) type BodyFindings = BTreeMap<(String, String), usize>;
 
 /// The findings of `text` a handle's rewrite may add (a local never read, a needless `mut`,
 /// an `unsafe` block left needing none), by the body holding them. A `mut` the rewrite leaves
 /// missing the compiler refuses.
-fn handle_findings(text: &str) -> Option<BTreeMap<String, BodyFindings>> {
+pub(super) fn handle_findings(text: &str) -> Option<BTreeMap<String, BodyFindings>> {
     use sims_antics_lint::{NEEDLESS_MUT, UNUSED_DECL, UNUSED_UNSAFE};
     let diags = sims_antics_lint::lint_v2_no_byte_trials(text, "decompiled.antics").ok()?;
     let tokens = tokenize(text).ok()?;
@@ -874,7 +874,7 @@ fn handle_findings(text: &str) -> Option<BTreeMap<String, BodyFindings>> {
 
 /// The bodies of `after` reporting a finding more often than in `before`: a rewrite that
 /// clears one finding and adds another in the same body is still a new finding.
-fn new_findings(
+pub(super) fn new_findings(
     before: &BTreeMap<String, BodyFindings>,
     after: &BTreeMap<String, BodyFindings>,
 ) -> Vec<String> {

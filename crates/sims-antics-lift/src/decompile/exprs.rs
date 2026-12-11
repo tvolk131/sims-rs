@@ -245,7 +245,8 @@ impl Translator<'_> {
                     Some(format!("!{text}"))
                 }
             }
-            Condition::Call { .. } | Condition::RawOp { .. } => None,
+            Condition::RawOp { .. } => self.animate(&self.raw_animate(c)?),
+            Condition::Call { .. } => None,
         }
     }
 

@@ -450,14 +450,44 @@ impl Translator<'_> {
         let Condition::Not(inner) = cond else {
             return None;
         };
-        let Condition::Primitive { prim, .. } = inner.as_ref() else {
-            return None;
+        let raw = self.raw_animate(inner);
+        let prim = match (inner.as_ref(), &raw) {
+            (Condition::Primitive { prim, .. }, _) => prim,
+            (_, Some(prim)) => prim,
+            _ => return None,
         };
         if !empty_body && matches!(prim, PrimitiveCall::Animate { flags, .. } if flags & 0x20 != 0)
         {
             return None;
         }
         self.animate_parts(prim)
+    }
+
+    /// An Animate the decoder leaves a raw op because its events go past the frame (flag
+    /// `0x20`, operand byte 2 at or past the tree's locals; bytes 3 and 7 zero), as the
+    /// primitive it is: [`Self::animate_parts`] writes it `.event_local(N)` (v3.3 Wave 8C-2).
+    pub(super) fn raw_animate(&self, c: &Condition) -> Option<PrimitiveCall> {
+        let Condition::RawOp {
+            opcode: 0x2c,
+            operands,
+            ..
+        } = c
+        else {
+            return None;
+        };
+        (operands[3] == 0
+            && operands[7] == 0
+            && operands[5] & 0x20 != 0
+            && u16::from(operands[2]) >= self.tree.frame_locals()
+            && self.model.raw_animates.allows(self.tree.id)
+            && self.extra())
+        .then(|| PrimitiveCall::Animate {
+            clip_id: u16::from_le_bytes([operands[0], operands[1]]),
+            table: operands[4],
+            flags: operands[5],
+            events: operands[6] as i8,
+            local_index: LocalRef::Index(operands[2]),
+        })
     }
 
     fn animate_parts(&self, prim: &PrimitiveCall) -> Option<(String, Option<String>)> {
@@ -472,8 +502,20 @@ impl Translator<'_> {
             return None;
         };
         let flags_without_local = flags & !0x20;
+        // Events stored past the end of the frame (v3.3 Wave 8C-2): `.event_local(N)`, which
+        // the tree's `locals = K` pin (K <= N) keeps outside its frame. The compiler refuses
+        // it in a tree that sleeps or whose locals reach the slot; the ladder then writes the
+        // statement raw again.
+        let mut outside_frame = None;
         let event_local = if flags & 0x20 != 0 {
-            Some(self.local_name(u16::from(*local))?)
+            match self.local_name(u16::from(*local)) {
+                Some(name) => Some(name),
+                None if u16::from(*local) >= self.tree.frame_locals() && self.extra() => {
+                    outside_frame = Some(*local);
+                    None
+                }
+                None => return None,
+            }
         } else if *local != 0 && !self.extra() {
             return None;
         } else {
@@ -488,6 +530,9 @@ impl Translator<'_> {
         }
         if *events != 0 {
             chain.push_str(&format!(".events({events})"));
+        }
+        if let Some(slot) = outside_frame {
+            chain.push_str(&format!(".event_local({slot})"));
         }
         Some((chain, event_local))
     }
