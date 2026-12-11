@@ -48,8 +48,8 @@ pub use people::{
 };
 pub use pool::ArchivePool;
 pub use surfaces::{
-    FloorCategories, SurfaceCatalog, SurfaceFile, SurfaceKind, SurfacePlugin, Surfaces, atoi,
-    floor_category,
+    FloorCategories, SurfaceCatalog, SurfaceFile, SurfaceKind, SurfacePlugin, SurfaceScan,
+    Surfaces, atoi, floor_category,
 };
 pub use wardrobe::Wardrobe;
 

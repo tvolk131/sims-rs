@@ -185,6 +185,17 @@ fn a_footstep_on_a_plug_in_floor_sounds_of_its_category() {
     let surfaces = sims_content::Surfaces::build(&install).unwrap();
     let floors = FootstepFloors::load(&install, &surfaces.floors);
     assert!(floors.complete);
+    // The boot and the install cache take the plug-in categories from the
+    // scan that built their catalogs instead of scanning again.
+    let pool = sims_content::ArchivePool::new();
+    let (scanned, plug_ins) =
+        sims_content::Surfaces::build_with_floor_categories_and_pool(&install, &pool).unwrap();
+    assert_eq!(scanned, surfaces);
+    let with_plugins =
+        sims_content::Surfaces::build_with_plugins_and_pool(&install, &pool).unwrap();
+    assert_eq!(with_plugins.surfaces, surfaces);
+    assert_eq!(with_plugins.floor_categories, plug_ins);
+    assert_eq!(FootstepFloors::with_plug_ins(&install, plug_ins), floors);
     assert_eq!(floors.categories.range(..256).count(), 29);
     assert_eq!(floors.categories.range(256..).count(), 208);
     for (category, name) in [

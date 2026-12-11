@@ -526,6 +526,20 @@ fn shared_surface_directories(install: &Install) -> Vec<(String, &'static str)> 
     directories
 }
 
+/// Both catalogs, and what their one scan read besides
+/// ([`Surfaces::build_with_plugins_and_pool`]).
+#[derive(Debug, Clone)]
+pub struct SurfaceScan {
+    pub surfaces: Surfaces,
+    /// Each listed floor pattern's category by key (as
+    /// [`SurfaceCatalog::floors_with_categories`] gives them).
+    pub floor_categories: FloorCategories,
+    /// The plug-in floor patterns by key ([`SurfaceCatalog::plugins`]).
+    pub floor_plugins: BTreeMap<u16, SurfacePlugin>,
+    /// The plug-in wall patterns by key.
+    pub wall_plugins: BTreeMap<u16, SurfacePlugin>,
+}
+
 /// Both catalogs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Surfaces {
@@ -542,8 +556,18 @@ impl Surfaces {
     /// `WallsAndFloors` directories once and parsing pattern IFFs in parallel
     /// through `pool`.
     pub fn build_with_pool(install: &Install, pool: &ArchivePool) -> Result<Self> {
-        let (surfaces, _, _, _) = Self::build_all_with_pool(install, false, pool)?;
-        Ok(surfaces)
+        Ok(Self::build_all_with_pool(install, false, pool)?.0.surfaces)
+    }
+
+    /// Like [`Self::build_with_pool`], also giving each listed floor
+    /// pattern's category by key, from the same scan (as
+    /// [`SurfaceCatalog::floors_with_categories`] gives them).
+    pub fn build_with_floor_categories_and_pool(
+        install: &Install,
+        pool: &ArchivePool,
+    ) -> Result<(Self, FloorCategories)> {
+        let (scan, _) = Self::build_all_with_pool(install, false, pool)?;
+        Ok((scan.surfaces, scan.floor_categories))
     }
 
     /// Builds both floor and wall catalogs and returns non-fatal diagnostics
@@ -558,24 +582,18 @@ impl Surfaces {
         install: &Install,
         pool: &ArchivePool,
     ) -> Result<(Self, Vec<String>)> {
-        let (surfaces, _, _, diagnostics) = Self::build_all_with_pool(install, false, pool)?;
-        Ok((surfaces, diagnostics))
+        let (scan, diagnostics) = Self::build_all_with_pool(install, false, pool)?;
+        Ok((scan.surfaces, diagnostics))
     }
 
-    /// Builds both floor and wall catalogs together with their plug-in metadata
-    /// maps in one shared parallel scan through `pool`.
-    #[allow(clippy::type_complexity)]
+    /// Builds both floor and wall catalogs together with their plug-in
+    /// metadata maps and floor categories in one shared parallel scan
+    /// through `pool`.
     pub fn build_with_plugins_and_pool(
         install: &Install,
         pool: &ArchivePool,
-    ) -> Result<(
-        Self,
-        BTreeMap<u16, SurfacePlugin>,
-        BTreeMap<u16, SurfacePlugin>,
-    )> {
-        let (surfaces, floor_plugins, wall_plugins, _) =
-            Self::build_all_with_pool(install, true, pool)?;
-        Ok((surfaces, floor_plugins, wall_plugins))
+    ) -> Result<SurfaceScan> {
+        Ok(Self::build_all_with_pool(install, true, pool)?.0)
     }
 
     /// Scans plug-in floor and wall metadata maps in one shared parallel scan
@@ -592,17 +610,11 @@ impl Surfaces {
         )
     }
 
-    #[allow(clippy::type_complexity)]
     fn build_all_with_pool(
         install: &Install,
         collect_plugins: bool,
         pool: &ArchivePool,
-    ) -> Result<(
-        Self,
-        BTreeMap<u16, SurfacePlugin>,
-        BTreeMap<u16, SurfacePlugin>,
-        Vec<String>,
-    )> {
+    ) -> Result<(SurfaceScan, Vec<String>)> {
         let (floors, walls) = Self::scan_both_with_pool(install, collect_plugins, pool, true);
         let (floors, walls) = (floors?, walls?);
         let mut diagnostics = floors.diagnostics;
@@ -611,15 +623,16 @@ impl Surfaces {
                 diagnostics.push(entry);
             }
         }
-        Ok((
-            Self {
+        let scan = SurfaceScan {
+            surfaces: Self {
                 floors: floors.catalog,
                 walls: walls.catalog,
             },
-            floors.plugins,
-            walls.plugins,
-            diagnostics,
-        ))
+            floor_categories: floors.categories,
+            floor_plugins: floors.plugins,
+            wall_plugins: walls.plugins,
+        };
+        Ok((scan, diagnostics))
     }
 
     fn scan_both_with_pool(

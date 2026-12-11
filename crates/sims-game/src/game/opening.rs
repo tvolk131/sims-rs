@@ -201,9 +201,16 @@ impl Game {
             .map(RoofState::from_house_view)
             .unwrap_or_default();
         let (surfaces_res, floor_plugins, wall_plugins) = match surfaces_res {
-            Ok((surfaces, floor_plugins, wall_plugins)) => {
-                (Ok(surfaces), floor_plugins, wall_plugins)
-            }
+            Ok(sims_content::SurfaceScan {
+                surfaces,
+                floor_categories,
+                floor_plugins,
+                wall_plugins,
+            }) => (
+                Ok((surfaces, floor_categories)),
+                floor_plugins,
+                wall_plugins,
+            ),
             Err(error) => (
                 Err(error),
                 std::collections::BTreeMap::new(),
