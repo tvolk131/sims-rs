@@ -1,6 +1,7 @@
 //! Linking a program from the catalog, its pool and the base cache.
 
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 impl Program {
     /// Loads Global.iff and, for each GUID, its object's file and that
@@ -50,61 +51,12 @@ impl Program {
             }
         }
 
-        let workers = if resources_to_load.len() <= 1 {
-            1
-        } else {
-            std::thread::available_parallelism()
-                .map(usize::from)
-                .unwrap_or(1)
-                .clamp(1, 8)
-                .min(resources_to_load.len())
-        };
-
         let (careers_res, career_texts_res, labels_res, loaded_libs) =
             std::thread::scope(|scope| {
                 let careers_handle = scope.spawn(|| careers_with_pool(index, pool));
                 let texts_handle = scope.spawn(|| career_texts_end_with_pool(index, pool));
                 let labels_handle = scope.spawn(|| labels_hold_no_token(&index.root));
-                let global_res = catalog.global;
-                let libs: Vec<(usize, Result<Library>)> = if workers <= 1 {
-                    resources_to_load
-                        .iter()
-                        .map(|&res| {
-                            (
-                                res,
-                                load_library_with_pool(index, res, res == global_res, pool),
-                            )
-                        })
-                        .collect()
-                } else {
-                    let chunk_size = resources_to_load.len().div_ceil(workers);
-                    let handles: Vec<_> = resources_to_load
-                        .chunks(chunk_size)
-                        .map(|chunk| {
-                            scope.spawn(move || {
-                                chunk
-                                    .iter()
-                                    .map(|&res| {
-                                        (
-                                            res,
-                                            load_library_with_pool(
-                                                index,
-                                                res,
-                                                res == global_res,
-                                                pool,
-                                            ),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                        })
-                        .collect();
-                    let mut out = Vec::with_capacity(resources_to_load.len());
-                    for handle in handles {
-                        out.extend(handle.join().expect("program link worker panicked"));
-                    }
-                    out
-                };
+                let libs = load_libraries(index, &resources_to_load, catalog.global, pool);
                 (
                     careers_handle.join().expect("careers worker panicked"),
                     texts_handle
@@ -207,52 +159,7 @@ impl Program {
             }
         }
 
-        let workers = if to_parse.len() <= 1 {
-            1
-        } else {
-            std::thread::available_parallelism()
-                .map(usize::from)
-                .unwrap_or(1)
-                .clamp(1, 8)
-                .min(to_parse.len())
-        };
-        let global_res = catalog.global;
-        let parsed: Vec<(usize, Result<Library>)> = if workers <= 1 {
-            to_parse
-                .iter()
-                .map(|&res| {
-                    (
-                        res,
-                        load_library_with_pool(index, res, res == global_res, pool),
-                    )
-                })
-                .collect()
-        } else {
-            let chunk_size = to_parse.len().div_ceil(workers);
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = to_parse
-                    .chunks(chunk_size)
-                    .map(|chunk| {
-                        scope.spawn(move || {
-                            chunk
-                                .iter()
-                                .map(|&res| {
-                                    (
-                                        res,
-                                        load_library_with_pool(index, res, res == global_res, pool),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                let mut out = Vec::with_capacity(to_parse.len());
-                for handle in handles {
-                    out.extend(handle.join().expect("program link worker panicked"));
-                }
-                out
-            })
-        };
+        let parsed = load_libraries(index, &to_parse, catalog.global, pool);
         // The careers' errors come before the libraries', as in
         // `link_with_pool`.
         let inserted_changes_careers = index.resources[inserted_range.clone()].iter().any(|r| {
@@ -290,5 +197,90 @@ impl Program {
             expansions: 0,
             characters: BTreeSet::new(),
         })
+    }
+}
+
+/// Loads each library of `resources` ([`load_library_with_pool`]) and
+/// returns them in that order.
+fn load_libraries(
+    index: &Index,
+    resources: &[usize],
+    global: usize,
+    pool: &ArchivePool,
+) -> Vec<(usize, Result<Library>)> {
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .min(8);
+    map_on_threads(resources, workers, |&res| {
+        (res, load_library_with_pool(index, res, res == global, pool))
+    })
+}
+
+/// `items.iter().map(f).collect()`, on up to `workers` threads. Each
+/// thread takes the next item no thread has taken yet, so one slow item
+/// (the global library) does not hold up a fixed share of the others.
+fn map_on_threads<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let workers = workers.min(items.len());
+    if workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut mapped: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    std::iter::from_fn(|| {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        items.get(i).map(|item| (i, f(item)))
+                    })
+                    .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("program link worker panicked"))
+            .collect()
+    });
+    mapped.sort_unstable_by_key(|&(i, _)| i);
+    mapped.into_iter().map(|(_, value)| value).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_on_threads;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    /// Each item is mapped once and the results keep the items' order,
+    /// even when a later item finishes first: item 0 waits until item 1
+    /// is done, which only another thread can do.
+    #[test]
+    fn map_on_threads_keeps_order() {
+        let items: Vec<u64> = (0..40).collect();
+        let calls = AtomicUsize::new(0);
+        let (done, first_done) = mpsc::channel();
+        let first_done = std::sync::Mutex::new(first_done);
+        let mapped = map_on_threads(&items, 4, |&item| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            match item {
+                0 => first_done.lock().unwrap().recv().unwrap(),
+                1 => done.send(()).unwrap(),
+                _ => {}
+            }
+            item * 3
+        });
+        assert_eq!(
+            mapped,
+            items.iter().map(|item| item * 3).collect::<Vec<_>>()
+        );
+        assert_eq!(calls.into_inner(), items.len());
+        assert!(map_on_threads(&[] as &[u64], 4, |&item| item).is_empty());
+        assert_eq!(map_on_threads(&[5u64, 6], 1, |&item| item + 1), [6, 7]);
     }
 }

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// A member stored inside a FAR archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -579,40 +580,13 @@ impl Index {
         let Some(here) = directories.get(at) else {
             return;
         };
-        for name in here.table().iter() {
-            let resource = |path: &PathBuf, member: Option<&Member>| Resource {
-                mount: 0,
-                path: path.clone(),
-                member: member.cloned(),
-                inline: None,
-            };
+        for name in here.build_table().iter() {
             match here.entries.get(name) {
-                Some(Entry::File(path)) => listed.push((name.to_vec(), resource(path, None))),
-                Some(Entry::Member(path, member)) => {
-                    listed.push((name.to_vec(), resource(path, Some(member))))
-                }
-                Some(Entry::InlineFile(path, bytes)) => listed.push((
-                    name.to_vec(),
-                    Resource {
-                        mount: 0,
-                        path: path.clone(),
-                        member: None,
-                        inline: Some(bytes.clone()),
-                    },
-                )),
-                Some(Entry::InlineMember(path, member, bytes)) => listed.push((
-                    name.to_vec(),
-                    Resource {
-                        mount: 0,
-                        path: path.clone(),
-                        member: Some(member.clone()),
-                        inline: Some(bytes.clone()),
-                    },
-                )),
                 Some(Entry::Directory) => {
                     Self::list_all(directories, &[at, name, b"\\"].concat(), listed)
                 }
-                Some(Entry::Archive) | None => {}
+                Some(entry) => listed.extend(entry.resource(0).map(|r| (name.to_vec(), r))),
+                None => {}
             }
         }
     }
@@ -633,7 +607,7 @@ impl Index {
             // A subdirectory of a mount that is not searched recursively.
             return;
         };
-        for name in directory.table().iter() {
+        for name in directory.build_table().iter() {
             match directory.entries.get(name) {
                 // The object scan skips directories named `*.dir` (0x43a436).
                 Some(Entry::Directory) => {
@@ -641,32 +615,9 @@ impl Index {
                         Self::list(resources, mount, directories, &[at, name, b"\\"].concat());
                     }
                 }
-                Some(Entry::File(path)) => resources.push(Resource {
-                    mount,
-                    path: path.clone(),
-                    member: None,
-                    inline: None,
-                }),
-                Some(Entry::Member(path, member)) => resources.push(Resource {
-                    mount,
-                    path: path.clone(),
-                    member: Some(member.clone()),
-                    inline: None,
-                }),
-                Some(Entry::InlineFile(path, bytes)) => resources.push(Resource {
-                    mount,
-                    path: path.clone(),
-                    member: None,
-                    inline: Some(bytes.clone()),
-                }),
-                Some(Entry::InlineMember(path, member, bytes)) => resources.push(Resource {
-                    mount,
-                    path: path.clone(),
-                    member: Some(member.clone()),
-                    inline: Some(bytes.clone()),
-                }),
-                // An archive file itself.
-                Some(Entry::Archive) | None => {}
+                // An archive file itself is not listed.
+                Some(entry) => resources.extend(entry.resource(mount)),
+                None => {}
             }
         }
     }
@@ -683,7 +634,7 @@ impl Index {
         let Some(directory) = directories.get(at) else {
             return;
         };
-        for name in directory.table().iter() {
+        for name in directory.build_table().iter() {
             match directory.entries.get(name) {
                 Some(Entry::Directory) => {
                     if !name.ends_with(b".dir") {
@@ -695,43 +646,8 @@ impl Index {
                         );
                     }
                 }
-                Some(Entry::File(path)) => resources.push((
-                    at.to_vec(),
-                    Resource {
-                        mount,
-                        path: path.clone(),
-                        member: None,
-                        inline: None,
-                    },
-                )),
-                Some(Entry::Member(path, member)) => resources.push((
-                    at.to_vec(),
-                    Resource {
-                        mount,
-                        path: path.clone(),
-                        member: Some(member.clone()),
-                        inline: None,
-                    },
-                )),
-                Some(Entry::InlineFile(path, bytes)) => resources.push((
-                    at.to_vec(),
-                    Resource {
-                        mount,
-                        path: path.clone(),
-                        member: None,
-                        inline: Some(bytes.clone()),
-                    },
-                )),
-                Some(Entry::InlineMember(path, member, bytes)) => resources.push((
-                    at.to_vec(),
-                    Resource {
-                        mount,
-                        path: path.clone(),
-                        member: Some(member.clone()),
-                        inline: Some(bytes.clone()),
-                    },
-                )),
-                Some(Entry::Archive) | None => {}
+                Some(entry) => resources.extend(entry.resource(mount).map(|r| (at.to_vec(), r))),
+                None => {}
             }
         }
     }
@@ -821,34 +737,22 @@ impl MountedFiles {
             .is_some_and(|dir| dir.entries.contains_key(&name))
     }
 
-    /// One directory by exact mounted key, in its file-map order.
-    pub(crate) fn files_by_key(&self, dir_key: &[u8]) -> Vec<(Vec<u8>, Resource)> {
-        let Some(dir) = self.directories.get(dir_key) else {
-            return Vec::new();
-        };
-        dir.table()
-            .iter()
-            .filter_map(|name| {
-                let (path, member, inline) = match &dir.entries[name] {
-                    Entry::File(path) => (path.clone(), None, None),
-                    Entry::Member(path, member) => (path.clone(), Some(member.clone()), None),
-                    Entry::InlineFile(path, bytes) => (path.clone(), None, Some(bytes.clone())),
-                    Entry::InlineMember(path, member, bytes) => {
-                        (path.clone(), Some(member.clone()), Some(bytes.clone()))
-                    }
-                    Entry::Directory | Entry::Archive => return None,
-                };
-                Some((
-                    name.to_vec(),
-                    Resource {
-                        mount: 0,
-                        path,
-                        member,
-                        inline,
-                    },
-                ))
+    /// The files of one directory by exact mounted key whose names end in
+    /// `suffix`, each with its name less `suffix`, in its file-map order.
+    pub(crate) fn files_by_key<'a>(
+        &'a self,
+        dir_key: &[u8],
+        suffix: &'a [u8],
+    ) -> impl Iterator<Item = (&'a [u8], Resource)> + 'a {
+        self.directories
+            .get(dir_key)
+            .into_iter()
+            .flat_map(move |dir| {
+                dir.table().iter().filter_map(move |name| {
+                    let stem = name.strip_suffix(suffix)?;
+                    Some((stem, dir.entries[name].resource(0)?))
+                })
             })
-            .collect()
     }
 
     pub(crate) fn objects_with_dir_keys(&self, path: &str) -> Result<Vec<(Vec<u8>, Resource)>> {
@@ -874,37 +778,10 @@ impl MountedFiles {
         let full = [dir_key, rel].concat();
         let split = full.iter().rposition(|&b| b == b'\\').map_or(0, |n| n + 1);
         let (target_dir, name) = full.split_at(split);
-        let entry = self
-            .directories
+        self.directories
             .get(target_dir)
-            .and_then(|dir| dir.entries.get(name))?;
-        match entry {
-            Entry::File(path) => Some(Resource {
-                mount: 0,
-                path: path.clone(),
-                member: None,
-                inline: None,
-            }),
-            Entry::Member(path, member) => Some(Resource {
-                mount: 0,
-                path: path.clone(),
-                member: Some(member.clone()),
-                inline: None,
-            }),
-            Entry::InlineFile(path, bytes) => Some(Resource {
-                mount: 0,
-                path: path.clone(),
-                member: None,
-                inline: Some(bytes.clone()),
-            }),
-            Entry::InlineMember(path, member, bytes) => Some(Resource {
-                mount: 0,
-                path: path.clone(),
-                member: Some(member.clone()),
-                inline: Some(bytes.clone()),
-            }),
-            Entry::Directory | Entry::Archive => None,
-        }
+            .and_then(|dir| dir.entries.get(name))?
+            .resource(0)
     }
 
     /// Gathers entries the way the original's directory scan does
@@ -1041,6 +918,9 @@ struct Directory {
     /// Names in the order they were first added.
     order: Vec<Vec<u8>>,
     entries: BTreeMap<Vec<u8>, Entry>,
+    /// [`Directory::table`], built when [`MountedFiles::files_by_key`] first asks
+    /// for it and kept until a name is added.
+    table: OnceLock<Table>,
 }
 
 impl Directory {
@@ -1049,7 +929,7 @@ impl Directory {
         if self.entries.contains_key(&name) {
             return false;
         }
-        self.order.push(name.clone());
+        self.push_name(&name);
         self.entries.insert(name, entry);
         true
     }
@@ -1057,18 +937,30 @@ impl Directory {
     /// Adds an entry, or replaces the one of that name where it stands.
     fn put(&mut self, name: Vec<u8>, entry: Entry) {
         if !self.entries.contains_key(&name) {
-            self.order.push(name.clone());
+            self.push_name(&name);
         }
         self.entries.insert(name, entry);
     }
 
-    /// The original's table for this directory.
-    fn table(&self) -> Table {
+    fn push_name(&mut self, name: &[u8]) {
+        self.order.push(name.to_vec());
+        self.table.take();
+    }
+
+    /// The original's table for this directory, built anew. A walk that
+    /// visits each directory once uses this, so it keeps no tables.
+    fn build_table(&self) -> Table {
         let mut table = Table::default();
         for name in &self.order {
             table.insert(name.clone());
         }
         table
+    }
+
+    /// [`Directory::build_table`], kept for the next call: lookups such as
+    /// [`MountedFiles::files_by_key`] ask for the same directories many times.
+    fn table(&self) -> &Table {
+        self.table.get_or_init(|| self.build_table())
     }
 }
 
@@ -1081,6 +973,26 @@ enum Entry {
     InlineMember(PathBuf, Member, Vec<u8>),
     /// An archive file. Its members are entries of their own.
     Archive,
+}
+
+impl Entry {
+    /// The file this entry stands for, under mount `mount`, or None for a
+    /// directory or an archive.
+    fn resource(&self, mount: usize) -> Option<Resource> {
+        let (path, member, inline) = match self {
+            Entry::File(path) => (path, None, None),
+            Entry::Member(path, member) => (path, Some(member), None),
+            Entry::InlineFile(path, bytes) => (path, None, Some(bytes)),
+            Entry::InlineMember(path, member, bytes) => (path, Some(member), Some(bytes)),
+            Entry::Directory | Entry::Archive => return None,
+        };
+        Some(Resource {
+            mount,
+            path: path.clone(),
+            member: member.cloned(),
+            inline: inline.cloned(),
+        })
+    }
 }
 
 fn mount_inline_archive(
@@ -1419,6 +1331,41 @@ fn archive_members(path: &Path) -> Result<(Vec<RawMember>, Vec<String>)> {
     file.read_exact(&mut directory).map_err(io)?;
     let entries = far::directory(&directory, len).map_err(invalid)?;
     Ok(listed_members(path, entries))
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::{Directory, Entry, Table};
+
+    /// The table of `names` added in that order.
+    fn table_of(names: &[&[u8]]) -> Table {
+        let mut table = Table::default();
+        for name in names {
+            table.insert(name.to_vec());
+        }
+        table
+    }
+
+    /// The kept table matches one built from scratch after every change:
+    /// a new name (by `add` or `put`) rebuilds it, and a known name does
+    /// not change it.
+    #[test]
+    fn kept_table_follows_the_names_added() {
+        let mut dir = Directory::default();
+        dir.add(b"b.iff".to_vec(), Entry::Directory);
+        dir.add(b"a.iff".to_vec(), Entry::Directory);
+        assert_eq!(dir.table(), &table_of(&[b"b.iff", b"a.iff"]));
+        assert!(!dir.add(b"a.iff".to_vec(), Entry::Archive));
+        dir.put(b"b.iff".to_vec(), Entry::Archive);
+        assert_eq!(dir.table(), &table_of(&[b"b.iff", b"a.iff"]));
+        dir.put(b"c.iff".to_vec(), Entry::Directory);
+        assert_eq!(dir.table(), &table_of(&[b"b.iff", b"a.iff", b"c.iff"]));
+        assert!(dir.add(b"d.iff".to_vec(), Entry::Directory));
+        assert_eq!(
+            dir.table(),
+            &table_of(&[b"b.iff", b"a.iff", b"c.iff", b"d.iff"])
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

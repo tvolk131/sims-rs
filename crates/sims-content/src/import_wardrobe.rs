@@ -1109,10 +1109,7 @@ fn listing(files: &MountedFiles, paths: &[MountedDir], extension: &[u8]) -> Resu
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for dir in paths {
-        for (filename, source) in files.files_by_key(&dir.key) {
-            let Some(mut name) = filename.strip_suffix(extension) else {
-                continue;
-            };
+        for (mut name, source) in files.files_by_key(&dir.key, extension) {
             let mut identity = 0x8000_0000;
             let mut numbered = false;
             if let Some(prefix) = name.strip_prefix(b"_") {

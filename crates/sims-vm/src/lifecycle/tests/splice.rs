@@ -52,7 +52,7 @@ fn assert_same_catalog(a: &Catalog, b: &Catalog, what: &str) {
 }
 
 /// The cached runtime for `files` is the uncached one: the same catalog,
-/// program (every library whole) and people.
+/// program (every library whole), people and lot prices.
 fn assert_same_runtime(
     root: &Path,
     cache: &VmInstallCache,
@@ -96,6 +96,8 @@ fn assert_same_runtime(
         cached.unresolved_people, full.unresolved_people,
         "{what}: unresolved people"
     );
+    assert!(full.prices.floor_categories.complete, "{what}: floors read");
+    assert_eq!(cached.prices, full.prices, "{what}: lot prices");
 }
 
 /// The UserData neighborhood's stored state, from a fresh store.

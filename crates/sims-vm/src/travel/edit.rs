@@ -125,6 +125,7 @@ fn boot_destination_for_edit(
         catalog,
         program,
         surfaces,
+        prices,
         stored,
         ..
     } = runtime;
@@ -202,7 +203,7 @@ fn boot_destination_for_edit(
         auto_save_requested: false,
         fast,
         catalog: Arc::new(catalog),
-        architecture_prices: LotPrices::load(&install, &surfaces),
+        architecture_prices: prices,
         surfaces,
         world,
         tuning: None,

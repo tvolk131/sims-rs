@@ -374,7 +374,7 @@ pub(crate) fn path_pieces(
     let mut found = Vec::new();
     for (list, on_index) in [(&avatar.appearance, false), (&avatar.indexed, true)] {
         for dir in list {
-            for (_, resource) in avatar.files.files_by_key(&dir.key) {
+            for (_, resource) in avatar.files.files_by_key(&dir.key, b"") {
                 let folder = folder(root, &resource);
                 if !is_download(&folder)
                     && (SKIN_FOLDERS.contains(&folder.as_str()) || folder == "gamedata/animation")
@@ -396,7 +396,7 @@ fn texture_pieces(root: &Path, avatar: &AvatarPaths) -> (BTreeSet<String>, Vec<R
     let mut pieces = BTreeSet::new();
     let mut found = Vec::new();
     for dir in &avatar.texture_paths {
-        for (_, resource) in avatar.files.files_by_key(&dir.key) {
+        for (_, resource) in avatar.files.files_by_key(&dir.key, b"") {
             let folder = folder(root, &resource);
             if !is_download(&folder) && TEXTURE_FOLDERS.contains(&folder.as_str()) {
                 continue;

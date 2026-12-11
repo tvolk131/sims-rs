@@ -253,11 +253,11 @@ pub(super) fn boot_from_saved_lot(
         )));
     }
     let StoreRuntime {
-        install,
         index,
         catalog,
         program,
         surfaces,
+        prices,
         tuning,
         default_character_name,
         mut stored,
@@ -561,7 +561,7 @@ pub(super) fn boot_from_saved_lot(
         auto_save_requested: false,
         fast,
         catalog: std::sync::Arc::new(catalog),
-        architecture_prices: LotPrices::load(&install, &surfaces),
+        architecture_prices: prices,
         surfaces,
         world,
         tuning: None,

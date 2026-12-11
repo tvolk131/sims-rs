@@ -529,6 +529,7 @@ pub(super) fn reconcile_frozen_home_lot(
         catalog,
         program,
         surfaces,
+        prices,
         stored,
         ..
     } = runtime;
@@ -1163,7 +1164,7 @@ pub(super) fn reconcile_frozen_home_lot(
         auto_save_requested: false,
         fast,
         catalog: Arc::new(catalog),
-        architecture_prices: LotPrices::load(&install, &surfaces),
+        architecture_prices: prices,
         surfaces,
         world,
         tuning: None,
