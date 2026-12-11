@@ -25,9 +25,9 @@ use crate::cutaway::{Focus, Mask};
 use crate::grass::{Grass, TerrainDetail};
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
-    Edge, Highlights, LotTail, RenderOptions, Stats, TilePlaces, ViewDependence, background,
-    hidden_people, holds_person, moving_roots_classified, paint_lot_from_env, paint_lot_patched,
-    paint_lot_scrolled, paint_lot_with_env_hook, scroll_phase, shadow_of_chain,
+    Before, Edge, Highlights, LotTail, RenderOptions, Stats, TilePlaces, ViewDependence,
+    background, hidden_people, holds_person, moving_roots_classified, paint_lot_from_env,
+    paint_lot_patched, paint_lot_scrolled, paint_lot_with_env_hook, scroll_phase, shadow_of_chain,
     wall_objects_on_level, worth_scrolling,
 };
 use sims_sim::{Object, World};
@@ -47,8 +47,9 @@ pub enum CacheHit {
     Scroll,
     /// Patch hit: the cached `Pass::Lot` surface differed only in which
     /// objects are pointed, moving or held (after a scroll, if the camera
-    /// moved too); repainted only what the draw commands that changed
-    /// reach (see `scene::patch`), bit for bit as a full repaint.
+    /// moved too), or, after a scroll, in its cutaway mask; repainted only
+    /// what the draw commands that changed reach (see `scene::patch`), bit
+    /// for bit as a full repaint.
     Patch,
     /// Full cache miss: painted terrain/floors/walls/trims and objects.
     #[default]
@@ -87,10 +88,9 @@ pub struct LotCache {
     others: Vec<Entry>,
     /// Tier 1: level-1 static environment (before `objects(1)`).
     env: Option<EnvEntry>,
-    /// Recycled Tier-2 / Tier-1 backing canvases kept across deferred pan
-    /// misses so settling never reallocates multi-megabyte buffers.
+    /// A retired Tier-2 backing canvas, recycled by the next snapshot so a
+    /// miss does not reallocate a multi-megabyte buffer.
     spare_entry: Option<Canvas>,
-    spare_env: Option<Canvas>,
     grass: Option<GrassEntry>,
     last_hit: CacheHit,
     /// True iff the most recent `draw_lot_with_preview_options_highlights_and_dirty`
@@ -98,17 +98,8 @@ pub struct LotCache {
     last_restore_was_partial: bool,
     /// True iff `self.entry` holds the exact `Pass::Lot` surface of the most
     /// recent `draw_lot_with_preview_and_options` call (false after `clear()`
-    /// or when the most recent draw bypassed caching via `!can_cache` or a
-    /// deferred pan miss).
+    /// or when the most recent draw bypassed caching via `!can_cache`).
     entry_is_current: bool,
-    /// Camera origin of the most recent draw, used to detect consecutive pan
-    /// misses and defer the 6.3 MB Tier-1/Tier-2 snapshots until the camera
-    /// settles for one frame.
-    last_origin: Option<[i32; 2]>,
-    /// Consecutive `CacheHit::Miss` draws whose `camera.origin` changed from
-    /// the previous draw. When `>= 2`, Tier-1 and Tier-2 pixel snapshots are
-    /// skipped until the camera stops moving.
-    pan_miss_streak: u32,
 }
 
 struct Entry {
@@ -460,13 +451,10 @@ impl LotCache {
         self.others.clear();
         self.env = None;
         self.spare_entry = None;
-        self.spare_env = None;
         self.grass = None;
         self.last_hit = CacheHit::Miss;
         self.last_restore_was_partial = false;
         self.entry_is_current = false;
-        self.last_origin = None;
-        self.pan_miss_streak = 0;
     }
 
     /// Which cache tier satisfied the most recent [`LotCache::draw_lot_with_preview`] call.
@@ -748,7 +736,12 @@ impl LotCache {
                     same
                 };
 
-                if mask_match
+                // Only the cutaway mask changed on a scroll: the surface
+                // scrolls with its own mask, then is patched to the new
+                // one, comparing the whole frames' commands since the mask
+                // cuts level 1's walls.
+                let remask = !mask_match;
+                if (mask_match || scroll)
                     && k.hidden_people
                         .iter()
                         .copied()
@@ -772,6 +765,8 @@ impl LotCache {
                         }
                     }
                     if shadows_ok && movable && !scroll {
+                        // Only reached when the mask matched: a different
+                        // mask needs a scroll here.
                         phase_seed = true;
                     } else if shadows_ok && (scroll || !marks_match) {
                         let grass_matches = self
@@ -794,11 +789,14 @@ impl LotCache {
                             tail,
                         } = entry;
                         let bg = background(time_of_day, house);
+                        // The scrolled surface's commands, which a new
+                        // mask is patched from.
+                        let mut scrolled_all = None;
                         if scroll {
-                            // Scrolled with its own marks, then patched to
-                            // the new ones below.
+                            // Scrolled with its own marks and mask, then
+                            // patched to the new ones below.
                             let previous = view.take().expect("scroll needs a recorded view");
-                            let (stats, scrolled, scrolled_tail) = paint_lot_scrolled(
+                            let (stats, scrolled, scrolled_commands) = paint_lot_scrolled(
                                 world,
                                 lot,
                                 assets,
@@ -818,7 +816,12 @@ impl LotCache {
                             key.camera = *camera;
                             *cached_stats = stats;
                             *view = Some(scrolled);
-                            *tail = Some(scrolled_tail);
+                            if remask {
+                                *tail = None;
+                                scrolled_all = Some(scrolled_commands);
+                            } else {
+                                *tail = Some(scrolled_commands.into_tail());
+                            }
                             self.last_hit = CacheHit::Scroll;
                         }
                         // Whether `canvas` holds `cached` but for `dirty`.
@@ -830,8 +833,19 @@ impl LotCache {
                             && canvas.width == cached.width
                             && canvas.height == cached.height;
                         let mut patched = Vec::new();
-                        if !marks_match {
-                            let previous = tail.take().expect("a patch needs the draw commands");
+                        if !marks_match || remask {
+                            let previous_tail;
+                            let previous = match &scrolled_all {
+                                Some(all) => Before::All(all),
+                                None => {
+                                    previous_tail =
+                                        tail.take().expect("a patch needs the draw commands");
+                                    Before::Tail(&previous_tail)
+                                }
+                            };
+                            if remask {
+                                key.cut_mask = computed_mask.take();
+                            }
                             let (stats, view_now, tail_now, rects) = paint_lot_patched(
                                 world,
                                 lot,
@@ -841,7 +855,7 @@ impl LotCache {
                                 preview,
                                 options,
                                 cached,
-                                &previous,
+                                previous,
                                 grass,
                                 held.clone(),
                                 key.cut_mask.as_ref(),
@@ -870,8 +884,6 @@ impl LotCache {
                             _ => canvas.restore_pixels_from(cached, bg),
                         }
                         self.entry_is_current = true;
-                        self.last_origin = Some(camera.origin);
-                        self.pan_miss_streak = 0;
                         return *cached_stats;
                     }
                     if shadows_ok && same_origin {
@@ -897,8 +909,6 @@ impl LotCache {
                         }
                         self.last_hit = CacheHit::Full;
                         self.entry_is_current = true;
-                        self.last_origin = Some(camera.origin);
-                        self.pan_miss_streak = 0;
                         return entry.stats;
                     }
                 }
@@ -1027,28 +1037,16 @@ impl LotCache {
                     );
                     self.last_hit = CacheHit::Environment;
                     self.entry_is_current = true;
-                    self.last_origin = Some(camera.origin);
-                    self.pan_miss_streak = 0;
                     return stats;
                 }
             }
         }
 
         // --- Full cache miss: refresh grass tables only when grass inputs changed ---
-        let origin_changed = self.last_origin.is_some_and(|prev| prev != camera.origin);
-        self.last_origin = Some(camera.origin);
-        // A surface seeding a new scroll phase is worth its snapshot: the
-        // pan scrolls from it as soon as it comes back to that phase.
-        if origin_changed && !phase_seed {
-            self.pan_miss_streak = self.pan_miss_streak.saturating_add(1);
-        } else {
-            self.pan_miss_streak = 0;
-        }
-        // During consecutive pan misses, defer the 6.3 MB Tier-1 (`env_src`)
-        // and Tier-2 (`entry`) snapshots until the camera settles for 1 frame.
-        let defer_snapshot = can_cache && self.pan_miss_streak >= 2;
-        let should_snapshot = can_cache && !defer_snapshot;
-        if should_snapshot {
+        // Every cacheable miss is snapshotted, panning or not: the next
+        // frame of a pan scrolls from it (or patches it), where a skipped
+        // snapshot would leave nothing to scroll and miss again.
+        if can_cache {
             retire_entry(
                 &mut self.entry,
                 &mut self.others,
@@ -1077,19 +1075,8 @@ impl LotCache {
             None
         };
 
-        if defer_snapshot {
-            if let Some(old_env) = self.env.take() {
-                self.spare_env = Some(old_env.canvas);
-            }
-            if let Some(old_entry) = self.entry.take() {
-                self.spare_entry = Some(old_entry.canvas);
-            }
-        }
-        let mut env_canvas_slot = if should_snapshot {
-            self.env
-                .take()
-                .map(|e| e.canvas)
-                .or_else(|| self.spare_env.take())
+        let mut env_canvas_slot = if can_cache {
+            self.env.take().map(|e| e.canvas)
         } else {
             None
         };
@@ -1108,10 +1095,10 @@ impl LotCache {
             held.clone(),
             cut_mask.as_ref(),
             wall_openings0.as_ref(),
-            should_snapshot,
+            can_cache,
             highlights,
             |env_src, stats_so_far, view_so_far| {
-                if should_snapshot {
+                if can_cache {
                     let target =
                         env_canvas_slot.get_or_insert_with(|| Canvas::new(0, 0, [0, 0, 0]));
                     target.snapshot_pixels_from(env_src);
@@ -1123,7 +1110,7 @@ impl LotCache {
 
         self.last_hit = CacheHit::Miss;
 
-        if !should_snapshot {
+        if !can_cache {
             self.entry_is_current = false;
             return stats;
         }

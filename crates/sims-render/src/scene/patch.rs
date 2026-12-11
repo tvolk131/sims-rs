@@ -13,8 +13,10 @@
 //! commands outside it reach.
 //!
 //! The commands of level 1's environment (before its objects) are not
-//! compared: [`LotCache`](crate::LotCache) keys its level-1 environment
-//! without the marks, so they are the same in both frames.
+//! compared when only the marks changed: [`LotCache`](crate::LotCache) keys
+//! its level-1 environment without the marks, so they are the same in both
+//! frames. When the cutaway mask changed too, which cuts level 1's walls,
+//! the whole frames' commands are compared ([`Before::All`]).
 
 use super::*;
 use crate::canvas::Rect;
@@ -44,17 +46,47 @@ impl Painter<'_> {
     }
 }
 
+/// Every draw command of a lot pass, and where level 1's objects start
+/// among them.
+pub(crate) struct LotCommands {
+    all: Vec<DrawCmd>,
+    tail_from: usize,
+}
+
+impl LotCommands {
+    /// All the commands `painter` generated.
+    pub(super) fn take(painter: &mut Painter<'_>) -> Self {
+        let all = std::mem::take(&mut painter.commands);
+        let tail_from = painter.tail_from.min(all.len());
+        Self { all, tail_from }
+    }
+
+    /// The commands from level 1's objects on.
+    pub(crate) fn into_tail(mut self) -> LotTail {
+        LotTail(self.all.split_off(self.tail_from))
+    }
+}
+
+/// What [`paint_lot_patched`] compares the new frame's commands with: the
+/// cached surface's [`LotTail`] when its level-1 environment is the new
+/// frame's, or all of its commands when it may not be.
+pub(crate) enum Before<'a> {
+    Tail(&'a LotTail),
+    All(&'a LotCommands),
+}
+
 /// How many insertions and deletions the comparison of two tails looks
 /// for before it takes every command between their common head and tail
 /// as changed.
 const MOST_EDITS: usize = 2048;
 
 /// Repaints `canvas`, which holds the lot pass of the same frame but for
-/// its marks, with `previous` its [`LotTail`], as the lot pass with
-/// `held` and `highlights`, bit for bit as [`paint_lot_with_env_hook`]
-/// paints it. Returns its [`Stats`], [`ViewDependence`] and [`LotTail`],
-/// and the rectangles it repainted. `canvas` must be exactly
-/// `width * height` pixels.
+/// its marks (and, with [`Before::All`], its cutaway mask), with
+/// `previous` its commands, as the lot pass with `held`, `cut_mask` and
+/// `highlights`, bit for bit as [`paint_lot_with_env_hook`] paints it.
+/// Returns its [`Stats`], [`ViewDependence`] and [`LotTail`], and the
+/// rectangles it repainted. `canvas` must be exactly `width * height`
+/// pixels.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_lot_patched(
     world: &World,
@@ -65,7 +97,7 @@ pub(crate) fn paint_lot_patched(
     preview: Option<(u16, u16)>,
     options: RenderOptions,
     canvas: &mut Canvas,
-    previous: &LotTail,
+    previous: Before<'_>,
     grass: &Grass,
     held: BTreeSet<u16>,
     cut_mask: Option<&Mask>,
@@ -95,8 +127,11 @@ pub(crate) fn paint_lot_patched(
     let view = painter.view.take().expect("the view is recorded above");
     let from = painter.tail_from.min(painter.commands.len());
     let rects = {
-        let new = &painter.commands[from..];
-        let (gone, came) = outside_common(&previous.0, new, MOST_EDITS);
+        let (old, new) = match previous {
+            Before::Tail(tail) => (&tail.0[..], &painter.commands[from..]),
+            Before::All(all) => (&all.all[..], &painter.commands[..]),
+        };
+        let (gone, came) = outside_common(old, new, MOST_EDITS);
         let assets: &Assets = painter.assets;
         let edited = |cmds: &'_ [DrawCmd], flags: Vec<bool>| {
             cmds.iter()
@@ -105,7 +140,7 @@ pub(crate) fn paint_lot_patched(
                 .filter_map(|(cmd, _)| footprint(cmd, assets))
                 .collect::<Vec<_>>()
         };
-        let mut rects = edited(&previous.0, gone);
+        let mut rects = edited(old, gone);
         rects.extend(edited(new, came));
         tidy(rects, painter.canvas.width, painter.canvas.height)
     };

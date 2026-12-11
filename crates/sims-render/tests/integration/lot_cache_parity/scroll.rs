@@ -2,7 +2,8 @@
 //! passes: every zoom, rotation, level and walls mode, pans in every
 //! direction and of every row parity, jumps too far to scroll, a viewport
 //! shorter than the canvas, night lamps, the floor grid, a cutaway that
-//! changes under the pan, and partial restores after a scroll.
+//! changes under the pan, partial restores after a scroll, steps right
+//! after consecutive misses, and an oscillating edge pan.
 
 use super::*;
 
@@ -87,7 +88,7 @@ fn draw_both_with(
     );
     assert_eq!(stats, want, "stats at {label} ({hit:?})");
     assert!(cached == uncached, "canvas at {label} ({hit:?})");
-    if hit == CacheHit::Scroll {
+    if matches!(hit, CacheHit::Scroll | CacheHit::Patch) {
         assert_eq!(
             cache.last_lot_depth(),
             Some(&uncached.depth[..]),
@@ -249,7 +250,7 @@ fn long_pans_scroll_at_night_with_lamps_and_the_grid() {
 }
 
 #[test]
-fn a_cutaway_that_changes_under_the_pan_repaints_and_seeds_again() {
+fn a_cutaway_that_changes_under_the_pan_patches_the_scrolled_surface() {
     let Some((mut opened, lot)) = house05() else {
         return;
     };
@@ -285,8 +286,10 @@ fn a_cutaway_that_changes_under_the_pan_repaints_and_seeds_again() {
             &format!("cutaway step {step}"),
         ));
     }
+    // A cutaway that changes under a scroll patches the scrolled surface
+    // rather than repainting it whole.
     assert!(
-        hits.contains(&CacheHit::Miss) && hits.contains(&CacheHit::Scroll),
+        hits.contains(&CacheHit::Scroll) && hits.contains(&CacheHit::Patch),
         "{hits:?}"
     );
 }
@@ -653,4 +656,230 @@ fn coming_back_to_a_kept_origin_restores_it_whole_then_partly() {
         (CacheHit::Full, true)
     );
     assert!(canvas == fresh(&camera, &mut opened), "steady at home");
+}
+
+/// Pan frames that miss (jumps too far to scroll) each keep their surface,
+/// so the very next step scrolls from the last of them however many came
+/// before: a pan never locks the cache out of scrolling.
+#[test]
+fn a_step_after_consecutive_pan_misses_scrolls_at_once() {
+    let Some((mut opened, lot)) = house05() else {
+        return;
+    };
+    let options = RenderOptions::default();
+    let viewport = (SIZE[0] as u32, SIZE[1] as u32);
+    for walls in [Walls::Up, Walls::Cutaway] {
+        let mut camera = centered(&lot, Zoom::Medium, 0, 1, walls);
+        let mut cache = LotCache::new();
+        let mut draw = |camera: &Camera, label: String| {
+            draw_both(
+                &mut cache,
+                &opened.world,
+                &lot,
+                &mut opened.assets,
+                camera,
+                SIZE,
+                viewport,
+                options,
+                &label,
+            )
+        };
+        draw(&camera, format!("{walls:?} start"));
+        for round in 0..3 {
+            let jump = if round % 2 == 0 { 400 } else { -400 };
+            for miss in 0..4 {
+                camera.origin[0] += jump;
+                let hit = draw(&camera, format!("{walls:?} round {round} jump {miss}"));
+                assert_eq!(hit, CacheHit::Miss, "{walls:?} round {round}: a jump");
+            }
+            for step in 0..2 {
+                camera.origin[0] -= 5;
+                let hit = draw(&camera, format!("{walls:?} round {round} step {step}"));
+                // A cutaway that moved with the view patches the scroll.
+                let want: &[CacheHit] = match walls {
+                    Walls::Cutaway => &[CacheHit::Scroll, CacheHit::Patch],
+                    _ => &[CacheHit::Scroll],
+                };
+                assert!(
+                    want.contains(&hit),
+                    "{walls:?} round {round} step {step}: {hit:?} after the misses"
+                );
+            }
+        }
+    }
+}
+
+/// An edge pan of 5 pixels a frame while a held arrow key jumps the view
+/// 64 pixels back every tenth frame, in Walls Up and in Cutaway, whose
+/// walls follow the pointer as it sweeps the lot.
+/// Every frame matches an uncached pass, and none after the first repaints
+/// whole: a cutaway that changes under a scroll patches the scrolled
+/// surface to the new mask.
+#[test]
+fn an_oscillating_edge_pan_scrolls_or_patches_every_frame() {
+    let Some((mut opened, lot)) = house05() else {
+        return;
+    };
+    let options = RenderOptions::default();
+    let viewport = (SIZE[0] as u32, SIZE[1] as u32);
+    let mut remasks = 0;
+    for zoom in [Zoom::Medium, Zoom::Near] {
+        for walls in [Walls::Up, Walls::Cutaway] {
+            let mut camera = centered(&lot, zoom, 0, 1, walls);
+            camera.focus.selected = Some(Selected {
+                tile: [25, 25],
+                level: 1,
+                room: 1,
+            });
+            let mut cache = LotCache::new();
+            let mut hits = Vec::new();
+            for frame in 0..60 {
+                if frame > 0 {
+                    camera.origin[0] += if frame % 10 == 1 { 64 } else { -5 };
+                }
+                // The pointer sweeps the lot, moving the cutaway with it.
+                let snapshot = camera;
+                camera.focus.point(
+                    &lot,
+                    &snapshot,
+                    [30 + frame * 11 % 260, 40 + frame * 7 % 170],
+                );
+                hits.push(draw_both(
+                    &mut cache,
+                    &opened.world,
+                    &lot,
+                    &mut opened.assets,
+                    &camera,
+                    SIZE,
+                    viewport,
+                    options,
+                    &format!("{zoom:?} {walls:?} frame {frame}"),
+                ));
+            }
+            let count = |want: CacheHit| hits.iter().filter(|&&hit| hit == want).count();
+            eprintln!(
+                "{zoom:?} {walls:?}: {} scrolled, {} patched, {} missed",
+                count(CacheHit::Scroll),
+                count(CacheHit::Patch),
+                count(CacheHit::Miss)
+            );
+            assert!(
+                !hits[1..].contains(&CacheHit::Miss),
+                "{zoom:?} {walls:?}: {hits:?}"
+            );
+            if walls == Walls::Cutaway {
+                remasks += count(CacheHit::Patch);
+            }
+        }
+    }
+    assert!(remasks > 0, "the cutaway never changed under the pan");
+}
+
+/// After a scroll whose cutaway changed, and so was patched to the new
+/// mask, the cache keeps the frame's lot depth, and a redraw at the same
+/// origin restores only what was drawn over the lot, matching an uncached
+/// pass.
+#[test]
+fn a_remasked_scroll_keeps_its_depth_and_restores_partly() {
+    let Some((mut opened, lot)) = house05() else {
+        return;
+    };
+    let options = RenderOptions::default();
+    let none = Highlights::default();
+    let viewport = (SIZE[0] as u32, SIZE[1] as u32);
+    let mut camera = centered(&lot, Zoom::Medium, 0, 1, Walls::Cutaway);
+    camera.focus.selected = Some(Selected {
+        tile: [25, 25],
+        level: 1,
+        room: 1,
+    });
+    let mut cache = LotCache::new();
+    let mut canvas = Canvas::new(SIZE[0], SIZE[1], [0, 0, 0]);
+    let full_rects = [[40, 30, 120, 150]];
+    let color_rects = [[0, 180, 320, 240]];
+    let draw = |cache: &mut LotCache,
+                camera: &Camera,
+                assets: &mut sims_render::Assets,
+                dirty: Option<sims_render::DirtyRestore<'_>>,
+                canvas: &mut Canvas| {
+        cache.draw_lot_with_preview_options_highlights_and_dirty(
+            &opened.world,
+            &lot,
+            assets,
+            camera,
+            viewport,
+            None,
+            options,
+            &none,
+            dirty,
+            canvas,
+        );
+        cache.last_hit()
+    };
+    let mut remasks = 0;
+    for frame in 0..60 {
+        if frame > 0 {
+            camera.origin[0] += if frame % 10 == 1 { 64 } else { -5 };
+        }
+        let snapshot = camera;
+        camera.focus.point(
+            &lot,
+            &snapshot,
+            [30 + frame * 11 % 260, 40 + frame * 7 % 170],
+        );
+        if draw(&mut cache, &camera, &mut opened.assets, None, &mut canvas) != CacheHit::Patch {
+            continue;
+        }
+        remasks += 1;
+        let mut fresh = Canvas::new(SIZE[0], SIZE[1], [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &opened.world,
+            &lot,
+            &mut opened.assets,
+            &camera,
+            viewport,
+            None,
+            options,
+            &mut fresh,
+        );
+        assert!(canvas == fresh, "frame {frame}: the remasked scroll");
+        assert_eq!(
+            cache.last_lot_depth(),
+            Some(&fresh.depth[..]),
+            "frame {frame}: lot depth"
+        );
+        // Something drawn over the lot after it: a person and the panel.
+        for y in 0..SIZE[1] {
+            for x in 0..SIZE[0] {
+                let inside = |[x0, y0, x1, y1]: [i32; 4]| {
+                    (x0..x1).contains(&(x as i32)) && (y0..y1).contains(&(y as i32))
+                };
+                let i = y * SIZE[0] + x;
+                if inside(full_rects[0]) {
+                    canvas.color[i] = 0x010203;
+                    canvas.depth[i] = 7;
+                } else if inside(color_rects[0]) {
+                    canvas.color[i] = 0x040506;
+                }
+            }
+        }
+        let dirty = sims_render::DirtyRestore {
+            full_rects: &full_rects,
+            color_only_rects: &color_rects,
+        };
+        assert_eq!(
+            draw(
+                &mut cache,
+                &camera,
+                &mut opened.assets,
+                Some(dirty),
+                &mut canvas
+            ),
+            CacheHit::Full,
+            "frame {frame}"
+        );
+        assert!(cache.last_restore_was_partial(), "frame {frame}");
+        assert!(canvas == fresh, "frame {frame}: partial restore");
+    }
+    assert!(remasks > 0, "the cutaway never changed under the pan");
 }
