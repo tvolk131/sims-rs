@@ -768,15 +768,15 @@ pub(super) struct SomeBinding {
 impl SomeBinding {
     /// The name, tuple and type a [`V2Stmt::LetSome`] / [`V2Stmt::IfLetSome`] records for this
     /// binding of `init`'s value. `Some(mut o)` binding a cursor handle (`Some(mut o: Object)`,
-    /// or `Some(mut o)` of a `SetToNext::..first()`, whose `Some` is an `Object`) records the
-    /// type `&mut Object`, which no pattern spells ([`Parser::parse_some_binding`]): the
-    /// mutable handle `v2::cursor` binds, which may be assigned or stepped as a
-    /// `let mut o: Object` may. A value binding is a local the body may write either way, so
+    /// or `Some(mut o)` of a `SetToNext::..first()` or `CreateObject::new(..)..spawn()`, whose
+    /// `Some` is an `Object`) records the type `&mut Object`, which no pattern spells
+    /// ([`Parser::parse_some_binding`]): the mutable handle `v2::cursor` binds, which may be
+    /// assigned or stepped as a `let mut o: Object` may. A value binding is a local the body may write either way, so
     /// its `mut` changes nothing.
     pub(super) fn into_parts(self, init: &V2Expr) -> (String, Option<Vec<String>>, Option<V2Type>) {
         let handle = match &self.ty {
             Some(V2Type::Object) => true,
-            None => crate::v2::cursor::first_find(init).is_some(),
+            None => crate::v2::cursor::object_option(init),
             Some(_) => false,
         };
         let ty = if self.is_mut && handle {

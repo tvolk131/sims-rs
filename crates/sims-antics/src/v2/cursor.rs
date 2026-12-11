@@ -351,6 +351,11 @@ pub struct CursorParams {
     /// The names among `Rel` and `std::rel`'s try helpers the file may give a meaning of its
     /// own, one bit each ([`may_rebind_rel`], [`crate::v2::temp_bindings::UserRelGuard`]).
     user_rel: u8,
+    /// The file declares or imports a callable named as a builtin whose `&mut` place
+    /// `temp_bindings` trusts by name (`inc_lt`, `dec_gt`, `distance_to`, `direction_to`,
+    /// `direction_from`), which a call of that name may then run instead of the builtin
+    /// ([`crate::v2::temp_bindings::UserPlaceGuard`]).
+    user_place: bool,
 }
 
 /// Notes `value` for `key`: a key noted twice with slots at different places has none.
@@ -551,11 +556,12 @@ impl CursorParams {
     /// A scope whose calls may resolve to helpers another file declares (an object made from
     /// an imported template, a `pub` template): no name a guard of `temp_bindings` checks is
     /// taken as the builtin (`random`, the bitflags tests, `Rel` and `std::rel`'s try
-    /// helpers).
+    /// helpers, the step tests and the other `&mut` place builtins).
     fn trust_no_builtin_name(&mut self) {
         self.user_draw = true;
         self.user_flag_test = true;
         self.user_rel = crate::v2::temp_bindings::ALL_REL_NAMES;
+        self.user_place = true;
     }
 
     /// `self` and `other` merged (a top-level helper's calls may resolve in either scope).
@@ -571,6 +577,7 @@ impl CursorParams {
         self.user_draw |= other.user_draw;
         self.user_flag_test |= other.user_flag_test;
         self.user_rel |= other.user_rel;
+        self.user_place |= other.user_place;
     }
 }
 
@@ -629,6 +636,8 @@ fn file_params(
     let flag_test = |n: &str| crate::v2::temp_bindings::UNRESERVED_FLAG_TESTS.contains(&n);
     top.user_flag_test = guards.flag_test || imported.iter().any(|n| flag_test(n));
     top.user_rel = guards.rel;
+    let place = |n: &str| crate::v2::temp_bindings::PLACE_BUILTINS.contains(&n);
+    top.user_place = guards.place || imported.iter().any(|n| place(n));
     for item in &file.items {
         if let V2Item::ExternMod(e) = item {
             top.note_extern(e);
@@ -971,25 +980,39 @@ fn declares_callable(file: &V2File, named: impl Fn(&str) -> bool) -> bool {
 /// whether it declares or imports a callable named `random`
 /// ([`crate::v2::temp_bindings::UserDrawGuard`]) or named as a bitflags test
 /// ([`crate::v2::temp_bindings::UserFlagTestGuard`]), and the names among `Rel` and the
-/// `std::rel` try helpers it may give a meaning of its own ([`may_rebind_rel`]). An
-/// incremental build whose preamble changes any of them builds in full.
+/// `std::rel` try helpers it may give a meaning of its own ([`may_rebind_rel`]), and whether it
+/// declares or imports one named as a builtin whose `&mut` place it trusts by name
+/// ([`crate::v2::temp_bindings::UserPlaceGuard`]). A glob of a module outside `std` may bind
+/// any of those names, so it sets each. An incremental build whose preamble changes any of them
+/// builds in full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileGuards {
     draw: bool,
     flag_test: bool,
     rel: u8,
+    place: bool,
 }
 
 impl FileGuards {
     pub(crate) fn of(file: &V2File) -> Self {
         let flag_test = |n: &str| crate::v2::temp_bindings::UNRESERVED_FLAG_TESTS.contains(&n);
+        let place = |n: &str| crate::v2::temp_bindings::PLACE_BUILTINS.contains(&n);
+        // A glob of a module outside `std` may bind any of the names (`std` is the bundled
+        // modules' alone, and binds none of them).
+        let glob = file.uses.iter().any(|u| {
+            u.module_path.first().is_none_or(|m| m != "std")
+                && u.items.iter().any(|i| i.name == "*")
+        });
+        let extern_fn = |named: &dyn Fn(&str) -> bool| {
+            file.items.iter().any(
+                |item| matches!(item, V2Item::ExternMod(e) if e.fns.iter().any(|f| named(&f.name))),
+            )
+        };
         Self {
-            draw: declares_callable(file, |n| n == "random"),
-            flag_test: declares_callable(file, flag_test)
-                || file.items.iter().any(|item| {
-                    matches!(item, V2Item::ExternMod(e) if e.fns.iter().any(|f| flag_test(&f.name)))
-                }),
+            draw: declares_callable(file, |n| n == "random") || glob,
+            flag_test: declares_callable(file, flag_test) || extern_fn(&flag_test) || glob,
             rel: may_rebind_rel(file),
+            place: declares_callable(file, place) || extern_fn(&place) || glob,
         }
     }
 }
@@ -1130,6 +1153,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
     let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
     let _flags = crate::v2::temp_bindings::UserFlagTestGuard::set(params.user_flag_test);
     let _rel = crate::v2::temp_bindings::UserRelGuard::set(params.user_rel);
+    let _place = crate::v2::temp_bindings::UserPlaceGuard::set(params.user_place);
     for m in members {
         match m {
             ObjectMember::Tree(t) => {
@@ -1187,9 +1211,13 @@ fn desugar_fn(f: &mut crate::v2::ast::FnDecl, params: &CursorParams) -> Result<(
     let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
     let _flags = crate::v2::temp_bindings::UserFlagTestGuard::set(params.user_flag_test);
     let _rel = crate::v2::temp_bindings::UserRelGuard::set(params.user_rel);
+    let _place = crate::v2::temp_bindings::UserPlaceGuard::set(params.user_place);
     crate::v2::temp_args::refuse_named_temps(&f.name, f.span, "an inline helper")?;
     for d in f.params.iter().filter_map(|p| p.default.as_ref()) {
         crate::v2::temp_args::refuse_staged_in(d, "a parameter default")?;
+    }
+    for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+        expand_spawn_tests(d)?;
     }
     let ret = f.return_type.clone();
     desugar_body_in(
@@ -1502,15 +1530,18 @@ pub fn moves_cursor(s: &V2Stmt, moving_fns: &MovingFns) -> bool {
         {
             found = true;
         }
+        // A value binding of a spawn (`Some(k: ObjectId) = CreateObject::new(..)..spawn()`)
+        // puts the cursor back after it saves the new object: only its operands may move it.
+        V2Stmt::LetSome { init, .. } | V2Stmt::IfLetSome { init, .. } if spawn_find(init) => {
+            if let V2Expr::MethodCall { receiver, args, .. } = init {
+                for e in std::iter::once(receiver.as_ref()).chain(args.iter().map(|a| &a.value)) {
+                    found |= moves_cursor_expr(e, moving_fns);
+                }
+            }
+        }
         _ => {
             for e in stmt_exprs(st) {
-                walk_expr(e, &mut |x| {
-                    found |= matches!(x, V2Expr::MutRef { inner, .. } if moving_fns.writes_handle(inner))
-                        || crate::v2::lower::node_moves_cursor_implicitly(x)
-                        || is_on_step(x, moving_fns)
-                        || calls_one_of(x, moving_fns)
-                        || moving_fns.passes_target(x);
-                });
+                found |= moves_cursor_expr(e, moving_fns);
             }
         }
     });
@@ -1681,7 +1712,7 @@ fn mut_handle(s: &V2Stmt) -> bool {
 /// `Some(o: Object)`, a pattern binding a cursor handle: `let Some(o: Object) = P else { .. };`
 /// or `if let Some(o: Object) = P { .. }`; `Some(mut o: Object)` (whose type the parser
 /// records as `&mut Object`, which no pattern spells); and `Some(o)` / `Some(mut o)` of a
-/// [`first_find`], whose `Some` is an `Object`.
+/// [`first_find`] or a [`spawn_find`], whose `Some` is an `Object` ([`object_option`]).
 fn option_handle(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
     match s {
         V2Stmt::LetSome {
@@ -1710,7 +1741,7 @@ fn handle_pattern_type(ty: Option<&V2Type>, init: &V2Expr) -> Option<bool> {
     match ty {
         Some(V2Type::Object) => Some(false),
         Some(V2Type::MutRef(inner)) if **inner == V2Type::Object => Some(true),
-        None if first_find(init).is_some() => Some(false),
+        None if object_option(init) => Some(false),
         _ => None,
     }
 }
@@ -1734,9 +1765,8 @@ fn cursor_producer(
     init: &V2Expr,
     moving_fns: &MovingFns,
 ) -> Result<(Option<V2Stmt>, V2Expr)> {
-    if first_find(init).is_some() {
-        let (start, step) = first_step(init)?;
-        return Ok((Some(start), step));
+    if object_option(init) {
+        return object_step(init);
     }
     cursor_builtin(span, name, init, moving_fns).map(|cond| (None, cond))
 }
@@ -1790,6 +1820,119 @@ fn cursor_builtin(span: Span, name: &str, init: &V2Expr, moving_fns: &MovingFns)
             ),
         )),
     }
+}
+
+/// `CreateObject::new(..)...spawn()`: the object it makes, as an `Option<Object>`. The Create
+/// Object Instance primitive leaves the object it makes in the cursor and is `true`, or is
+/// `false` before it writes the cursor (`sims-vm` `primitives/create.rs`: each failure returns
+/// before `finish_new` sets the frame's stack object), so its `Some(o)` is a cursor handle
+/// and the spawn is `..spawn_into_stack()` ([`spawn_step`]). A `CreateObject::typed::<T>()`
+/// spawn is an `Option<T>`, a value its `Some(v)` binds to a local.
+pub(crate) const SPAWN: &str = "spawn";
+
+/// Whether `e` is `CreateObject::new(..)...spawn()` ([`SPAWN`]).
+pub(crate) fn spawn_find(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::MethodCall { method, .. } if method == SPAWN)
+        && crate::v2::lower::extract_builder_chain(e)
+            .is_some_and(|c| c.noun == "CreateObject" && c.ctor == "new")
+}
+
+/// Whether `e` is an `Option<Object>` whose `Some` is the object it leaves in the cursor: a
+/// [`first_find`] or a [`spawn_find`].
+pub(crate) fn object_option(e: &V2Expr) -> bool {
+    first_find(e).is_some() || spawn_find(e)
+}
+
+/// `CreateObject::new(..)...spawn()` ([`spawn_find`]) as the condition that makes the object
+/// and leaves it in the cursor: `..spawn_into_stack()`.
+fn spawn_step(e: &V2Expr) -> Result<V2Expr> {
+    let V2Expr::MethodCall {
+        span,
+        receiver,
+        type_args,
+        args,
+        ..
+    } = e
+    else {
+        unreachable!("spawn_find matches a method call");
+    };
+    if !type_args.is_empty() || !args.is_empty() {
+        return Err(Error::at(
+            *span,
+            "'CreateObject::..spawn()' takes no argument (make a typed object with 'CreateObject::typed::<T>()')",
+        ));
+    }
+    Ok(V2Expr::MethodCall {
+        span: *span,
+        receiver: receiver.clone(),
+        method: "spawn_into_stack".to_owned(),
+        type_args: Vec::new(),
+        args: Vec::new(),
+    })
+}
+
+/// What `CreateObject::new(..)..spawn()` takes, for the message refusing another use of it.
+pub(crate) const SPAWN_USES: &str = "'CreateObject::new(..)..spawn()' is an 'Option<Object>': bind it ('if let Some(o) = ..spawn() { .. }', 'let Some(o) = ..spawn() else { .. };', 'let o = ..spawn()?;'), test it with '.is_some()' / '.is_none()' in a condition, or drop it with 'let _ = ..spawn();'";
+
+/// `e`, an [`object_option`], as the statement that starts it (none for a spawn) and the
+/// condition that is `true` when it leaves the object in the cursor.
+fn object_step(e: &V2Expr) -> Result<(Option<V2Stmt>, V2Expr)> {
+    if first_find(e).is_some() {
+        let (start, step) = first_step(e)?;
+        return Ok((Some(start), step));
+    }
+    spawn_step(e).map(|step| (None, step))
+}
+
+/// Rewrites each `X.spawn().is_some()` (`.is_none()`) of `e` outside a nested block to
+/// `X.spawn_into_stack()` (`!X.spawn_into_stack()`) ([`spawn_step`]), as `X.spawn_into_stack()`
+/// may stand anywhere a `bool` may: a call's argument or a parameter default too. A spawn starts
+/// no search, so unlike a [`first_find`] it may be any operand.
+fn expand_spawn_tests(e: &mut V2Expr) -> Result<()> {
+    if let V2Expr::MethodCall {
+        span,
+        receiver,
+        method,
+        type_args,
+        args,
+    } = e
+        && matches!(method.as_str(), "is_some" | "is_none")
+        && spawn_find(receiver)
+    {
+        let span = *span;
+        if !type_args.is_empty() || !args.is_empty() {
+            return Err(Error::at(span, format!("'.{method}()' takes no argument")));
+        }
+        let step = spawn_step(receiver)?;
+        *e = if method == "is_some" {
+            step
+        } else {
+            V2Expr::Unary {
+                span,
+                op: crate::v2::ast::V2UnaryOp::Not,
+                inner: Box::new(step),
+            }
+        };
+        return Ok(());
+    }
+    if let V2Expr::Call { callee, args, .. } = e {
+        expand_spawn_tests(callee)?;
+        for a in args {
+            expand_spawn_tests(&mut a.value)?;
+        }
+        return Ok(());
+    }
+    if let V2Expr::MethodCall { receiver, args, .. } = e {
+        expand_spawn_tests(receiver)?;
+        for a in args {
+            expand_spawn_tests(&mut a.value)?;
+        }
+        return Ok(());
+    }
+    for c in children_mut(e) {
+        expand_spawn_tests(c)?;
+    }
+    Ok(())
 }
 
 /// `SetToNext::X(..).first()`: the first object the `SetToNext` step finds from the start of
@@ -1874,8 +2017,16 @@ fn first_step(e: &V2Expr) -> Result<(V2Stmt, V2Expr)> {
 }
 
 /// The statement `F.first()?` stands for once its search has started ([`first_step`]),
-/// `step` its step: what `?` does on an `Option` in the body ([`TryExit`]).
-fn first_try(span: Span, try_span: Span, step: V2Expr, try_exit: TryExit<'_>) -> Result<V2Stmt> {
+/// `step` its step, or `F.spawn()?` with `step` its `..spawn_into_stack()` ([`spawn_step`]):
+/// what `?` does on an `Option` in the body ([`TryExit`]). `producer` names the method in a
+/// message.
+fn first_try(
+    span: Span,
+    try_span: Span,
+    step: V2Expr,
+    try_exit: TryExit<'_>,
+    producer: &str,
+) -> Result<V2Stmt> {
     match try_exit {
         TryExit::Tree => Ok(V2Stmt::Expr {
             span,
@@ -1902,7 +2053,7 @@ fn first_try(span: Span, try_span: Span, step: V2Expr, try_exit: TryExit<'_>) ->
         TryExit::Helper(ret) => Err(Error::at(
             try_span,
             format!(
-                "cannot use '?' on 'Option<Object>' in a function that returns '{}': declare the function '-> Option<..>', or bind the object with 'let Some(o) = ..first() else {{ .. }};'",
+                "cannot use '?' on 'Option<Object>' in a function that returns '{}': declare the function '-> Option<..>', or bind the object with 'let Some(o) = ..{producer}() else {{ .. }};'",
                 ret.map_or_else(|| "()".to_owned(), V2Type::display_name)
             ),
         )),
@@ -1920,8 +2071,9 @@ pub(crate) fn mentions_first(e: &V2Expr) -> bool {
 /// What `SetToNext::..first()` takes, for the message refusing another use of it.
 pub(crate) const FIRST_USES: &str = "'SetToNext::..first()' is an 'Option<Object>': bind it ('if let Some(o) = ..first() { .. }', 'let Some(o) = ..first() else { .. };', 'let o = ..first()?;'), or test it with '.is_some()' / '.is_none()' as the first operand of an 'if' condition, a 'return' value, a 'let' initializer or an expression statement (a later operand would start the search after the ones before it: write a 'let' chain, 'if a && let Some(o) = ..first() { .. }')";
 
-/// `let [mut] o[: Object] = SetToNext::X(..).first()?;`: the handle's name and whether it is
-/// mutable ([`expand_first_finds`]).
+/// `let [mut] o[: Object] = P?;`, `P` an [`object_option`] (`SetToNext::X(..).first()` or
+/// `CreateObject::new(..)..spawn()`): the handle's name and whether it is mutable
+/// ([`expand_first_finds`]).
 fn first_let(s: &V2Stmt) -> Option<(Span, &str, bool)> {
     match s {
         V2Stmt::Let {
@@ -1938,7 +2090,7 @@ fn first_let(s: &V2Stmt) -> Option<(Span, &str, bool)> {
             slot: None,
             temp: None,
             is_mut,
-        } if first_find(inner).is_some() => Some((*span, name.as_str(), *is_mut)),
+        } if object_option(inner) => Some((*span, name.as_str(), *is_mut)),
         _ => None,
     }
 }
@@ -1989,12 +2141,21 @@ fn first_operand_site(s: &mut V2Stmt) -> Option<&mut V2Expr> {
 /// - `F.first().is_some()` (`.is_none()`) as the first operand of a statement
 ///   ([`first_operand_site`]) is the step (`!` the step) after `stack_obj = 0;`.
 ///
-/// Any other use is refused when lowered ([`FIRST_USES`]).
+/// Any other use is refused when lowered ([`FIRST_USES`]). Each `CreateObject::new(..)..spawn()`
+/// ([`spawn_find`]) is rewritten the same way, with no statement before it:
+/// - `let [mut] o[: Object] = S.spawn()?;` is `S.spawn_into_stack()?;` and the handle;
+/// - `S.spawn()?;` is `S.spawn_into_stack()?;`;
+/// - `let _ = S.spawn();` is `S.spawn_into_stack();`;
+/// - `S.spawn().is_some()` (`.is_none()`) is `S.spawn_into_stack()` (`!` it) wherever a
+///   statement's condition or value spells it ([`expand_spawn_tests`]), as a spawn starts no
+///   search the operands before it could move.
+///
+/// Any other use is refused when lowered ([`SPAWN_USES`]).
 fn expand_first_finds(list: &mut Vec<V2Stmt>, try_exit: TryExit<'_>) -> Result<()> {
     let mut found = false;
     for s in list.iter() {
         for e in stmt_exprs(s) {
-            walk_expr(e, &mut |x| found |= first_find(x).is_some());
+            walk_expr(e, &mut |x| found |= object_option(x));
         }
     }
     if !found {
@@ -2040,9 +2201,10 @@ fn expand_first_finds(list: &mut Vec<V2Stmt>, try_exit: TryExit<'_>) -> Result<(
             else {
                 unreachable!("first_let matches a 'let' of a '?'");
             };
-            let (start, step) = first_step(inner)?;
-            out.push(start);
-            out.push(first_try(span, *try_span, step, try_exit)?);
+            let (start, step) = object_step(inner)?;
+            let producer = if start.is_some() { FIRST } else { SPAWN };
+            out.extend(start);
+            out.push(first_try(span, *try_span, step, try_exit, producer)?);
             if name != "_" {
                 out.push(V2Stmt::Let {
                     span,
@@ -2066,22 +2228,49 @@ fn expand_first_finds(list: &mut Vec<V2Stmt>, try_exit: TryExit<'_>) -> Result<(
                     span: try_span,
                 },
         } = &s
-            && first_find(inner).is_some()
+            && object_option(inner)
         {
+            let (what, producer) = if first_find(inner).is_some() {
+                ("SetToNext::..first()", FIRST)
+            } else {
+                ("CreateObject::..spawn()", SPAWN)
+            };
             if *assert {
                 return Err(Error::at(
                     *try_span,
-                    "'assert!' takes a 'bool', and 'SetToNext::..first()' is an 'Option<Object>': write 'assert!(..first().is_some())'",
+                    format!(
+                        "'assert!' takes a 'bool', and '{what}' is an 'Option<Object>': write 'assert!(..{producer}().is_some())'"
+                    ),
                 ));
             }
-            let (start, step) = first_step(inner)?;
-            out.push(start);
-            out.push(first_try(*span, *try_span, step, try_exit)?);
+            let (start, step) = object_step(inner)?;
+            out.extend(start);
+            out.push(first_try(*span, *try_span, step, try_exit, producer)?);
+            continue;
+        }
+        // `let _ = S.spawn();` drops the object it makes, which stays in the cursor.
+        if let V2Stmt::Let {
+            span,
+            name,
+            tuple: None,
+            ty: None,
+            init,
+            slot: None,
+            temp: None,
+            is_mut: false,
+        } = &s
+            && name == "_"
+            && spawn_find(init)
+        {
+            out.push(V2Stmt::Expr {
+                span: *span,
+                expr: spawn_step(init)?,
+            });
             continue;
         }
         // A whole statement `F.first().is_none();` runs the search and drops its result, as
         // `.is_some();` does: it is the step, whose negation would be a statement that does
-        // nothing.
+        // nothing. So is a whole `S.spawn().is_none();`.
         let whole = matches!(
             &s,
             V2Stmt::Expr {
@@ -2089,6 +2278,28 @@ fn expand_first_finds(list: &mut Vec<V2Stmt>, try_exit: TryExit<'_>) -> Result<(
                 ..
             }
         );
+        if whole
+            && let V2Stmt::Expr {
+                expr:
+                    V2Expr::MethodCall {
+                        receiver,
+                        method,
+                        type_args,
+                        args,
+                        ..
+                    },
+                ..
+            } = &mut s
+            && method == "is_none"
+            && type_args.is_empty()
+            && args.is_empty()
+            && spawn_find(receiver)
+        {
+            "is_some".clone_into(method);
+        }
+        for e in stmt_exprs_mut(&mut s) {
+            expand_spawn_tests(e)?;
+        }
         if let Some(e) = first_operand_site(&mut s)
             && let V2Expr::MethodCall {
                 span,

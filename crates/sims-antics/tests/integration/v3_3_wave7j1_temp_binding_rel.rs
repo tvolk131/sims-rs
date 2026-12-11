@@ -158,11 +158,8 @@ fn a_read_right_of_and_or_the_store_may_not_have_reached_is_refused() {
             "#[temp(0)]\n        let mut value: i16;\n        if try_daily(&mut value) || value > 10 {\n            self.n = 1;\n        }",
             STALE,
         ),
-        (
-            "|| after the store, initialized before",
-            "#[temp(0)]\n        let mut value = 3;\n        self.n = value;\n        if try_daily(&mut value) || value > 10 {\n            self.n = 1;\n        }",
-            LATE,
-        ),
+        // (Initialized before, the right of `||` reads the value the failed read kept: Wave
+        // 8A-1, `v3_3_wave8a1_false_edge`.)
         // `!try_daily` holds where it failed, so the right of `&&` runs with nothing stored.
         (
             "&& after a negated store",

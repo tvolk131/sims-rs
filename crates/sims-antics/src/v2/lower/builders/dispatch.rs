@@ -99,7 +99,7 @@ impl<'a> TreeLowerer<'a> {
             }
             ("CreateObject", "spawn") => Err(Error::at(
                 chain.terminal_span,
-                "CreateObject::spawn() produces an object handle; bind it with 'let Some(obj) = ... else { ... };' or use '.spawn_into_stack()'",
+                crate::v2::cursor::SPAWN_USES,
             )),
             ("PlaySound", "play") => {
                 let (prim, on_self) = self.format_play_sound_builder(&chain)?;
@@ -197,6 +197,15 @@ impl<'a> TreeLowerer<'a> {
                     self.cursor_moved_here = true;
                     Ok(Some(self.format_create_object_builder(chain)?.0))
                 }
+                "spawn" => Err(Error::at(
+                    chain.terminal_span,
+                    crate::v2::cursor::SPAWN_USES,
+                )),
+                // `..spawn().unwrap()` and the like: the chain reads past its spawn.
+                _ if chain.modifiers.last().is_some_and(|m| m.0 == "spawn") => Err(Error::at(
+                    chain.terminal_span,
+                    crate::v2::cursor::SPAWN_USES,
+                )),
                 other => Err(Error::at(
                     chain.terminal_span,
                     format!(

@@ -69,6 +69,7 @@ pub struct PackResolverConfig {
     /// Declared external dependency pack roots (`dep_pack_name -> dir`).
     pub dependencies: BTreeMap<String, PathBuf>,
     /// Optional in-memory virtual files keyed by `"pack_name::mod::path"` (used in tests/in-memory compilation).
+    /// A key under `std` is never read: `std` paths name the bundled modules alone.
     pub virtual_modules: BTreeMap<String, String>,
 }
 
@@ -1397,8 +1398,13 @@ impl<'a> ModuleLoader<'a> {
             return Ok(canonical_key);
         }
 
-        // 1. Check virtual in-memory modules first (for unit tests and virtual packs).
-        if let Some(virtual_src) = self.config.virtual_modules.get(&canonical_key) {
+        // 1. Check virtual in-memory modules first (for unit tests and virtual packs). `std` is
+        // the bundled modules' alone: a virtual module never stands for one, so what the
+        // compiler trusts a `std` path to name (the `std::rel` try helpers, a glob of `std`
+        // binding no name a guard of `temp_bindings` watches) holds under any resolver.
+        if pack_seg != "std"
+            && let Some(virtual_src) = self.config.virtual_modules.get(&canonical_key)
+        {
             let parsed = parse_v2_for_loading(virtual_src, false)
                 .map_err(|e| e.with_context(&canonical_key))?;
             self.resolve_module(canonical_key.clone(), parsed, false)?;
@@ -1416,20 +1422,14 @@ impl<'a> ModuleLoader<'a> {
                     ),
                 ));
             };
-            // A `std` module reads only `std` and this thread's modes, so its resolution is
-            // kept (`STD_MODULES_LOADED`), unless a virtual module could stand for one it
-            // imports.
-            let keep = self.config.virtual_modules.is_empty();
+            // A `std` module reads only `std` (never a virtual module, step 1) and this
+            // thread's modes, so its resolution is kept (`STD_MODULES_LOADED`).
             let key = (canonical_key.clone(), crate::v2::thread_modes());
-            let kept = keep
-                .then(|| {
-                    std_modules_loaded()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(&key)
-                        .cloned()
-                })
-                .flatten();
+            let kept = std_modules_loaded()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&key)
+                .cloned();
             if let Some((uses, data)) = kept {
                 // Its imports load as `resolve_module` loads them, under it on the stack.
                 self.loading_stack.push(canonical_key.clone());
@@ -1448,7 +1448,7 @@ impl<'a> ModuleLoader<'a> {
                 .map(|u| (u.module_path.clone(), u.span))
                 .collect();
             self.resolve_module(canonical_key.clone(), parsed, false)?;
-            if keep && let Some(data) = self.loaded.get(&canonical_key) {
+            if let Some(data) = self.loaded.get(&canonical_key) {
                 std_modules_loaded()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)

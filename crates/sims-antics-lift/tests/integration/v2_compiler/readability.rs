@@ -352,7 +352,7 @@ impl ShapeProbe {
         if find_best_interaction() {
             gosub_found_action();
         }
-        let Some(_o) = CreateObject::new(KIND).at(0).spawn() else {
+        let Some(_o: ObjectId) = CreateObject::new(KIND).at(0).spawn() else {
             return false;
         };
         self.n = 5;
