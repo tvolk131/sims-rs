@@ -600,7 +600,15 @@ impl Model {
         self.apply_verified_lint_fixes(
             text,
             recompiled,
-            |t| lint_memo::lint_full(t).unwrap_or_default(),
+            // An `else` after a block that leaves goes in the final common-tail rounds, after
+            // the passes that read the chain it ends (the hoists, the `let` folds).
+            |t| {
+                lint_memo::lint_full(t)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule != sims_antics_lint::REDUNDANT_ELSE)
+                    .collect()
+            },
             LATE_LINT_PASSES,
             LATE_LINT_BUILDS,
         )
@@ -700,7 +708,10 @@ impl Model {
         if !text.contains("} else {") && !text.contains("_ => ") && !text.contains("if ") {
             return (text, recompiled, checks);
         }
-        let mut text = self.final_tails_bytes(text, &recompiled);
+        // Behavioral: the `else`s after a block that leaves go after the proven joins, which
+        // read the chains they end (`if a { if b { .. } else { E } } else { E }` is
+        // `if a && b { .. } else { E }` only while the inner `else` stands).
+        let mut text = self.final_tails_bytes(text, &recompiled, !self.behavioral);
         if !self.behavioral {
             return (text, recompiled, checks);
         }
@@ -733,19 +744,68 @@ impl Model {
                 break;
             }
             // The joins and hoists the proven build makes byte-equal.
-            text = self.final_tails_bytes(text, &recompiled);
+            text = self.final_tails_bytes(text, &recompiled, false);
         }
+        let text = self.final_tails_bytes(text, &recompiled, true);
         (text, recompiled, checks)
     }
 
-    /// [`Self::common_tails`] on `text`, then [`Self::never_loops`] where it changed it.
-    fn final_tails_bytes(&self, text: String, recompiled: &RecompiledFile) -> String {
-        let tailed = self.common_tails(text.clone(), recompiled, true);
-        if tailed == text {
-            tailed
-        } else {
-            self.never_loops(tailed, recompiled)
+    /// [`Self::common_tails`] on `text`, then (with `elses`) [`Self::redundant_elses`] on what
+    /// the joins leave, then [`Self::never_loops`] where they changed it, round after round: a
+    /// dropped `else` may leave a chain whose branches now end alike (a hoist) or a loop body
+    /// that always leaves (v3.3 Wave 8B-1).
+    fn final_tails_bytes(
+        &self,
+        mut text: String,
+        recompiled: &RecompiledFile,
+        elses: bool,
+    ) -> String {
+        for _ in 0..FINAL_TAIL_ROUNDS {
+            let tailed = self.common_tails(text.clone(), recompiled, true);
+            let flat = if elses {
+                self.redundant_elses(tailed, recompiled)
+            } else {
+                tailed
+            };
+            if flat == text {
+                break;
+            }
+            text = self.never_loops(flat, recompiled);
+            if sims_antics::v2::trial_exhausted() {
+                break;
+            }
         }
+        text
+    }
+
+    /// `text` with each `else` after a block that always leaves dropped, its statements written
+    /// after the `if` (lint `redundant_else`'s fix, v3.3 Wave 8B-1), kept where the object
+    /// builds `recompiled`'s bytes, then laid out again (the dropped braces leave the statements
+    /// one level too deep). It runs after the joins, which read the `else` it drops (`if a { if
+    /// b { .. } else { T } } else { T }`, written `if a && b`), with builds of its own: an
+    /// object with many such `else`s, some in trees whose layout is pinned, bisects its way to
+    /// every one that builds the same bytes, as `lint --fix` would.
+    fn redundant_elses(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("} else {") {
+            return text;
+        }
+        let flat = self.apply_verified_lint_fixes(
+            text.clone(),
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::REDUNDANT_ELSE)
+                    .collect()
+            },
+            REDUNDANT_ELSE_PASSES,
+            REDUNDANT_ELSE_BUILDS,
+        );
+        if flat == text {
+            return flat;
+        }
+        format_v2_source(&flat).unwrap_or(flat)
     }
 
     /// `text` with each tail chain (an `if` chain ending in `else`, a `match` with a `_` arm)
@@ -1450,6 +1510,35 @@ pub(super) fn raw_blocks_naming_local(text: &str) -> usize {
             .filter(|t| matches!(&t.kind, TokenKind::RawBlock(body) if body.contains("local[")))
             .count()
     })
+}
+
+/// The note the lift writes after an `extern` fn whose library tree takes arguments in temps
+/// (`// N argument(s), passed in temps`).
+const TEMP_ARGS_NOTE: &str = " argument(s), passed in temps";
+
+/// `text` with each `extern` declaration's temps note dropped where the declaration already
+/// says what it notes (v3.3 Wave 8B-1): a tree that takes no argument, or one whose every
+/// argument the declaration spells as a `#[temp(k)]` parameter. The note stays where temps the
+/// declaration does not spell remain. A comment builds no byte.
+pub(super) fn settled_temp_arg_notes(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| {
+            let body = line.trim_end_matches(['\n', '\r']);
+            let Some((decl, count)) = body
+                .strip_suffix(TEMP_ARGS_NOTE)
+                .and_then(|head| head.rfind("; // ").map(|at| (&head[..at], &head[at + 5..])))
+            else {
+                return line.to_owned();
+            };
+            let settled = count
+                .parse::<usize>()
+                .is_ok_and(|count| decl.matches("#[temp(").count() >= count);
+            if !settled || !decl.trim_start().starts_with("#[") || !decl.contains("fn ") {
+                return line.to_owned();
+            }
+            format!("{decl};{}", &line[body.len()..])
+        })
+        .collect()
 }
 
 /// `text` with `mut` on each `let` the compiler's mutability rule asks it of

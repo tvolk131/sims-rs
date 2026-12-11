@@ -1,4 +1,4 @@
-//! Behavioral lifts (v3.3 Wave 7B-2): a labelled block's exits written as `if` / `else`.
+//! A labelled block's exits written as `if` / `else` (v3.3 Wave 7B-2; strict, Wave 8B-1).
 //!
 //! The structure lift writes a forward jump to a region's end as `'b: { .. break 'b; .. }`.
 //! Where `if C { X; break 'b; }` stands in a statement list whose end runs on to the block's
@@ -8,13 +8,23 @@
 //! joins with `&&`, which tests each in turn as the guards did. A block no `break` names
 //! after the rewrite loses its label, its body dedented into the list around it.
 //!
-//! A joined test lowers to other nodes than the guards (`&&` jumps on each operand's false
-//! exit), so the rewrite is behavioral only, each block kept where its tree's proof holds
-//! ([`Model::behavioral_fixes`]). A block inside `raw { }`, one whose body declares a local
+//! A behavioral lift negates a guard's test as it reads best (a comparison flipped) and keeps
+//! each block where its tree's proof holds ([`Model::behavioral_fixes`]). A strict lift
+//! (v3.3 Wave 8B-1) negates without flipping a comparison or adding a `!` (the `if`'s exits
+//! swapped, as the guard's were) and keeps the blocks that build the same bytes: a joined
+//! test may not (`&&` jumps on each operand's false exit), and then stays. A block inside `raw { }`, one whose body declares a local
 //! the dedent would leave in scope after it, and a test spread over lines stay as they are.
 
 use super::*;
 use sims_antics_lint::{Applicability, LintFix, TextEdit};
+
+/// Builds strict mode's [`Model::label_blocks`] may spend halving each pass's rewrites when
+/// they do not all build the same.
+const LABEL_BLOCK_BUILDS: usize = 16;
+
+/// How a rewrite negates a guard's test: [`branch_polish::negated`] (a comparison flipped,
+/// behavioral) or [`branch_polish::unflipped_guard_negated`] (the same tests, strict).
+pub(super) type Negate = fn(&str) -> Option<String>;
 
 /// The indentation of `line`, in bytes.
 fn indent_of(line: &str) -> usize {
@@ -142,7 +152,7 @@ fn and_operand(cond: &str) -> String {
 /// `lines` (a statement list at indentation `n` whose end runs on to the end of the block
 /// labelled `label`) with each guard exit to the label written as an `if` / `else`. `None`
 /// where a test does not negate.
-fn rewrite_list(lines: &[String], n: usize, label: &str) -> Option<Vec<String>> {
+fn rewrite_list(lines: &[String], n: usize, label: &str, neg: Negate) -> Option<Vec<String>> {
     let pad = " ".repeat(n);
     let stmts = statements(lines, n)?;
     let Some(k) = stmts
@@ -161,7 +171,7 @@ fn rewrite_list(lines: &[String], n: usize, label: &str) -> Option<Vec<String>> 
         }
         let mut out = lines[..last.start].to_vec();
         for (i, (cond, body)) in arms.iter().enumerate() {
-            let body = rewrite_list(body, n + 4, label)?;
+            let body = rewrite_list(body, n + 4, label, neg)?;
             if cond.is_none() && body != *arms[i].1 {
                 // An `else` whose rewritten body is one `if` chain continues the chain.
                 if let Some(inner) = statements(&body, n + 4)
@@ -213,44 +223,47 @@ fn rewrite_list(lines: &[String], n: usize, label: &str) -> Option<Vec<String>> 
             // Nothing after the guards: they exit where the list would end.
             return Some(lines.to_vec());
         };
-        let rest = rewrite_list(&shifted(rest, 4)?, n + 4, label)?;
-        let mut test = conds
-            .iter()
-            .map(|c| branch_polish::negated(c).map(|c| and_operand(&c)))
-            .collect::<Option<Vec<_>>>()?
-            .join(" && ");
+        let rest = rewrite_list(&shifted(rest, 4)?, n + 4, label, neg)?;
+        let mut tests = conds.iter().map(|c| neg(c)).collect::<Option<Vec<_>>>()?;
         // A rest that is one `if D { .. }` (no `else`) joins the test: `if !C && D { .. }`.
         let inner = statements(&rest, n + 4)
             .filter(|s| s.len() == 1)
             .and_then(|_| if_chain(&rest, n + 4))
             .filter(|arms| arms.len() == 1);
-        match inner {
+        let body = match inner {
             Some(arms) => {
                 let (Some(d), body) = &arms[0] else {
                     return None;
                 };
-                test = format!("{test} && {}", and_operand(d));
-                out.push(format!("{pad}if {test} {{"));
-                out.extend(shifted(body, -4)?);
+                tests.push(d.clone());
+                shifted(body, -4)?
             }
-            None => {
-                out.push(format!("{pad}if {test} {{"));
-                out.extend(rest);
-            }
-        }
+            None => rest,
+        };
+        // Each operand parenthesized where it has a `||` of its own, when they join.
+        let test = match tests.as_slice() {
+            [one] => one.clone(),
+            _ => tests
+                .iter()
+                .map(|t| and_operand(t))
+                .collect::<Vec<_>>()
+                .join(" && "),
+        };
+        out.push(format!("{pad}if {test} {{"));
+        out.extend(body);
         out.push(format!("{pad}}}"));
         return Some(out);
     }
     // `if C { X } else { R }`: `X` now runs on to the end as well.
     out.push(format!("{pad}if {cond} {{"));
-    out.extend(rewrite_list(&x, n + 4, label)?);
+    out.extend(rewrite_list(&x, n + 4, label, neg)?);
     let rest = &lines[stmts[k].end..];
     if rest.iter().all(|l| l.trim().is_empty()) {
         out.push(format!("{pad}}}"));
         out.extend(rest.iter().cloned());
         return Some(out);
     }
-    let rest = rewrite_list(&shifted(rest, 4)?, n + 4, label)?;
+    let rest = rewrite_list(&shifted(rest, 4)?, n + 4, label, neg)?;
     // A rest that is one `if` chain continues this one: `} else if D { .. }`.
     let chained = statements(&rest, n + 4)
         .filter(|s| s.len() == 1)
@@ -289,15 +302,15 @@ fn names_label(line: &str, label: &str) -> bool {
 /// The labelled block opening at `lines[0]` (`'label: {`, its `}` the last line) rewritten
 /// ([`rewrite_list`]), inner labelled blocks first, without its label where no `break` names
 /// it after. `None` where nothing changes or a part does not rewrite.
-fn rewrite_block(lines: &[String]) -> Option<Vec<String>> {
+fn rewrite_block(lines: &[String], neg: Negate) -> Option<Vec<String>> {
     let head = lines.first()?;
     let n = indent_of(head);
     let label = head.trim().strip_prefix('\'')?.strip_suffix(": {")?;
     if lines.last()? != &format!("{}}}", " ".repeat(n)) {
         return None;
     }
-    let body = rewrite_inner_blocks(&lines[1..lines.len() - 1]);
-    let body = rewrite_list(&body, n + 4, label)?;
+    let body = rewrite_inner_blocks(&lines[1..lines.len() - 1], neg);
+    let body = rewrite_list(&body, n + 4, label, neg)?;
     let mut out = Vec::with_capacity(body.len() + 2);
     if body.iter().any(|l| names_label(l, label)) {
         out.push(head.clone());
@@ -350,7 +363,7 @@ fn labelled_blocks(lines: &[String]) -> Vec<(usize, usize)> {
 /// `lines` with each labelled block in them rewritten ([`rewrite_block`]) where it rewrites,
 /// innermost first: each outermost one (outside `raw { }`), whose rewrite takes the blocks
 /// inside it first. Each block is rewritten once.
-fn rewrite_inner_blocks(lines: &[String]) -> Vec<String> {
+fn rewrite_inner_blocks(lines: &[String], neg: Negate) -> Vec<String> {
     let mut out = lines.to_vec();
     let raw = raw_lines(lines);
     let mut outermost: Vec<(usize, usize)> = Vec::new();
@@ -361,7 +374,7 @@ fn rewrite_inner_blocks(lines: &[String]) -> Vec<String> {
     }
     // From the last up: a block's rewrite moves only lines at and after its head.
     for &(i, end) in outermost.iter().rev() {
-        if let Some(new) = rewrite_block(&out[i..=end]) {
+        if let Some(new) = rewrite_block(&out[i..=end], neg) {
             out.splice(i..=end, new);
         }
     }
@@ -393,7 +406,7 @@ fn raw_lines(lines: &[String]) -> Vec<bool> {
 /// One fix per labelled block of `text` that rewrites ([`rewrite_block`]): the outermost
 /// blocks with every block inside them (`innermost == false`), or the blocks with no labelled
 /// block inside them alone.
-pub(super) fn label_block_fixes(text: &str, innermost: bool) -> Vec<LintFix> {
+pub(super) fn label_block_fixes(text: &str, innermost: bool, neg: Negate) -> Vec<LintFix> {
     let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
     let mut starts = Vec::with_capacity(lines.len() + 1);
     let mut at = 0;
@@ -427,9 +440,9 @@ pub(super) fn label_block_fixes(text: &str, innermost: bool) -> Vec<LintFix> {
             continue;
         }
         let new = if innermost {
-            rewrite_block(region)
+            rewrite_block(region, neg)
         } else {
-            let all = rewrite_inner_blocks(region);
+            let all = rewrite_inner_blocks(region, neg);
             (all != region).then_some(all)
         };
         let Some(new) = new else {
@@ -455,7 +468,9 @@ impl Model {
     /// ([`label_block_fixes`]): first each outermost block with the blocks inside it, then
     /// each innermost block left, each kept as [`Self::behavioral_fixes`] keeps a rewrite
     /// (its tree proven to behave as before, every reported verdict standing as it did, no
-    /// gated lint rule reporting more). Strict mode keeps the blocks.
+    /// gated lint rule reporting more). Strict mode's rewrite, which writes each test negated
+    /// with no comparison flipped and no `!` added ([`branch_polish::unflipped_guard_negated`]:
+    /// the same tests, their exits swapped), is [`Self::same_bytes_label_blocks`], later.
     pub(super) fn label_blocks(
         &self,
         text: String,
@@ -467,7 +482,7 @@ impl Model {
         }
         let mut state = (text, recompiled, checks);
         for innermost in [false, true] {
-            let fixes = label_block_fixes(&state.0, innermost);
+            let fixes = label_block_fixes(&state.0, innermost, branch_polish::negated);
             if fixes.is_empty() {
                 continue;
             }
@@ -478,6 +493,42 @@ impl Model {
         }
         state
     }
+
+    /// Strict mode's [`Self::label_blocks`]: each rewrite [`label_block_fixes`] writes kept
+    /// where the object builds `recompiled`'s bytes, outermost blocks first. It runs after the
+    /// spelling passes, whose shapes an `if` in a block's place would hide: a guard on the
+    /// cursor's move (`stack_obj = o; if !Route::..run() { break 'b; }`, written
+    /// `Route::..on(o)`) and a temp a later guard reads (`#[temp(k)] let`).
+    pub(super) fn same_bytes_label_blocks(
+        &self,
+        mut text: String,
+        recompiled: &RecompiledFile,
+    ) -> String {
+        if self.behavioral {
+            return text;
+        }
+        for innermost in [false, true] {
+            let fixes = label_block_fixes(&text, innermost, branch_polish::unflipped_guard_negated);
+            if fixes.is_empty() {
+                continue;
+            }
+            let base = text.clone();
+            let ok = |batch: &[LintFix]| {
+                let refs: Vec<&LintFix> = batch.iter().collect();
+                sims_antics_lint::apply_fix_plan_raw(&base, &refs)
+                    .is_ok_and(|p| self.same_bytes(&p.source, &recompiled.iff_bytes))
+            };
+            let kept = keep_joint(&fixes, &ok, LABEL_BLOCK_BUILDS);
+            let refs: Vec<&LintFix> = kept.iter().collect();
+            if let Ok(plan) = sims_antics_lint::apply_fix_plan_raw(&text, &refs) {
+                text = plan.source;
+            }
+            if sims_antics::v2::trial_exhausted() {
+                break;
+            }
+        }
+        text
+    }
 }
 
 #[cfg(test)]
@@ -486,7 +537,7 @@ mod tests {
 
     fn rewritten(body: &str) -> String {
         let text = format!("    fn f(&mut self) {{\n{body}    }}\n");
-        let fixes = label_block_fixes(&text, false);
+        let fixes = label_block_fixes(&text, false, branch_polish::negated);
         let refs: Vec<&LintFix> = fixes.iter().collect();
         let out = sims_antics_lint::apply_fix_plan_raw(&text, &refs)
             .expect("apply")

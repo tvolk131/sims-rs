@@ -613,6 +613,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             in_guard: 0,
             in_unsafe: 0,
             in_cancel_loop: 0,
+            negating_loops: Vec::new(),
             consts: file_consts(ast),
             raw_bodies: directives.raw_bodies.clone(),
             raw_ends: directives.raw_ends.clone(),

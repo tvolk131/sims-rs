@@ -385,6 +385,71 @@ pub(super) fn negated(cond: &str) -> Option<String> {
     })
 }
 
+/// The negation of condition `cond` that lowers to `cond`'s own tests with the exits swapped
+/// (strict mode, v3.3 Wave 8B-1): [`negated`] with no comparison flipped (a flipped operator
+/// builds another node), a comparison or other compound term written `!(..)`; `!a` as `a`;
+/// `||` / `&&` by De Morgan only where that spells fewer `!` than one `!(..)` around it.
+pub(super) fn unflipped_negated(cond: &str) -> Option<String> {
+    let cond = cond.trim();
+    if cond.is_empty()
+        || !cond.is_ascii()
+        || cond.contains(['"', '{', '}', '\''])
+        || cond.contains("//")
+        || cond.contains("/*")
+    {
+        return None;
+    }
+    if let Some(inner) = strip_parens(cond) {
+        return unflipped_negated(inner);
+    }
+    let whole = if is_single_term(cond) {
+        format!("!{cond}")
+    } else {
+        format!("!({cond})")
+    };
+    for (op, join) in [("||", " && "), ("&&", " || ")] {
+        let parts = split_top(cond, op)?;
+        if parts.len() < 2 {
+            continue;
+        }
+        let split: Option<Vec<String>> = parts
+            .iter()
+            .map(|p| {
+                let n = unflipped_negated(p)?;
+                Some(if op == "||" && split_top(&n, "||")?.len() > 1 {
+                    format!("({n})")
+                } else {
+                    n
+                })
+            })
+            .collect();
+        if let Some(split) = split.map(|s| s.join(join))
+            && bang_count(&split)? < bang_count(&whole)?
+        {
+            return Some(split);
+        }
+        return Some(whole);
+    }
+    if let Some(rest) = cond.strip_prefix('!')
+        && !rest.starts_with('=')
+    {
+        if let Some(inner) = strip_parens(rest) {
+            return Some(inner.to_owned());
+        }
+        return split_top(rest, " ")
+            .is_some_and(|p| p.len() == 1)
+            .then(|| rest.to_owned());
+    }
+    Some(whole)
+}
+
+/// [`unflipped_negated`] where it spells no more `!` than `cond` does (strict mode's guards:
+/// a labelled block is not traded for a `!(a == b)` test).
+pub(super) fn unflipped_guard_negated(cond: &str) -> Option<String> {
+    let neg = unflipped_negated(cond)?;
+    (bang_count(&neg)? <= bang_count(cond)?).then_some(neg)
+}
+
 /// Whether `cond` is one term `!` binds whole: no space and no operator outside its own
 /// parentheses or brackets (`f(a + b)`, `x.y[2]`, `X::y`).
 fn is_single_term(cond: &str) -> bool {

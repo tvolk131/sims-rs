@@ -410,6 +410,7 @@ impl FileLinter<'_> {
             }
             self.lint_stmt(s);
             self.redundant_bool_return(list, i);
+            self.redundant_else(list, i, elif);
             self.negated_comparison(list, i);
             self.manual_while(s);
             self.never_loop(s);
@@ -542,6 +543,15 @@ impl FileLinter<'_> {
                             }
                         });
                     }
+                    let negating = match other {
+                        V2Stmt::While { body, .. }
+                            if super::redundant_else::negates_a_guard(body) =>
+                        {
+                            Some(body.as_ptr())
+                        }
+                        _ => None,
+                    };
+                    self.negating_loops.extend(negating);
                     for b in stmt_blocks(other) {
                         if !tests.iter().any(|t| std::ptr::eq(*t, b)) {
                             let quiet = self.unsafe_exprs_enclosing_block(other, b);
@@ -549,6 +559,9 @@ impl FileLinter<'_> {
                             self.lint_list(b, false, after || looped);
                             self.in_unsafe -= quiet;
                         }
+                    }
+                    if negating.is_some() {
+                        self.negating_loops.pop();
                     }
                     self.restore_scope(before);
                     self.in_block -= usize::from(block);
