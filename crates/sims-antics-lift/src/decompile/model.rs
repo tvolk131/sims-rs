@@ -342,6 +342,8 @@ pub(super) struct Model {
     pub(super) public_trees: BTreeSet<u16>,
     /// Cached incremental compilation base for fast per-tree trial compiles.
     pub(super) inc_cache: std::cell::RefCell<Option<CachedCompileState>>,
+    /// The trees whose raw-op Animates are written typed ([`raw_animates`]).
+    pub(super) raw_animates: raw_animates::RawAnimates,
 }
 
 impl Model {
@@ -1041,6 +1043,7 @@ impl Model {
                 })
                 .flatten(),
             inc_cache: std::cell::RefCell::new(None),
+            raw_animates: raw_animates::RawAnimates::All,
         })
     }
 }

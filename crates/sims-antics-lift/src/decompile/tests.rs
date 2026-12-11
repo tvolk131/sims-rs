@@ -27,6 +27,7 @@ mod wave7h3_live_ranges;
 mod wave7i2_raw_killers;
 mod wave8a2_spawn_forms;
 mod wave8b1_cleanup;
+mod wave8c2_for_mut_walks;
 
 fn tree(instructions: &[(u16, u8, u8, [u8; 8])]) -> BhavChunk {
     let mut t = BhavChunk::new(
