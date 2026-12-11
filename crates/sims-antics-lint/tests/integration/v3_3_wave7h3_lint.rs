@@ -133,20 +133,8 @@ fn a_register_a_test_stores_and_its_own_body_reads_is_named() {
         "{out}"
     );
     assert_eq!(compile_bytes(&out), compile_bytes(&src), "{out}");
-    // Nor is one with a branch opening on a test of it: the lift joins the two tests.
-    for src in [
-        "        unsafe {\n            if try_daily(&mut temp[0]) {\n                if temp[0] > 80 {\n                    self.level = 1;\n                }\n            }\n        }\n        true\n",
-        "        unsafe {\n            if !try_daily(&mut temp[0]) {\n                self.mood = 2;\n            } else {\n                if temp[0] > 80 {\n                    self.level = 1;\n                }\n                self.mood = 2;\n            }\n        }\n        true\n",
-    ] {
-        let src = act(src);
-        assert!(
-            lint_v2_temp_bindings(&src, SOURCE_NAME)
-                .expect("lints")
-                .iter()
-                .all(|d| d.rule != TEMP_BINDING),
-            "{src}"
-        );
-    }
+    // One with a branch opening on a test of it is named too (Wave 7J-2): the lift's join of
+    // the two tests reads the store on the right of `&&` (`v3_3_wave7j2_lint.rs`).
 }
 
 #[test]

@@ -3,6 +3,17 @@
 use super::same_branches::and_operand;
 use super::*;
 
+/// One level of a `collapsible_if` nest ([`FileLinter::collapsible_if_step`]): the outer
+/// `if`'s span and bounds, the inner `if` and its bounds, and the byte offsets of a temp
+/// binding the outer level opens on ([`FileLinter::lead_decl`]).
+type IfStep<'a> = (
+    Span,
+    IfBounds,
+    &'a V2Stmt,
+    IfBounds,
+    Option<(usize, usize, usize)>,
+);
+
 /// The most atomic tests a guarded mixed `collapsible_if` join writes: one holding a
 /// parenthesized `||` group (v3.3 Wave 7H-3). A join of `&&`s alone has no cap.
 pub(super) const MAX_MIXED_JOIN_TESTS: usize = 5;
@@ -320,11 +331,11 @@ impl FileLinter<'_> {
     /// (no `else`, no comments/attributes between headers or closing braces, homogeneous `&&`
     /// conditions). Used both to walk contiguous eligible chains and to suppress duplicate
     /// warnings on inner levels of a 3+-deep nest. Either level may be an `if let`, a link of
-    /// the Rust 2024 `let` chain the pair joins to ([`Self::let_link`]).
-    fn collapsible_if_step<'a>(
-        &self,
-        s: &'a V2Stmt,
-    ) -> Option<(Span, IfBounds, &'a V2Stmt, IfBounds)> {
+    /// the Rust 2024 `let` chain the pair joins to ([`Self::let_link`]). With `lead`, the outer
+    /// level may open on a temp binding's declaration, `#[temp(k)] let [mut] x: i16;`, given
+    /// back as its byte offsets ([`Self::lead_decl`]) for the join to write before the joined
+    /// `if`.
+    fn collapsible_if_step<'a>(&self, s: &'a V2Stmt, lead: bool) -> Option<IfStep<'a>> {
         let (V2Stmt::If {
             span: outer_span,
             then_body,
@@ -340,10 +351,11 @@ impl FileLinter<'_> {
         else {
             return None;
         };
-        if !outer_else.is_empty() || then_body.len() != 1 {
-            return None;
-        }
-        let inner = &then_body[0];
+        let (decl, inner) = match &then_body[..] {
+            [inner] if outer_else.is_empty() => (None, inner),
+            [decl, inner] if lead && outer_else.is_empty() => (Some(decl), inner),
+            _ => return None,
+        };
         let (V2Stmt::If {
             span: inner_span,
             else_body: inner_else,
@@ -371,7 +383,13 @@ impl FileLinter<'_> {
                     .get(from..to)
                     .is_some_and(|gap| gap.trim().is_empty())
         };
-        if !(blank(outer_open + 1, inner_if)
+        let decl = match decl {
+            Some(decl) => Some(self.lead_decl(decl, *outer_span, outer_open)?),
+            None => None,
+        };
+        let (gap_to, gap_from) = decl.map_or((inner_if, outer_open + 1), |(at, _, end)| (at, end));
+        if !(blank(outer_open + 1, gap_to)
+            && blank(gap_from, inner_if)
             && blank(inner_close + 1, outer_close)
             && self
                 .source
@@ -384,7 +402,127 @@ impl FileLinter<'_> {
         {
             return None;
         }
-        Some((*outer_span, outer_bounds, inner, inner_bounds))
+        Some((*outer_span, outer_bounds, inner, inner_bounds, decl))
+    }
+
+    /// The byte offsets of `decl`'s attribute, its `let` and its end (past the `;`), the
+    /// declaration a `collapsible_if` level opens on, when the join may write it before the
+    /// joined `if` (`outer`, its body opening at byte `outer_open`): an uninitialized temp
+    /// binding,
+    /// `#[temp(k)] let [mut] x: i16;` spelled plainly, whose name nothing else in reach of
+    /// its new scope spells. The binding then covers the joined test, whose read on the right
+    /// of `&&` the compiler takes (v3.3 Wave 7J-1), and no name meets another.
+    fn lead_decl(
+        &self,
+        decl: &V2Stmt,
+        outer: Span,
+        outer_open: usize,
+    ) -> Option<(usize, usize, usize)> {
+        let V2Stmt::LetUninit {
+            span,
+            name,
+            ty: V2Type::I16,
+            slot: None,
+            param: None,
+            temp: Some(k),
+            ..
+        } = decl
+        else {
+            return None;
+        };
+        // Its span opens on the attribute.
+        let toks = self.tokens;
+        let first_tok = self.token_at(*span)?;
+        let semi = toks[first_tok..]
+            .iter()
+            .position(|t| t.kind == TokenKind::Semicolon)?
+            + first_tok;
+        let at = (first_tok..semi).find(|&i| is_kw(toks.get(i), "let"))?;
+        let start = self.offset(*span)?;
+        let let_start = self.offset(toks[at].span)?;
+        if self.source.get(start..let_start)?.trim_end() != format!("#[temp({k})]") {
+            return None;
+        }
+        // `outer` opens a statement of a braced block, with nothing (a comment, a lint
+        // directive, an attribute) before it that the moved declaration would come under.
+        let first = self.token_at(outer)?;
+        let before = toks.get(first.checked_sub(1)?)?;
+        if !matches!(
+            before.kind,
+            TokenKind::LBrace | TokenKind::RBrace | TokenKind::Semicolon
+        ) || !self
+            .source
+            .get(self.offset(before.span)? + 1..self.offset(toks[first].span)?)
+            .is_some_and(|gap| gap.trim().is_empty())
+        {
+            return None;
+        }
+        let outer_open =
+            (first..toks.len()).find(|&i| self.offset(toks[i].span) == Some(outer_open))?;
+        let outer_close = *self.brace_pairs.get(&outer_open)?;
+        let enclosing = |at: usize| {
+            let mut depth = 0usize;
+            (0..at).rev().find(|&i| match toks[i].kind {
+                TokenKind::RBrace => {
+                    depth += 1;
+                    false
+                }
+                TokenKind::LBrace if depth == 0 => true,
+                TokenKind::LBrace => {
+                    depth -= 1;
+                    false
+                }
+                _ => false,
+            })
+        };
+        // The block holding `outer` (the moved binding's scope runs from `outer` to its `}`),
+        // and the `fn` whose body holds it, from its header on.
+        let open = enclosing(first)?;
+        let close = *self.brace_pairs.get(&open)?;
+        let mut body = open;
+        let header = loop {
+            let header = (0..body)
+                .rev()
+                .find(|&i| {
+                    matches!(
+                        toks[i].kind,
+                        TokenKind::LBrace | TokenKind::RBrace | TokenKind::Semicolon
+                    )
+                })
+                .map_or(0, |i| i + 1);
+            if (header..body).any(|i| is_kw(toks.get(i), "fn")) {
+                break header;
+            }
+            body = enclosing(body)?;
+        };
+        let end = *self.brace_pairs.get(&body)?;
+        // Another spelling of the name in the member (but `outer`'s own body, which holds the
+        // declaration and its reads) must sit in braces wholly before or after that scope: one
+        // in the header (a parameter), in `outer`'s test (`if let Some(x) = ..`), in the block
+        // or in a block around it would meet the moved binding.
+        let mut stack: Vec<usize> = Vec::new();
+        for i in header..=end {
+            match toks[i].kind {
+                TokenKind::LBrace => stack.push(i),
+                TokenKind::RBrace => {
+                    stack.pop();
+                }
+                TokenKind::Ident(ref w)
+                    if w == name
+                        && !(outer_open..=outer_close).contains(&i)
+                        && !matches!(toks[i - 1].kind, TokenKind::Dot | TokenKind::ColonColon) =>
+                {
+                    let apart = stack.last().is_some_and(|&o| {
+                        self.brace_pairs.get(&o).is_some_and(|&c| c < first) || o > close
+                    });
+                    if !apart {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some((start, let_start, self.offset(toks[semi].span)? + 1))
     }
 
     /// Whether the `if` `s` may be a level [`Self::collapsible_if`] joins: a test of `&&`s
@@ -433,8 +571,8 @@ impl FileLinter<'_> {
     /// and suppressed in `keep_pending` only when a covering outer `collapsible_if` passes
     /// `same_bytes` verification.
     pub(super) fn collapsible_if(&mut self, s: &V2Stmt) {
-        let Some((outer_span, outer_bounds, mut cur, mut last_bounds)) =
-            self.collapsible_if_step(s)
+        let Some((outer_span, outer_bounds, mut cur, mut last_bounds, decl)) =
+            self.collapsible_if_step(s, true)
         else {
             return;
         };
@@ -452,7 +590,7 @@ impl FileLinter<'_> {
         let mut conds = vec![first.0, second.0];
         // A deeper level joins while the whole test still reads plainly; the levels past it
         // stay nested in the joined `if`.
-        while let Some((_, _, next, next_bounds)) = self.collapsible_if_step(cur) {
+        while let Some((_, _, next, next_bounds, _)) = self.collapsible_if_step(cur, false) {
             let Some((text, t, g)) = self.join_operand(next, next_bounds) else {
                 break;
             };
@@ -465,6 +603,24 @@ impl FileLinter<'_> {
             last_bounds = next_bounds;
         }
         let combined = conds.join(" && ");
+        // A declaration the outer level opens on goes before the joined `if`, on its own line.
+        let head = match decl {
+            Some((attr, at, end)) => {
+                let line = self.source[..outer_if].rfind('\n').map_or(0, |n| n + 1);
+                let indent = &self.source[line..outer_if];
+                if !indent.trim().is_empty() {
+                    return;
+                }
+                let (attr, decl) = (self.source[attr..at].trim_end(), &self.source[at..end]);
+                let nl = if self.source[..outer_if].ends_with(&format!("\r\n{indent}")) {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                format!("{attr}{nl}{indent}{decl}{nl}{indent}if {combined} ")
+            }
+            None => format!("if {combined} "),
+        };
         let (_, _, last_open, last_close) = last_bounds;
         self.secondary = true;
         self.propose(
@@ -480,7 +636,7 @@ impl FileLinter<'_> {
                 TextEdit {
                     start: outer_if,
                     end: last_open,
-                    replacement: format!("if {combined} "),
+                    replacement: head,
                 },
                 TextEdit {
                     start: last_close + 1,
