@@ -7,20 +7,25 @@ use super::*;
 /// the object's call graph and VM-verified entry points:
 ///
 /// - Kind-4 indexed trees (and every private callee referenced by any instruction of a
-///   kind-4 tree), `OBJD`/`OBJf` callbacks (other than slot 1 `Main`), `TTAB` action trees,
-///   trees whose label matches `STR# 303`, `Global.iff`'s `STR# 303`, `ENGINE_NAMED_TREES`,
-///   or `CT*` cross-tree conventions, private IDs called directly by audited libraries, and
-///   private trees with no non-kind-4 local callers (other than `Main` and `TTAB` guards)
-///   stay pinned to `0xFF`.
+///   kind-4 tree), every `OBJD`/`OBJf` callback slot (`Main` included), `TTAB` actions and
+///   guards, trees whose label matches `STR# 303`, `Global.iff`'s `STR# 303`,
+///   `ENGINE_NAMED_TREES`, or `CT*` cross-tree conventions, private IDs called directly by
+///   audited libraries, and private trees with no non-kind-4 local callers stay pinned to
+///   `0xFF`. See `docs/decisions/20261211-antics-verify-live-out-temps-audit.md` for the
+///   `sims-vm` audit of each entry point:
+///   - An object's temps outlive every callback and action. The running thread resumes, the
+///     next callback takes them as its arguments, and any tree whose stack object is the
+///     object reads them through scope 13.
+///   - A return from `Main` is fault `0x3e9`. Recovery then runs the Cancelled and Reset
+///     callbacks on those temps.
+///   - A guard's temps outlive it too, before the scan puts them back:
+///     - other files' guards in the same autonomy scan read them (`autonomy.rs:1085-1204`);
+///     - the Cancelled callback reads them through scope 13 (`primitives/idle.rs:137-213`);
+///     - a pie menu's offer to join leaves another person's temps as its guard set them
+///       (`orders.rs:502-548`, `autonomy.rs:1490`).
 /// - If the object references globals (`256..=4095`) or semi-globals (`8192..` / `GLOB`)
 ///   whose library scope was not audited in `library_callers` (or if `library_callers.incomplete`),
 ///   conservatively returns `0xFF` for all private trees.
-/// - `Main` (slot 1 when not also pinned) seeds `live_out[Main] |= live_in[Main]`.
-/// - `TTAB` guards (`record.test`, when not also pinned) seed `live_out` with both the
-///   union of `live_in` across all `TTAB` guards in the file (because `sims-vm` saves/restores
-///   `me.temps` around guard scans in `autonomy.rs:566`, `:1381` and `idle.rs:161`) and the
-///   `live_in` of each paired `TTAB` action (because `in_way.rs:697-715` runs the guard and
-///   run-at-once action before restoring `me.temps`).
 /// - Internal private helpers accumulate `live_after_call` from every reachable intra-IFF
 ///   call site (across branches, loops, and recursive cycles) until fixed point.
 /// - Any `RunTreeByName` using the global string table (`ops[2] & 1 != 0`) or a non-303
@@ -51,10 +56,6 @@ pub fn compute_live_out_temps(
     }
 
     let mut pinned_ff: BTreeSet<u16> = library_callers.called_private_ids.clone();
-    let mut main_trees: BTreeSet<u16> = BTreeSet::new();
-    let mut guard_trees: BTreeSet<u16> = BTreeSet::new();
-    let mut guard_actions: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
-    let mut foreign_guard = false;
     let mut uses_globals = false;
     let mut uses_semiglobal = iff.chunks.iter().any(|c| &c.tag == b"GLOB");
     let mut note_ref = |tid: u16| {
@@ -65,47 +66,33 @@ pub fn compute_live_out_temps(
         }
     };
 
-    // 1. OBJD + OBJf callbacks: slot 1 (Main) goes to `main_trees`; every other slot pins 0xFF.
+    // 1. OBJD + OBJf callbacks: every slot's action and condition pins 0xFF, `Main` (slot 1)
+    //    included (`sims-vm/src/tick/ticks.rs:47-51` turns a return from `Main` into fault
+    //    0x3e9; `recover` (`:400`) then resets the object, and `reset`
+    //    (`removal.rs`, `Interpreter::reset`) runs its Reset callback with the temps as its
+    //    arguments (`visits.rs:142`, `:201`) without clearing them).
+    let mut pin_callback = |tid: u16, pinned_ff: &mut BTreeSet<u16>| {
+        note_ref(tid);
+        if runs_from_own_file(tid) {
+            pinned_ff.insert(tid);
+        }
+    };
     for objd in iff.chunks.iter().filter(|c| &c.tag == b"OBJD") {
         if let Some(objf_chunk) = iff.get(b"OBJf", objd.id) {
             let Ok(objf) = ObjectFunctions::parse(iff.data(objf_chunk)) else {
                 return all_ff();
             };
-            for (slot, entry) in objf.entries.iter().enumerate() {
-                note_ref(entry.action);
-                note_ref(entry.condition);
-                if slot == 1 {
-                    if runs_from_own_file(entry.action) {
-                        main_trees.insert(entry.action);
-                    }
-                    if runs_from_own_file(entry.condition) {
-                        pinned_ff.insert(entry.condition);
-                    }
-                } else {
-                    if runs_from_own_file(entry.action) {
-                        pinned_ff.insert(entry.action);
-                    }
-                    if runs_from_own_file(entry.condition) {
-                        pinned_ff.insert(entry.condition);
-                    }
-                }
+            for entry in &objf.entries {
+                pin_callback(entry.action, &mut pinned_ff);
+                pin_callback(entry.condition, &mut pinned_ff);
             }
         } else {
             let data = iff.data(objd);
-            for (slot, &off) in DEFINITION_CALLBACKS.iter().enumerate() {
+            for &off in &DEFINITION_CALLBACKS {
                 let Some(bytes) = data.get(off..off + 2) else {
                     continue;
                 };
-                let tid = u16::from_le_bytes([bytes[0], bytes[1]]);
-                note_ref(tid);
-                if !runs_from_own_file(tid) {
-                    continue;
-                }
-                if slot == 1 {
-                    main_trees.insert(tid);
-                } else {
-                    pinned_ff.insert(tid);
-                }
+                pin_callback(u16::from_le_bytes([bytes[0], bytes[1]]), &mut pinned_ff);
             }
         }
     }
@@ -114,29 +101,13 @@ pub fn compute_live_out_temps(
         let Ok(objf) = ObjectFunctions::parse(iff.data(objf_chunk)) else {
             return all_ff();
         };
-        for (slot, entry) in objf.entries.iter().enumerate() {
-            note_ref(entry.action);
-            note_ref(entry.condition);
-            if slot == 1 {
-                if runs_from_own_file(entry.action) {
-                    main_trees.insert(entry.action);
-                }
-                if runs_from_own_file(entry.condition) {
-                    pinned_ff.insert(entry.condition);
-                }
-            } else {
-                if runs_from_own_file(entry.action) {
-                    pinned_ff.insert(entry.action);
-                }
-                if runs_from_own_file(entry.condition) {
-                    pinned_ff.insert(entry.condition);
-                }
-            }
+        for entry in &objf.entries {
+            pin_callback(entry.action, &mut pinned_ff);
+            pin_callback(entry.condition, &mut pinned_ff);
         }
     }
 
-    // 2. TTAB interactions: actions pin 0xFF; guards go to `guard_trees` and track their
-    //    paired actions (run-at-once runs the action before restoring temps, `in_way.rs:697`).
+    // 2. TTAB interactions: actions and guards pin 0xFF (see the function's documentation).
     for ttab_chunk in iff.chunks.iter().filter(|c| &c.tag == b"TTAB") {
         let Ok(table) = InteractionTable::parse(iff.data(ttab_chunk)) else {
             return all_ff();
@@ -144,20 +115,9 @@ pub fn compute_live_out_temps(
         for entry in &table.interactions {
             note_ref(entry.action);
             note_ref(entry.test);
-            if runs_from_own_file(entry.action) {
-                pinned_ff.insert(entry.action);
-            }
-            if entry.test != 0 {
-                if runs_from_own_file(entry.test) && trees.contains_key(&entry.test) {
-                    guard_trees.insert(entry.test);
-                    if entry.action != 0 {
-                        guard_actions
-                            .entry(entry.test)
-                            .or_default()
-                            .insert(entry.action);
-                    }
-                } else {
-                    foreign_guard = true;
+            for tree in [entry.action, entry.test] {
+                if runs_from_own_file(tree) {
+                    pinned_ff.insert(tree);
                 }
             }
         }
@@ -245,11 +205,7 @@ pub fn compute_live_out_temps(
     }
 
     for &id in trees.keys() {
-        if runs_from_own_file(id)
-            && !has_local_caller.contains(&id)
-            && !main_trees.contains(&id)
-            && !guard_trees.contains(&id)
-        {
+        if runs_from_own_file(id) && !has_local_caller.contains(&id) {
             pinned_ff.insert(id);
         }
     }
@@ -286,6 +242,10 @@ pub fn compute_live_out_temps(
         .filter(|&(&id, b)| runs_from_own_file(id) && b.kind != 4)
         .map(|(&id, b)| (id, compute_def_locals(b, &runnable[&id])))
         .collect();
+    // A call to one of these returns `true` or faults (see [`never_false_trees`]), so its
+    // false edge never runs: the caller's false-branch liveness is not live after the call,
+    // and it does not reach the callee's exit either.
+    let never_false = never_false_trees(trees);
 
     loop {
         let mut changed = false;
@@ -326,7 +286,8 @@ pub fn compute_live_out_temps(
                     let ins = &bhav.instructions[pc];
                     let ops = &ins.operands;
                     let out_true = target_live(ins.on_true, &node_in);
-                    let always_true = never_branches_false(ins);
+                    let always_true = never_branches_false(ins)
+                        || (runs_from_own_file(ins.opcode) && never_false.contains(&ins.opcode));
                     let out_false = if always_true {
                         0u8
                     } else {
@@ -461,59 +422,6 @@ pub fn compute_live_out_temps(
                 }
             }
         }
-        // Seed Main trees with their own `live_in`. In `sims-vm/src/tick.rs:891` an
-        // outermost return from `Main` raises fault 0x3e9 and recovery resets the object
-        // (clearing temps), so seeding with `live_in` is extra-conservative (covering any
-        // caller that loops or re-enters `Main` without resetting temps).
-        for &id in &main_trees {
-            if !pinned_ff.contains(&id)
-                && let (Some(&lin), Some(slot)) = (live_in.get(&id), live_out.get_mut(&id))
-            {
-                let next = *slot | lin;
-                if next != *slot {
-                    *slot = next;
-                    changed = true;
-                }
-            }
-        }
-        // Seed TTAB guards with the union of `live_in` across all TTAB guards (autonomy
-        // and pie-menu scans run consecutive guards before restoring `me.temps`) PLUS the
-        // `live_in` of each paired TTAB action (`in_way.rs:697-715` runs the guard and then
-        // runs a run-at-once action before restoring `me.temps`).
-        let all_guard_in: u8 = if foreign_guard {
-            0xFF
-        } else {
-            guard_trees.iter().fold(0u8, |acc, id| {
-                acc | live_in.get(id).copied().unwrap_or(0xFF)
-            })
-        };
-        for &id in &guard_trees {
-            if !pinned_ff.contains(&id)
-                && let Some(slot) = live_out.get_mut(&id)
-            {
-                let mut need = all_guard_in;
-                if let Some(actions) = guard_actions.get(&id) {
-                    for &action_id in actions {
-                        let action_in = if runs_from_own_file(action_id) {
-                            live_in.get(&action_id).copied().unwrap_or(0xFF)
-                        } else if let Some(&(cr, _)) = known_effects.get(&action_id)
-                            && arities.get(&action_id).is_some_and(|&a| a <= 4)
-                        {
-                            cr
-                        } else {
-                            0xFF
-                        };
-                        need |= action_in;
-                    }
-                }
-                let next = *slot | need;
-                if next != *slot {
-                    *slot = next;
-                    changed = true;
-                }
-            }
-        }
-
         if !changed {
             break;
         }

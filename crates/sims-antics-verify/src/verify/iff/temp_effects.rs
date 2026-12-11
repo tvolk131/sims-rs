@@ -489,8 +489,10 @@ pub fn main_callback_trees(iff: &Iff) -> Option<BTreeSet<u16>> {
     Some(mains)
 }
 
-/// Hard-coded engine tree names that `sims-vm` looks up via `Program::named_tree`
-/// (`create.rs:125`, `lifecycle.rs:888`, `:4210`, `go_to_slot.rs:220-224`, `reach.rs:76-77`).
+/// Hard-coded engine tree names that `sims-vm` looks up via `Program::named_tree` or
+/// `broadcast_tree` (`primitives/create.rs:125`, `lifecycle/residents.rs:99`,
+/// `lifecycle/evict.rs:267`, `primitives/go_to_slot.rs:231-235`, `primitives/reach.rs:89-90`,
+/// `primitives/animate.rs:121`, `boot/types.rs:718`).
 /// Any private tree whose lowercased (untrimmed) label matches one of these is pinned to `0xFF`.
 pub(super) const ENGINE_NAMED_TREES: &[&str] = &[
     "init visitor",
@@ -501,4 +503,6 @@ pub(super) const ENGINE_NAMED_TREES: &[&str] = &[
     "route waiting animation",
     "ct - grab",
     "ct - put",
+    "missing animation tree",
+    "show situation info",
 ];

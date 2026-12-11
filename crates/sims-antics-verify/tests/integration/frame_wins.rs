@@ -263,6 +263,23 @@ fn main_calling_helper() -> BhavChunk {
     labelled(tree(4097, 0, 0, vec![prim(4100, [0; 8], T, F)]), "Main")
 }
 
+/// The interaction's action: it calls `Helper`, then overwrites `temp[5]` without reading
+/// it, so `Helper`'s `temp[5]` is dead at its return unless something else enters it.
+fn action_calling_helper_then_clearing_temp5() -> BhavChunk {
+    labelled(
+        tree(
+            4099,
+            0,
+            0,
+            vec![
+                prim(4100, [0; 8], 1, F),
+                expr((TEMP, 5), SET, (LIT, 0), T, F),
+            ],
+        ),
+        "Action",
+    )
+}
+
 const MANIFEST_HEAD: &str = r#"
 [object]
 name = "FrameWinsProbe"
@@ -641,8 +658,8 @@ fn a_semi_global_interaction_tables_action_pins_its_temps() {
     let callers = library_private_callers_from_iff(&semi_global, false).expect("audit");
     assert!(callers.called_private_ids.contains(&4100), "{callers:?}");
 
-    // A helper that leaves `temp[5]` set: dead at its return to `Main`, which reads no
-    // temp, unless something else enters it.
+    // A helper that leaves `temp[5]` set: dead at its return to the action, which
+    // overwrites it, unless something else enters it.
     let setting = |value: i16| {
         labelled(
             tree(4100, 0, 0, vec![expr((TEMP, 5), SET, (LIT, value), T, F)]),
@@ -650,9 +667,9 @@ fn a_semi_global_interaction_tables_action_pins_its_temps() {
         )
     };
     let obj = compiled("Action");
-    let main = main_calling_helper();
-    let a = with_trees(&obj, &[main.clone(), setting(1)]);
-    let b = with_trees(&obj, &[main, setting(2)]);
+    let action = action_calling_helper_then_clearing_temp5();
+    let a = with_trees(&obj, &[action.clone(), setting(1)]);
+    let b = with_trees(&obj, &[action, setting(2)]);
     let report = check_files(&a, &b, behavioral());
     assert!(
         matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
@@ -679,9 +696,8 @@ fn a_semi_global_interaction_tables_action_pins_its_temps() {
 
 #[test]
 fn a_fault_exit_observes_every_temp() {
-    // `temp[5]` is dead at `Helper`'s normal return (`Main` never reads it), but a
-    // fault leaves it to recovery, which passes `me.temps` to the Reset tree
-    // (`visits.rs:142`).
+    // A fault leaves `temp[5]` to recovery, which passes `me.temps` to the Reset tree
+    // (`visits.rs:142`), even where `Helper` overwrites it before a normal return.
     let obj = compiled("Action");
     let main = main_calling_helper();
     let faulting = |set_first: bool| {

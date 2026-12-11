@@ -18,6 +18,7 @@ mod inline_tests;
 mod install_roundtrip;
 mod live_equiv;
 mod live_equiv_corpus;
+mod live_out_audit;
 mod me_is_person;
 mod open_objects_vm;
 mod structure_lift;

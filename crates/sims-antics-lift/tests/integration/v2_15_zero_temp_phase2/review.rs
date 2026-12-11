@@ -195,7 +195,12 @@ fn iff_lockout_data_and_unwritten_local_reads_pin_live_out_temps() {
     );
 
     // 3. Caller initializes `local[0] := 1` (op 5) BEFORE `local[0] += 1` (op 3):
-    //    `local[0]` is definitely written before being read, so neither node can fault -> Equivalent!
+    //    `local[0]` is definitely written before being read, so neither node can fault. But the
+    //    caller is `Main`, and a return from `Main` is fault 0x3e9
+    //    (`sims-vm/src/tick/ticks.rs:47`): recovery then runs the object's Cancelled and Reset
+    //    callbacks with its temps as their arguments, so `temp[0]` is live -> Different. The
+    //    `check_local` property itself is covered in `sims-antics-verify` with a `TTAB` action
+    //    as the caller (`live_out_audit::a_written_local_cannot_fault_after_a_call`).
     let caller_init_local = tree(
         4096,
         0,
@@ -220,8 +225,8 @@ fn iff_lockout_data_and_unwritten_local_reads_pin_live_out_temps() {
         check_iff_equivalent(&iff_init_a, &iff_init_b, &beh_iff_opts())
             .expect("initialized local RMW")
             .verdict(),
-        IffVerdict::Equivalent,
-        "definitely-written local cannot fault in check_local -> dead temp[0] soundly masked"
+        IffVerdict::Different,
+        "a return from Main is fault 0x3e9, whose recovery observes every temp"
     );
 }
 
