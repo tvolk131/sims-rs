@@ -27,6 +27,8 @@ mod interface_pass;
 mod language_and_next_sim;
 mod lot_catalog_splice;
 mod lot_character_keys;
+#[cfg(unix)]
+mod open_errors;
 mod panel_presses;
 mod pause_refresh;
 mod pick_clickability;

@@ -1,40 +1,75 @@
 //! Rasterizing draw commands in parallel row bands.
 
 use super::*;
+use std::sync::{Mutex, PoisonError};
 
 pub(super) const MAX_BAND_WORKERS: usize = 8;
 
-/// Persistent reusable worker pool for horizontal-band software rasterization.
-///
-/// Built once on first multi-band flush so `Painter::flush_commands` avoids
-/// per-flush OS thread creation and teardown (`std::thread::scope`).
-pub(super) fn band_pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(1)
-            .clamp(1, MAX_BAND_WORKERS);
-        if threads <= 1 {
-            return None;
-        }
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("sims-render-{i}"))
-            .build()
-            .ok()
-    })
-    .as_ref()
+/// The machine's parallelism, at most [`MAX_BAND_WORKERS`]: how many bands
+/// a large flush splits into, and whether a flush may draw its bands on
+/// more than one thread.
+pub(super) fn worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, MAX_BAND_WORKERS)
 }
 
 pub(super) fn default_band_count(width: usize, height: usize, cmd_count: usize) -> usize {
     if height < 128 || width.saturating_mul(height) < 128 * 128 || cmd_count < 32 {
         return 1;
     }
-    std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .clamp(1, MAX_BAND_WORKERS)
+    worker_count()
+}
+
+/// Calls `draw` on every band. With `parallel` and more than one band, the
+/// calling thread draws the first band and a scoped thread each of the
+/// others; no thread outlives the call, so none spins or waits between
+/// flushes. A band whose thread cannot be started is drawn by the calling
+/// thread after its own band. Otherwise every band is drawn in order on
+/// the calling thread.
+pub(super) fn draw_bands<B: Send>(bands: &mut [B], parallel: bool, draw: impl Fn(&mut B) + Sync) {
+    let Some((first, rest)) = bands.split_first_mut() else {
+        return;
+    };
+    if rest.is_empty() || !parallel {
+        draw(first);
+        rest.iter_mut().for_each(&draw);
+        return;
+    }
+    // Each worker's band sits behind its own lock, so that a band whose
+    // thread fails to start is still reachable from here. Only one thread
+    // ever takes a given lock.
+    let rest: Vec<Mutex<&mut B>> = rest.iter_mut().map(Mutex::new).collect();
+    let draw = &draw;
+    std::thread::scope(|scope| {
+        let mut unstarted = Vec::new();
+        for slot in &rest {
+            let started = spawn_band(scope, move || {
+                draw(&mut slot.lock().unwrap_or_else(PoisonError::into_inner));
+            });
+            if started.is_err() {
+                unstarted.push(slot);
+            }
+        }
+        draw(first);
+        for slot in unstarted {
+            draw(&mut slot.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
+}
+
+fn spawn_band<'scope, 'env>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    work: impl FnOnce() + Send + 'scope,
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_BAND_SPAWNS.with(|n| n.replace(n.get().saturating_sub(1)) > 0) {
+        return Err(std::io::Error::other("band spawn failure (test)"));
+    }
+    std::thread::Builder::new()
+        .spawn_scoped(scope, work)
+        .map(drop)
 }
 
 pub(super) fn rasterize_band(
@@ -422,6 +457,66 @@ pub(super) fn rasterize_band(
                     );
                 }
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::draw_bands;
+    use std::cell::Cell;
+    use std::thread::{self, ThreadId};
+
+    thread_local! {
+        /// How many of the calling thread's next band spawns fail.
+        pub(super) static FAIL_BAND_SPAWNS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Draws eight bands, each recording its index and drawing thread.
+    fn draw(parallel: bool, failing: usize) -> Vec<(usize, Option<ThreadId>)> {
+        FAIL_BAND_SPAWNS.with(|n| n.set(failing));
+        let mut bands: Vec<(usize, Option<ThreadId>)> = (0..8).map(|i| (i, None)).collect();
+        draw_bands(&mut bands, parallel, |band| {
+            assert!(band.1.is_none(), "band {} drawn twice", band.0);
+            band.1 = Some(thread::current().id());
+        });
+        FAIL_BAND_SPAWNS.with(|n| n.set(0));
+        bands
+    }
+
+    #[test]
+    fn serial_bands_draw_on_the_calling_thread() {
+        let me = thread::current().id();
+        for (_, by) in draw(false, 0) {
+            assert_eq!(by, Some(me));
+        }
+    }
+
+    #[test]
+    fn parallel_bands_draw_the_first_here_and_the_rest_elsewhere() {
+        let me = thread::current().id();
+        let bands = draw(true, 0);
+        assert_eq!(bands[0].1, Some(me));
+        for (i, by) in &bands[1..] {
+            assert!(
+                by.is_some_and(|by| by != me),
+                "band {i} not drawn on a worker"
+            );
+        }
+    }
+
+    #[test]
+    fn a_band_whose_thread_cannot_start_is_drawn_here() {
+        let me = thread::current().id();
+        // The first three spawns fail: bands 1 to 3 fall back to this thread.
+        let bands = draw(true, 3);
+        for (i, by) in &bands {
+            let here = by == &Some(me);
+            assert_eq!(here, *i <= 3, "band {i}: drawn here = {here}");
+        }
+        // Every spawn fails: every band is still drawn once, here.
+        for (_, by) in draw(true, 7) {
+            assert_eq!(by, Some(me));
         }
     }
 }
