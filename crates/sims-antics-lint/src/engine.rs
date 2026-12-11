@@ -116,6 +116,45 @@ impl FileLinter<'_> {
         {
             return;
         }
+        self.queue(rule_name, at, message, help, suggestion, fixes, import);
+    }
+
+    /// [`Self::propose`] for a rewrite that writes again every comment it replaces, in order
+    /// (an `if` chain's bodies as a `match`'s arms, v3.3 Wave 8D): refused only where one
+    /// would be lost.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn propose_keeping_comments(
+        &mut self,
+        rule_name: &'static str,
+        at: Span,
+        message: String,
+        help: String,
+        suggestion: String,
+        fixes: Vec<TextEdit>,
+        import: Option<String>,
+    ) {
+        if fixes.iter().any(|f| {
+            self.source
+                .get(f.start..f.end)
+                .is_none_or(|old| comments(old) != comments(&f.replacement))
+        }) {
+            return;
+        }
+        self.queue(rule_name, at, message, help, suggestion, fixes, import);
+    }
+
+    /// Queues the finding [`Self::propose`] checked.
+    #[allow(clippy::too_many_arguments)]
+    fn queue(
+        &mut self,
+        rule_name: &'static str,
+        at: Span,
+        message: String,
+        help: String,
+        suggestion: String,
+        fixes: Vec<TextEdit>,
+        import: Option<String>,
+    ) {
         if self.unbuilt {
             return;
         }

@@ -5,9 +5,9 @@ use sims_antics::v2::lexer::Token;
 
 /// For the `loop` keyword at token `loop_idx`: the edit writing `loop { if c { break; }` as
 /// `while !c {`, with the negated test. `Some` only when the loop's first statement is an `if`
-/// (not `if let`) with no `else` whose body is a plain `break;` (of this loop, so no label),
-/// the loop goes on after it, and the replaced text holds no comment. A label before `loop`
-/// stays where it is.
+/// (not `if let`) with no `else` whose body is a plain `break;` (of this loop, so no label)
+/// and the replaced text holds no comment. A label before `loop` stays where it is. Where the
+/// `if` is all the loop holds, the edit writes the whole loop, `while !c {}` (v3.3 Wave 8D).
 ///
 /// `c` is negated as written: `!(x)` and `!x` with `x` one operand lose their `!`, one operand
 /// gains one, anything else is wrapped (`!(a == b)`, which `negated_comparison` may flip).
@@ -36,7 +36,7 @@ pub fn find_loop_head_while_edit(
     // The test runs to the first `{` outside parentheses and brackets; a block inside a
     // group (`(if a { 1 } else { 2 }) == 1`) is part of it.
     let body_open = super::syntax::head_brace(tokens, at_if)?;
-    // `{ break; }`, no `else`, and more of the loop after it.
+    // `{ break; }` and no `else`.
     if !(matches!(kind(body_open + 1), Some(K::Ident(w)) if w == "break")
         && kind(body_open + 2) == Some(&K::Semicolon)
         && kind(body_open + 3) == Some(&K::RBrace))
@@ -45,14 +45,17 @@ pub fn find_loop_head_while_edit(
     }
     let if_close = body_open + 3;
     if matches!(kind(if_close + 1), Some(K::Ident(w)) if w == "else")
-        || matches!(kind(if_close + 1), Some(K::RBrace | K::Eof) | None)
+        || matches!(kind(if_close + 1), Some(K::Eof) | None)
     {
         return None;
     }
+    // Nothing after the `if`: the edit runs to the loop's `}`.
+    let empty = kind(if_close + 1) == Some(&K::RBrace);
+    let last = if empty { if_close + 1 } else { if_close };
     let start = offset_of(tokens[loop_idx].span)?;
     let test = offset_of(tokens[at_if + 1].span)?;
     let test_end = offset_of(tokens[body_open].span)?;
-    let end = offset_of(tokens[if_close].span)?;
+    let end = offset_of(tokens[last].span)?;
     if source.get(end..=end) != Some("}") || source.get(start..=end).is_none_or(has_comment) {
         return None;
     }
@@ -64,7 +67,11 @@ pub fn find_loop_head_while_edit(
         TextEdit {
             start,
             end: end + 1,
-            replacement: format!("while {negated} {{"),
+            replacement: if empty {
+                format!("while {negated} {{}}")
+            } else {
+                format!("while {negated} {{")
+            },
         },
         negated,
     ))
@@ -135,8 +142,9 @@ fn group_spans_all(tokens: &[Token]) -> bool {
 }
 
 impl FileLinter<'_> {
-    /// `manual_while`: a `loop` whose first statement is `if c { break; }`. Reported only
-    /// where `while !c { .. }` builds the same bytes (the rewrite is the fix).
+    /// `manual_while`: a `loop` whose first statement is `if c { break; }` (all it holds, too:
+    /// `while !c {}`, v3.3 Wave 8D). Reported only where `while !c { .. }` builds the same bytes
+    /// (the rewrite is the fix).
     pub(super) fn manual_while(&mut self, s: &V2Stmt) {
         let V2Stmt::While {
             span,
@@ -155,8 +163,7 @@ impl FileLinter<'_> {
         else {
             return;
         };
-        if body.len() < 2
-            || !else_body.is_empty()
+        if !else_body.is_empty()
             || !matches!(then_body.as_slice(), [V2Stmt::Break { label: None, .. }])
         {
             return;

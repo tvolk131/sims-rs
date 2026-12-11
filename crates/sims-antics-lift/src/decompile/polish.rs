@@ -721,6 +721,9 @@ impl Model {
     /// behave as before, every reported verdict standing as it did, no gated lint rule
     /// reporting more), round after round, each round's proven build checking the byte-equal
     /// joins after it: a hoisted tail leaves `if a { if b { .. } }`, written `if a && b`.
+    /// Then the `else`s after a block that leaves (lint `redundant_else`) that no byte trial
+    /// kept are dropped the same way, with the hoists they expose, where no tree's idiom
+    /// floors get worse ([`Self::floored_elses`], v3.3 Wave 8D).
     pub(super) fn final_common_tails(
         &self,
         text: String,
@@ -737,39 +740,119 @@ impl Model {
         if !self.behavioral {
             return (text, recompiled, checks);
         }
+        (text, recompiled, checks) =
+            self.proven_tails(text, (recompiled, checks), cache, &BTreeSet::new(), false);
+        let (text, recompiled, checks) = self.floored_elses(text, (recompiled, checks), cache);
+        let text = self.final_tails_bytes(text, &recompiled, true);
+        (text, recompiled, checks)
+    }
+
+    /// Rounds of the behavioral candidates no byte trial kept, each kept where its tree is
+    /// proven to behave as before (every reported verdict standing as it did, no gated lint
+    /// rule reporting more), each round's proven build checking the byte-equal joins after
+    /// it. With `elses`, a round first drops the `else`s after a block that leaves (lint
+    /// `redundant_else`) outside the trees in `skip`, then takes the hoists and joins that
+    /// exposes (a dropped `else` may leave a chain whose branches end alike); without, the
+    /// hoists and joins alone.
+    fn proven_tails(
+        &self,
+        mut text: String,
+        (mut recompiled, mut checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+        skip: &BTreeSet<u16>,
+        elses: bool,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         for _ in 0..BEHAVIORAL_TAIL_ROUNDS {
             if sims_antics::v2::trial_exhausted() {
                 break;
             }
-            let fixes = common_tail_candidates(&text);
-            if fixes.is_empty() {
-                break;
-            }
             let before = text.clone();
-            // A hoist may leave a join (`collapsible_if`, `collapsible_else_if`) its tree
-            // reports anew, and a join may leave another (two `else`s or arms now alike): the
-            // next rounds settle it, so it does not refuse the rewrite.
-            (text, recompiled, checks) = self.behavioral_fixes_gated(
-                text,
-                (recompiled, checks),
-                cache,
-                fixes,
-                (false, false),
-                &[
-                    sims_antics_lint::COLLAPSIBLE_IF,
-                    sims_antics_lint::COLLAPSIBLE_ELSE_IF,
-                    sims_antics_lint::COLLAPSIBLE_DUPLICATE_ELSE,
-                    sims_antics_lint::COLLAPSIBLE_SAME_ARMS,
-                ],
-            );
+            if elses {
+                let fixes: Vec<_> = redundant_else_candidates(&text)
+                    .into_iter()
+                    .filter(|f| {
+                        skip.is_empty() || fix_tree(&text, f).is_some_and(|t| !skip.contains(&t))
+                    })
+                    .collect();
+                if !fixes.is_empty() {
+                    (text, recompiled, checks) = self.behavioral_fixes_gated(
+                        text,
+                        (recompiled, checks),
+                        cache,
+                        fixes,
+                        (false, false),
+                        &TAIL_UNGATED,
+                    );
+                    if text != before {
+                        // The dropped braces leave the statements one level too deep.
+                        text = format_v2_source(&text).unwrap_or(text);
+                    }
+                }
+            }
+            // A hoist may expose another (a statement the branches now end alike in), so the
+            // rounds go on while either step keeps something, the last `else` dropped or not.
+            let fixes = common_tail_candidates(&text);
+            if !fixes.is_empty() {
+                let hoisted = text.clone();
+                (text, recompiled, checks) = self.behavioral_fixes_gated(
+                    text,
+                    (recompiled, checks),
+                    cache,
+                    fixes,
+                    (false, false),
+                    &TAIL_UNGATED,
+                );
+                if text != hoisted {
+                    // The joins and hoists the proven build makes byte-equal.
+                    text = self.final_tails_bytes(text, &recompiled, false);
+                }
+            }
             if text == before {
                 break;
             }
-            // The joins and hoists the proven build makes byte-equal.
-            text = self.final_tails_bytes(text, &recompiled, false);
         }
-        let text = self.final_tails_bytes(text, &recompiled, true);
         (text, recompiled, checks)
+    }
+
+    /// [`Self::proven_tails`] with the `else`s after a block that leaves (v3.3 Wave 8D):
+    /// dropping one moves the exit node, so the bytes may differ, and each is kept where its
+    /// tree is proven to behave as before. A dropped `else` may let a hoist merge two copies of
+    /// a statement, which counts as fewer of the forms the lift's idiom floors keep (an `.on(o)`
+    /// written once): a tree whose item ends worse than in `text`
+    /// ([`raw_animates::worse_trees`]) keeps its `else`s, and the other trees' are tried again
+    /// from `text`. `text` stands where an item outside a tree, or a tree on the second try,
+    /// would be worse.
+    fn floored_elses(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if redundant_else_candidates(&text).is_empty() {
+            return (text, recompiled, checks);
+        }
+        let base = text.clone();
+        let mut skip: BTreeSet<u16> = BTreeSet::new();
+        let mut state = (text, recompiled, checks);
+        for _ in 0..FLOORED_ELSE_TRIES {
+            let (t, r, c) = self.proven_tails(state.0, (state.1, state.2), cache, &skip, true);
+            let worse = raw_animates::worse_trees(&t, &base);
+            if t == base || worse.as_ref().is_some_and(BTreeSet::is_empty) {
+                return (t, r, c);
+            }
+            // Back to `base`, built again (the checks come from the cache). A build refused
+            // here is the trial budget's, which ends the lift's ladder after these rounds.
+            let Ok(rebuilt) = self.compile(&base) else {
+                return (t, r, c);
+            };
+            let (checks, _) = self.check_all(&rebuilt, cache);
+            state = (base.clone(), rebuilt, checks);
+            match worse {
+                Some(w) if !w.contains(&None) => skip.extend(w.into_iter().flatten()),
+                _ => break,
+            }
+        }
+        state
     }
 
     /// [`Self::common_tails`] on `text`, then (with `elses`) [`Self::redundant_elses`] on what
@@ -1617,6 +1700,61 @@ const NARROW_CONTEXT_ROUNDS: usize = 4;
 /// The most rounds [`Model::final_common_tails`] proves behavioral candidates in: a hoist,
 /// the join it exposes, and the hoist the join exposes in turn.
 const BEHAVIORAL_TAIL_ROUNDS: usize = 4;
+
+/// The rules [`Model::final_common_tails`]' proven rounds let report more: a hoist may leave a
+/// join (`collapsible_if`, `collapsible_else_if`) its tree reports anew, and a join may leave
+/// another (two `else`s or arms now alike), which the next rounds settle.
+const TAIL_UNGATED: [&str; 4] = [
+    sims_antics_lint::COLLAPSIBLE_IF,
+    sims_antics_lint::COLLAPSIBLE_ELSE_IF,
+    sims_antics_lint::COLLAPSIBLE_DUPLICATE_ELSE,
+    sims_antics_lint::COLLAPSIBLE_SAME_ARMS,
+];
+
+/// The tries [`Model::floored_elses`] takes: all its trees, then those no worse.
+const FLOORED_ELSE_TRIES: usize = 2;
+
+/// The tree `fix`'s first edit starts in: that of the last token of `text` at or before it,
+/// a token on an earlier line by its line alone. `None` where a token on the edit's line has
+/// no byte offset (a line with a non-ASCII character), as it may be that tree's.
+pub(super) fn fix_tree(text: &str, fix: &sims_antics_lint::LintFix) -> Option<u16> {
+    let at = fix.edits.first()?.start;
+    let line = text.get(..at)?.matches('\n').count() + 1;
+    let tokens = sims_antics::v2::lexer::tokenize(text).ok()?;
+    let offsets = TokenOffsets::new(text);
+    let trees = token_trees(&tokens);
+    let mut last = None;
+    for (t, tree) in tokens.iter().zip(&trees) {
+        if t.span.line > line {
+            break;
+        }
+        if t.span.line == line {
+            match offsets.of(t) {
+                Some(o) if o > at => break,
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        last = Some(*tree);
+    }
+    last.flatten()
+}
+
+/// The `redundant_else` rewrites of `text` as the lint proposes them, untried (v3.3 Wave 8D),
+/// none overlapping another (each deletes only an `else`'s braces, so a nested pair applies
+/// together).
+pub(super) fn redundant_else_candidates(text: &str) -> Vec<sims_antics_lint::LintFix> {
+    let diags = sims_antics_lint::lint_v2_ast_only(text, "decompiled.antics").unwrap_or_default();
+    let fixes: Vec<&sims_antics_lint::LintFix> = diags
+        .iter()
+        .filter(|d| d.rule == sims_antics_lint::REDUNDANT_ELSE)
+        .filter_map(|d| d.fix.as_ref())
+        .collect();
+    sims_antics_lint::select_non_overlapping_fixes(&fixes)
+        .into_iter()
+        .cloned()
+        .collect()
+}
 
 /// The `hoist_common_tail`, `collapsible_if`, `collapsible_else_if`,
 /// `collapsible_duplicate_else` and `collapsible_same_arms` rewrites of `text` as the lint

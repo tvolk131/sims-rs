@@ -167,7 +167,7 @@ use sims_antics::v2::analysis::flow::jumps_out;
 use sims_antics::v2::analysis::{air_text, ast_walk, definite_init, flow};
 use symbols::{RetKind, Symbols, declares, fresh_word, option_temp, ret_kind, value_reads};
 use syntax::{
-    GuardJump, IfBounds, bcon_path_reads, else_named, expr_start, group_close, group_end,
+    GuardJump, IfBounds, bcon_path_reads, comments, else_named, expr_start, group_close, group_end,
     guard_jump, has_comment, if_chain_end, is_flat_logic_cond, is_kw, is_simple_logic_leaf,
     member_type_names, skip_ws, split_args,
 };

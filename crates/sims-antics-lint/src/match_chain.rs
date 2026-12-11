@@ -21,7 +21,8 @@ impl FileLinter<'_> {
     /// The rewrite is written at the chain's indent, each body one indent deeper, so a chain
     /// that does not start its line, one with attributes, one spelled `else { if .. }`
     /// (`collapsible_else_if` comes first), one with a body on the line of its `{`, and one
-    /// holding a comment are left alone. This is the one place the lift's chains become a
+    /// with a comment the rewrite would drop (in a ladder's bound) are left alone; a body's
+    /// comments are written with it (v3.3 Wave 8D). This is the one place the lift's chains become a
     /// `match`: it applies these fixes in rounds, so the chains in an arm follow their own.
     pub(super) fn collapsible_chain(&mut self, s: &V2Stmt) {
         let mut key: Option<String> = None;
@@ -232,7 +233,9 @@ impl FileLinter<'_> {
         }
         replacement.push_str(&format!("\n{pad}}}"));
         let head = format!("match {scrutinee} {{");
-        self.propose(
+        // The bodies are written as they are: a comment in one stays, and the rewrite is
+        // refused only where a comment would go (in a test, or a ladder's bound).
+        self.propose_keeping_comments(
             COLLAPSIBLE_IF_CHAIN,
             stmt_span(s),
             if ladder.is_some() {

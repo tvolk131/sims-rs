@@ -83,6 +83,26 @@ fn a_loop_that_starts_by_breaking_is_a_while_with_the_same_bytes() {
     }
 }
 
+/// A loop holding only its test is the `while` with an empty body (v3.3 Wave 8D): the whole
+/// loop is rewritten, laid out as `fmt` writes it, to the same bytes.
+#[test]
+fn a_loop_holding_only_its_test_is_an_empty_while() {
+    let src = tree(
+        "        loop {\n            if self.ready() {\n                break;\n            }\n        }\n        self.m = 1;",
+    );
+    let found = of(&src, MANUAL_WHILE);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let after = fixed(&src);
+    assert_contains_all(
+        &after,
+        &["        while !self.ready() {}\n        self.m = 1;"],
+    );
+    assert!(!after.contains("loop {"), "{after}");
+    assert!(is_v2_formatted(&after).expect("fmt"), "{after}");
+    assert_eq!(compile_bytes(&src), compile_bytes(&after));
+    assert!(of(&after, MANUAL_WHILE).is_empty(), "{after}");
+}
+
 #[test]
 fn a_labelled_loop_keeps_its_label() {
     let src = tree(
@@ -100,8 +120,6 @@ fn other_loop_heads_are_not_reported() {
         "        loop {\n            if self.n == 3 {\n                break;\n            } else {\n                self.m = 1;\n            }\n            sleep(1);\n        }",
         // A labelled break leaves another loop.
         "        'outer: loop {\n            loop {\n                if self.n == 3 {\n                    break 'outer;\n                }\n                sleep(1);\n            }\n        }",
-        // Nothing after the test.
-        "        loop {\n            if self.ready() {\n                break;\n            }\n        }",
         // More than a `break` in the body.
         "        loop {\n            if self.n == 3 {\n                self.m = 0;\n                break;\n            }\n            sleep(1);\n        }",
         // The test is not first.
