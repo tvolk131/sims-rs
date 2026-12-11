@@ -163,6 +163,9 @@ fn rewrite_list(lines: &[String], n: usize, label: &str, neg: Negate) -> Option<
         let Some(last) = stmts.last() else {
             return Some(lines.to_vec());
         };
+        if let Some(out) = match_arms(lines, last.clone(), n, label, neg) {
+            return out;
+        }
         let Some(arms) = if_chain(&lines[last.clone()], n) else {
             return Some(lines.to_vec());
         };
@@ -285,6 +288,66 @@ fn rewrite_list(lines: &[String], n: usize, label: &str, neg: Negate) -> Option<
     }
     out.push(format!("{pad}}}"));
     Some(out)
+}
+
+/// `lines` whose last statement (`lines[last]`, at indentation `n`) is a `match`, with each
+/// arm's block body rewritten as [`rewrite_list`] rewrites a list that runs on to the end:
+/// every arm runs on to the `match`'s end, and so to the list's (as does a value no arm
+/// matches). A one-line arm (`p => e,`, `p => {}`) and a comment stay as they are; a block
+/// arm may close with `}` or `},`. `None` where the
+/// statement is no such `match` (an arm of another shape); `Some(None)` where an arm's body
+/// does not rewrite (v3.3 Wave 9C-2: a chain on an engine word written as its `match`).
+fn match_arms(
+    lines: &[String],
+    last: std::ops::Range<usize>,
+    n: usize,
+    label: &str,
+    neg: Negate,
+) -> Option<Option<Vec<String>>> {
+    let pad = " ".repeat(n);
+    let arm_pad = format!("{pad}    ");
+    let stmt = &lines[last.clone()];
+    let head = stmt.first()?;
+    if indent_of(head) != n || !head.trim_start().starts_with("match ") || !head.ends_with(" {") {
+        return None;
+    }
+    let end = stmt.iter().rposition(|l| !l.trim().is_empty())?;
+    if end == 0 || stmt[end] != format!("{pad}}}") {
+        return None;
+    }
+    let mut out = lines[..last.start].to_vec();
+    out.push(head.clone());
+    let inner = &stmt[1..end];
+    let mut i = 0;
+    while i < inner.len() {
+        let l = &inner[i];
+        let t = l.trim();
+        if t.is_empty()
+            || (indent_of(l) == n + 4
+                && (t.starts_with("//") || t.ends_with(',') || t.ends_with(" => {}")))
+        {
+            out.push(l.clone());
+            i += 1;
+            continue;
+        }
+        if indent_of(l) != n + 4 || !t.ends_with(" => {") {
+            return None;
+        }
+        let close = i
+            + 1
+            + inner[i + 1..]
+                .iter()
+                .position(|b| b.strip_suffix(',').unwrap_or(b) == format!("{arm_pad}}}"))?;
+        out.push(l.clone());
+        match rewrite_list(&inner[i + 1..close], n + 8, label, neg) {
+            Some(body) => out.extend(body),
+            None => return Some(None),
+        }
+        out.push(inner[close].clone());
+        i = close + 1;
+    }
+    out.extend(stmt[end..].iter().cloned());
+    Some(Some(out))
 }
 
 /// Whether `line` names `label` in a `break` (or `continue`).
@@ -628,6 +691,109 @@ mod tests {
         }
 "
         );
+    }
+
+    #[test]
+    fn a_guard_in_an_arm_of_a_last_match_exits_to_the_end_too() {
+        // v3.3 Wave 9C-2: a chain on an engine word written as its `match`. A one-line arm
+        // stays, and so does an arm with no guard.
+        let body = "        'b1: {
+            'b2: {
+                match self.a {
+                    0 => {
+                        if self.b == 0 {
+                            break 'b1;
+                        }
+                    }
+                    2 => {
+                        if self.b == 0 {
+                            break 'b2;
+                        }
+                        if self.b == 2 {
+                            break 'b1;
+                        }
+                    }
+                    4 => self.c = 4,
+                    _ => {
+                        break 'b1;
+                    }
+                }
+            }
+            self.c = 1;
+        }
+";
+        assert_eq!(
+            rewritten(body),
+            "        'b1: {
+            match self.a {
+                0 => {
+                    if self.b == 0 {
+                        break 'b1;
+                    }
+                }
+                2 => {
+                    if self.b != 0 && self.b == 2 {
+                        break 'b1;
+                    }
+                }
+                4 => self.c = 4,
+                _ => {
+                    break 'b1;
+                }
+            }
+            self.c = 1;
+        }
+"
+        );
+    }
+
+    #[test]
+    fn a_braced_arm_closed_with_a_comma_rewrites_too() {
+        let body = "        'b1: {
+            'b2: {
+                match self.a {
+                    0 => {
+                        if self.b == 0 {
+                            break 'b2;
+                        }
+                        self.c = 2;
+                    },
+                    _ => {}
+                }
+            }
+            self.c = 1;
+        }
+";
+        assert_eq!(
+            rewritten(body),
+            "        match self.a {
+            0 => {
+                if self.b != 0 {
+                    self.c = 2;
+                }
+            },
+            _ => {}
+        }
+        self.c = 1;
+"
+        );
+    }
+
+    #[test]
+    fn a_match_arm_of_another_shape_keeps_the_label() {
+        let body = "        'b: {
+            match self.a {
+                0 => if self.b == 0 {
+                    break 'b;
+                } else {
+                    self.c = 2;
+                },
+                _ => {}
+            }
+        }
+        self.c = 1;
+";
+        assert_eq!(rewritten(body), body);
     }
 
     #[test]

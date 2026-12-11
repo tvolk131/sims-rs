@@ -4,7 +4,9 @@
 //!   `x = a; x += b;` becomes `x = a + b;`. The compiler lowers a left-nested chain of
 //!   arithmetic straight into its destination with no scratch local (`lower_arith_into_dest`),
 //!   so a fold usually builds the same bytes. Each one is kept only where the object builds
-//!   `recompiled`'s bytes (both modes).
+//!   `recompiled`'s bytes (both modes). A draw takes one offset: `let mut x = random(n); x +=
+//!   c;` becomes `let x = random(n) + c;` (v3.3 Wave 9C-2), which v3.3 Wave 9C-1 lowers as the
+//!   draw into `x` and then `x += c`.
 //! - **Inlined bindings (behavioral).** `let x = 4 - a; Some(x)` becomes `Some(4 - a)`, and
 //!   `let x = 60 - a; dest = x;` becomes `dest = 60 - a;`. Each one is kept where its tree's
 //!   proof holds and its tree takes no more nodes or locals. The compiler computes the value
@@ -113,6 +115,18 @@ fn is_atom(e: &V2Expr) -> bool {
     }
 }
 
+/// Whether `e` is the draw `random(n)`: a call of `random` with one argument that is not
+/// `&mut` (the builtin unless the file names its own, which the byte check settles).
+fn is_random_draw(e: &V2Expr) -> bool {
+    matches!(
+        e,
+        V2Expr::Call { callee, type_args, args, .. }
+            if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random")
+                && type_args.is_empty()
+                && matches!(args.as_slice(), [a] if !matches!(a.value, V2Expr::MutRef { .. }))
+    )
+}
+
 /// The outermost operator of `e` where it is a left-nested chain of arithmetic and bitwise
 /// operators over atoms (`(a + b) * c`), which the compiler lowers into its destination; `Some
 /// (None)` for an atom alone.
@@ -211,7 +225,10 @@ fn fold_at(src: &Source, head: &V2Stmt, rest: &[V2Stmt]) -> Option<(ArithFold, u
         }
         _ => return None,
     };
-    let top = chain_top(init)?;
+    // A draw `random(n)` takes one offset (`random(n) + c`, v3.3 Wave 9C-1's form, which draws
+    // straight into the destination and then adds `c`).
+    let draw = is_random_draw(init);
+    let top = if draw { None } else { chain_top(init)? };
     let first = src.at(span)?;
     let (start, target, annotation, eq) = if let Some(name) = name {
         let kw = (first..first + 8).find(|&k| src.is_ident(k, "let"))?;
@@ -253,6 +270,9 @@ fn fold_at(src: &Source, head: &V2Stmt, rest: &[V2Stmt]) -> Option<(ArithFold, u
         let (Some(op), true) = (bin_of(*op), is_atom(value)) else {
             break;
         };
+        if draw && (!ops.is_empty() || !matches!(op, V2BinOp::Add | V2BinOp::Sub)) {
+            break;
+        }
         let at = src.at(*span)?;
         if at != semi + 1 || src.gap_has_comment(semi, at) {
             break;
@@ -314,7 +334,7 @@ fn fold_at(src: &Source, head: &V2Stmt, rest: &[V2Stmt]) -> Option<(ArithFold, u
             annotated: write(Some("i16")).map(rewrite),
             // An enum or flags word read as a number: `as` binds before any operator.
             cast: name
-                .filter(|_| top.is_none())
+                .filter(|_| top.is_none() && !draw)
                 .map(|name| {
                     format!(
                         "let {name} = {};",

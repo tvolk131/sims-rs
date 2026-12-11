@@ -30,6 +30,8 @@ mod wave8b1_cleanup;
 mod wave8c2_for_mut_walks;
 mod wave8d_elses;
 mod wave9b2_late_forms;
+mod wave9c2_dead_temps;
+mod wave9c2_late_forms;
 
 fn tree(instructions: &[(u16, u8, u8, [u8; 8])]) -> BhavChunk {
     let mut t = BhavChunk::new(
