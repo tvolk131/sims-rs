@@ -97,6 +97,7 @@ mod restore;
 mod rewrites;
 mod self_id_args;
 mod sounds;
+mod spawn_forms;
 mod spelling;
 mod sprite_indexes;
 mod strings;

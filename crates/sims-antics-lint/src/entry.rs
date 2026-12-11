@@ -59,6 +59,10 @@ pub(super) enum LintMode {
     /// cursor reads written with a handle, before [`Self::Quarantine`]. The only mode that
     /// proposes the rule.
     CursorHandles,
+    /// [`Self::CursorHandles`] for the strict lift: a spawn's guard alone folded into the
+    /// `Some(o)` its block or the statements after it read (`if let Some(o) = S.spawn()`,
+    /// `let Some(o) = S.spawn() else { .. };`), and no other handle (v3.3 Wave 8A-2).
+    SpawnHandles,
     /// [`Self::SpellingsOnly`] for `cursor_walk` alone: the lift's `SetToNext` step loops
     /// written as walks, after [`Self::CursorHandles`]. The only mode that proposes the rule.
     CursorWalks,
@@ -183,6 +187,15 @@ pub fn lint_v2_quarantine(source: &str, filename: &str) -> Result<Vec<LintDiagno
 /// cursor reads written with a handle), and the other rules' diagnostics.
 pub fn lint_v2_cursor_handles(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_one(source, filename, LintMode::CursorHandles)
+}
+
+/// [`lint_v2_cursor_handles`] for the strict lift: only the folds of a spawn's guard into the
+/// `Some(o)` pattern of `CreateObject::new(..)..spawn()` that its reads then name (its
+/// `cursor_handle` diagnostics alone).
+pub fn lint_v2_spawn_handles(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    let mut out = lint_one(source, filename, LintMode::SpawnHandles)?;
+    out.retain(|d| d.rule == CURSOR_HANDLE);
+    Ok(out)
 }
 
 /// `cursor_walk`'s byte-checked proposals of one file (the lift's `SetToNext` step loops
@@ -581,7 +594,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 Vec::new()
             },
             quarantine: mode == LintMode::Quarantine,
-            cursor_handles: mode == LintMode::CursorHandles,
+            cursor_handles: matches!(mode, LintMode::CursorHandles | LintMode::SpawnHandles),
+            spawn_handles_only: mode == LintMode::SpawnHandles,
             cursor_walks: mode == LintMode::CursorWalks,
             narrow_contexts: mode == LintMode::NarrowContexts,
             invert_tails: mode != LintMode::CommonTailHoists,
@@ -767,6 +781,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::VoidFns
                 | LintMode::Quarantine
                 | LintMode::CursorHandles
+                | LintMode::SpawnHandles
                 | LintMode::CursorWalks
                 | LintMode::CursorTargets
                 | LintMode::TempArgs
@@ -791,7 +806,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::IterAnys => &[MANUAL_ANY],
                         LintMode::VoidFns => &[PREFER_VOID_FN],
                         LintMode::Quarantine => &[QUARANTINE_RAW_REGISTERS],
-                        LintMode::CursorHandles => &[CURSOR_HANDLE],
+                        LintMode::CursorHandles | LintMode::SpawnHandles => &[CURSOR_HANDLE],
                         LintMode::CursorWalks => &[CURSOR_WALK],
                         LintMode::CursorTargets => &[CURSOR_TARGET],
                         LintMode::TempArgs => &[TEMP_ARGS],

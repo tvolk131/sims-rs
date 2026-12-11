@@ -339,16 +339,38 @@ impl Model {
     /// In behavioral mode, writes the cursor's reads with cursor handles (`cursor_handle`:
     /// `let obj: Object = E;` for `stack_obj = E;`, a handle of the cursor after a move that
     /// names nothing, a tree's `#[stack_obj] obj: Object` parameter), kept where the object
-    /// still builds `recompiled`'s bytes. Strict mode keeps the cursor spelling.
+    /// still builds `recompiled`'s bytes. Strict mode keeps the cursor spelling here (its
+    /// spawns: [`Model::spawn_handles`]).
     pub(super) fn cursor_handles(&self, text: String, recompiled: &RecompiledFile) -> String {
         if !self.behavioral || !text.contains("stack_obj") {
             return text;
         }
+        self.cursor_handle_fixes(text, recompiled, sims_antics_lint::lint_v2_cursor_handles)
+    }
+
+    /// In strict mode, the object a spawn makes: its guard folded into the `Some(o)` of
+    /// `CreateObject::new(..)..spawn()` that names the block's (or the following
+    /// statements') reads (`lint_v2_spawn_handles`, v3.3 Wave 8A-2), kept where the object
+    /// still builds `recompiled`'s bytes. After the cursor passes, whose `mut` handles take
+    /// the file's `obj` first (a spawn's handle then takes a name its body leaves free).
+    pub(super) fn spawn_handles(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if self.behavioral || !text.contains("stack_obj") || !text.contains(".spawn_into_stack()") {
+            return text;
+        }
+        self.cursor_handle_fixes(text, recompiled, sims_antics_lint::lint_v2_spawn_handles)
+    }
+
+    fn cursor_handle_fixes(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        lint: fn(&str, &str) -> sims_antics::Result<Vec<sims_antics_lint::LintDiagnostic>>,
+    ) -> String {
         self.apply_verified_lint_fixes(
             text,
             recompiled,
             |t| {
-                sims_antics_lint::lint_v2_cursor_handles(t, "decompiled.antics")
+                lint(t, "decompiled.antics")
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|d| d.rule == sims_antics_lint::CURSOR_HANDLE)

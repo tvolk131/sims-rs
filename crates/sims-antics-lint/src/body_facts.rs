@@ -5,8 +5,26 @@ use super::*;
 /// Whether lowering keeps a Sim tree's `self` in a saved entry object (`__self_obj`), so that
 /// `self` does not follow `stack_obj`: the body moves the cursor on purpose. A superset of
 /// lowering's `ExplicitStackOps` builtins, found anywhere in the body (helpers are not
-/// followed); taking more bodies only hides `stack_obj_clobber_after_self` findings.
+/// followed); taking more bodies only hides `stack_obj_clobber_after_self` findings. A
+/// `CreateObject::new(..)..spawn()` counts as `spawn_into_stack()` does, but not as a value
+/// (bound with a type other than `Object`, which restores the cursor after it), nor a typed
+/// constructor's spawn.
 pub(super) fn keeps_entry_object(body: &[V2Stmt]) -> bool {
+    let mut values: Vec<Span> = Vec::new();
+    walk_stmts(body, &mut |s| {
+        let (ty, init) = match s {
+            V2Stmt::LetSome { ty, init, .. } | V2Stmt::IfLetSome { ty, init, .. } => (ty, init),
+            V2Stmt::Let {
+                ty,
+                init: V2Expr::Try { inner, .. },
+                ..
+            } => (ty, &**inner),
+            _ => return,
+        };
+        if ty.as_ref().is_some_and(|t| *t != V2Type::Object) {
+            values.push(init.span());
+        }
+    });
     any_expr(body, &mut |x| match x {
         V2Expr::Call { callee, .. } => ["find_best_object", "make_new_character"]
             .iter()
@@ -15,6 +33,10 @@ pub(super) fn keeps_entry_object(body: &[V2Stmt]) -> bool {
             sims_antics::v2::lower::extract_builder_chain(x).is_some_and(|c| {
                 (c.noun == "SetToNext" && c.terminal == "step")
                     || (c.noun == "CreateObject" && c.terminal == "spawn_into_stack")
+                    || (c.noun == "CreateObject"
+                        && c.ctor == "new"
+                        && c.terminal == "spawn"
+                        && !values.contains(&x.span()))
             })
         }
         V2Expr::MutRef { inner, .. } => is_ident(inner, "stack_obj"),

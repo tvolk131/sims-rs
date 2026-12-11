@@ -667,6 +667,12 @@ pub(super) fn finish_finalize_lift(
         }
         _ => (text, recompiled, checks),
     };
+    // Strict: each spawn guard folded into the `Some(o)` naming its reads, after the cursor
+    // passes (whose handles take the file's `obj` first).
+    let text = model.spawn_handles(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each run of temp stores right before a call taking its arguments in the temps, as the
     // call's `temps(..)`.
     let text = model.temp_args(text, &recompiled);
@@ -796,6 +802,14 @@ pub(super) fn finish_finalize_lift(
     // keeping what builds other bytes. After the passes that may make the shape, before the
     // `let` folds (a hoist may leave `let x; if c { x = a; } else { x = b; }`).
     let before_tails = text.clone();
+    // Each spawn no one reads in the cursor after it, in its `Option` form (v3.3 Wave 8A-2):
+    // `.spawn().is_some()` / `.is_none()` in a test, `let _ = S.spawn();` as a last statement.
+    // After the cursor handles and first finds, before the final joins (which may take the
+    // shorter tests), and counted as their change: the gated and late lint fixes run again.
+    let text = model.spawn_forms(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.final_common_tails(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));

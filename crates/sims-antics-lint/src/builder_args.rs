@@ -4,9 +4,11 @@
 //!
 //! A mask keeps the bits its type does not name as a `T::from_raw(0x..)` residue, and a value
 //! no variant names stays a number. Every rewrite is proposed and stands only when the file
-//! builds to the same bytes.
+//! builds to the same bytes. A `Dialog`'s `.flags(N)` is its packed fields, written with the
+//! builder's field methods (`.flags(6)` is `.icon_mode(3)`).
 
 use super::*;
+use sims_antics::v2::lexer::TokenKind as K;
 
 /// What a builder argument takes.
 #[derive(Clone, Copy)]
@@ -239,6 +241,109 @@ impl FileLinter<'_> {
         );
     }
 
+    /// `untyped_engine_constant` on `Dialog::..().flags(N)`: the dialog's flag byte holds four
+    /// fields the builder names (`sims_antics` `v2::lower::builders::dialog`, which packs them
+    /// into the same byte): bit 0 `.inform()`, bits 1–3 `.icon_mode(m)`, bits 4–6 `.temp(t)`
+    /// and bit 7 `.non_modal()`. `.flags(6)` is `.icon_mode(3)`, `.flags(135)`
+    /// `.inform().icon_mode(3).non_modal()`. Not proposed where the chain sets a field
+    /// another way too (`.flags` ORs, `.icon_mode` / `.temp` overwrite, so the order matters),
+    /// nor for `.flags(0)`, which names no field.
+    fn dialog_flags(&mut self, receiver: &V2Expr, lit: &V2Expr) {
+        let Some((start, end, v)) = self.int_literal(lit) else {
+            return;
+        };
+        let Ok(byte) = u8::try_from(v) else {
+            return;
+        };
+        if byte == 0 {
+            return;
+        }
+        let sets_field =
+            |m: &str| matches!(m, "flags" | "inform" | "icon_mode" | "temp" | "non_modal");
+        // The modifiers before it.
+        let mut x = receiver;
+        while let V2Expr::MethodCall {
+            receiver, method, ..
+        } = x
+        {
+            if sets_field(method) {
+                return;
+            }
+            x = receiver;
+        }
+        // The modifiers after it, as written: `.m(..)` steps from its `)` on.
+        let toks = self.tokens;
+        let Some(mut close) = self.token_at(lit.span()).map(|t| t + 1) else {
+            return;
+        };
+        if toks.get(close).map(|t| &t.kind) != Some(&K::RParen) {
+            return;
+        }
+        while toks.get(close + 1).map(|t| &t.kind) == Some(&K::Dot) {
+            let Some(K::Ident(m)) = toks.get(close + 2).map(|t| &t.kind) else {
+                break;
+            };
+            if sets_field(m) {
+                return;
+            }
+            if toks.get(close + 3).map(|t| &t.kind) != Some(&K::LParen) {
+                break;
+            }
+            let Some(c) = super::syntax::group_close(toks, close + 3, &K::LParen, &K::RParen)
+            else {
+                return;
+            };
+            close = c;
+        }
+        // A chain in parentheses that goes on after them (`(Dialog::..flags(8)).icon_mode(3)`)
+        // is one chain the scan above does not follow: left to the reader.
+        let mut outer = close;
+        while toks.get(outer + 1).map(|t| &t.kind) == Some(&K::RParen) {
+            outer += 1;
+        }
+        if outer != close && toks.get(outer + 1).map(|t| &t.kind) == Some(&K::Dot) {
+            return;
+        }
+        // The method name and its parentheses, as written: `flags(N)`.
+        let Some(head) = self.source[..start].strip_suffix("flags(") else {
+            return;
+        };
+        if self.source.get(end..end + 1) != Some(")") {
+            return;
+        }
+        let mut fields = Vec::new();
+        if byte & 0x01 != 0 {
+            fields.push("inform()".to_owned());
+        }
+        let mode = (byte >> 1) & 0x07;
+        if mode != 0 {
+            fields.push(format!("icon_mode({mode})"));
+        }
+        let temp = (byte >> 4) & 0x07;
+        if temp != 0 {
+            fields.push(format!("temp({temp})"));
+        }
+        if byte & 0x80 != 0 {
+            fields.push("non_modal()".to_owned());
+        }
+        let typed = fields.join(".");
+        let (edit_start, edit_end) = (head.len(), end + 1);
+        let raw = self.source[edit_start..edit_end].to_owned();
+        self.propose(
+            UNTYPED_ENGINE_CONSTANT,
+            lit.span(),
+            format!("`{raw}` packs the dialog's fields, `{typed}`"),
+            format!("write `{typed}`; it builds the same nodes"),
+            typed.clone(),
+            vec![TextEdit {
+                start: edit_start,
+                end: edit_end,
+                replacement: typed,
+            }],
+            None,
+        );
+    }
+
     /// `untyped_engine_constant` on a Noun Builder's typed arguments: a modifier's
     /// (`Anim::new(4).table(3)`) and a constructor's (`GoToRelative::at(-1)`).
     pub(super) fn builder_constants(&mut self, x: &V2Expr) {
@@ -260,6 +365,8 @@ impl FileLinter<'_> {
                 };
                 if head == "Headline" && method == "options" {
                     self.headline_options(&arg.value);
+                } else if head == "Dialog" && method == "flags" {
+                    self.dialog_flags(receiver, &arg.value);
                 } else if let Some(ty) = modifier_type(head, method) {
                     self.builder_arg(&arg.value, ty);
                 }
