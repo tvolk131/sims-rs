@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// `cancel_on_abort` on a `while let` ([`Parser::parse_while_let`]).
+const WHILE_LET_CANCEL: &str = "'cancel_on_abort' is not supported on a 'while let': write 'loop { let Some(v) = f() else { break; }; .. }' with the attribute on the 'loop'";
+
 impl Parser {
     /// `#[slot(N)] let x ..;`: a `let` whose variable lives in frame word `local[N]`;
     /// `#[temp(N)] for i in a..b { .. }`: a range loop counting in `temp[N]`;
@@ -60,6 +63,9 @@ impl Parser {
     /// `for`, or one of them labelled.
     fn parse_cancel_on_abort_loop(&mut self) -> Result<V2Stmt> {
         let at = self.span();
+        if self.at_while_let() {
+            return Err(Error::at(at, WHILE_LET_CANCEL));
+        }
         match &self.peek().kind {
             TokenKind::Label(_) => self.parse_labelled_stmt(at),
             TokenKind::Ident(k) if k == "while" => self.parse_while_stmt(at),
@@ -466,6 +472,9 @@ impl Parser {
 
     pub(super) fn parse_while_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'while'
+        if self.at_while_let_pattern_from(0) {
+            return self.parse_while_let(span);
+        }
         let cond = self.parse_expr_before_block()?;
         let cancel_on_abort = self.eat_ident("cancel_on_abort");
         let body = self.parse_block()?;
@@ -476,6 +485,136 @@ impl Parser {
             body,
             label: None,
         })
+    }
+
+    /// `while let Some(p) = init { body }` (v3.3 Wave 9B-1), after `while`: what Rust defines it
+    /// as, `loop { let Some(p) = init else { break; }; body }`, spelled with the statements it
+    /// means (as a `let` chain is, `branches.rs`), so every analysis and the lowering read it
+    /// as they read that loop. `init` runs at the top of each pass, and `p` is bound for the
+    /// pass's body only: `Some(o: Object)` of `find_best_object(..)` names the object each pass
+    /// finds, under [`crate::v2::cursor`]'s rules for `let Some(o: Object) = .. else { .. };`.
+    /// One `let` link only, no `try_lock` guard and no `cancel_on_abort`. The loop's span is
+    /// the `let`'s, not `span` (the `while`'s), so a rule reading the source at a loop's span
+    /// takes it for neither `while true` nor a `while` with a test (the lint's `while_true`).
+    fn parse_while_let(&mut self, _span: Span) -> Result<V2Stmt> {
+        let let_span = self.span();
+        self.bump(); // 'let'
+        if !self.eat_ident("Some") {
+            return Err(Error::at(
+                self.span(),
+                "'while let' takes only the pattern 'Some(name)' ('while let Some(o: Object) = find_best_object(f) { .. }')",
+            ));
+        }
+        // `p` is bound for the loop's passes only: the names in scope after the loop are
+        // those before it, as after the `loop` it means.
+        let vars_in_scope = self.bound_vars.clone();
+        let parsed = self.parse_while_let_rest(let_span);
+        self.bound_vars = vars_in_scope;
+        parsed
+    }
+
+    /// [`Self::parse_while_let`] after `let Some`.
+    fn parse_while_let_rest(&mut self, let_span: Span) -> Result<V2Stmt> {
+        self.expect(&TokenKind::LParen, "'('")?;
+        let binding = self.parse_some_binding()?;
+        self.expect(&TokenKind::RParen, "')'")?;
+        self.expect(&TokenKind::Assign, "'='")?;
+        // As an `if let` link's, the scrutinee ends before `&&` / `||`, an `unsafe { .. }`
+        // one's too, so a second link is named below.
+        let outer = self.let_chain_depth.replace(self.depth);
+        let init = self.parse_expr_before_block_from(3);
+        self.let_chain_depth = outer;
+        let init = init?;
+        if matches!(self.peek().kind, TokenKind::AndAnd | TokenKind::OrOr) {
+            return Err(Error::at(
+                self.span(),
+                "a 'while let' takes one 'let Some(..)' link: test the rest in its body ('while let Some(v) = f() { if !c { break; } .. }')",
+            ));
+        }
+        if self.is_ident("cancel_on_abort") {
+            return Err(Error::at(self.span(), WHILE_LET_CANCEL));
+        }
+        if stmts::try_lock_call(init.without_unsafe())?.is_some() {
+            return Err(Error::at(
+                let_span,
+                "a 'try_lock' guard cannot be a 'while let' pattern: take it in 'if let Some(g) = place.try_lock() { .. }' inside the loop",
+            ));
+        }
+        let body = self.parse_block()?;
+        let head = stmts::let_some_stmt(
+            let_span,
+            binding,
+            init,
+            vec![V2Stmt::Break {
+                span: let_span,
+                label: None,
+            }],
+        )?;
+        Ok(V2Stmt::While {
+            span: let_span,
+            cond: V2Expr::Bool(let_span, true),
+            cancel_on_abort: false,
+            body: std::iter::once(head).chain(body).collect(),
+            label: None,
+        })
+    }
+
+    /// Whether the statement ahead is a `while let` loop, labelled or not
+    /// ([`Self::parse_while_let`]).
+    fn at_while_let(&self) -> bool {
+        let at = if matches!(self.peek().kind, TokenKind::Label(_)) {
+            2
+        } else {
+            0
+        };
+        matches!(&self.peek_at(at).kind, TokenKind::Ident(k) if k == "while")
+            && self.at_while_let_pattern_from(at + 1)
+    }
+
+    /// Whether the tokens from `offset` on are `let`, a pattern and `=`: a name or path
+    /// (`Some`, `None`, `x`, `a::B`) with an optional `( .. )`, or a `( .. )`, then `=`. Only
+    /// that opens a `while let`, so a condition reading a variable or helper named `let`
+    /// (`while let() { .. }`, `while let as i16 > 0 { .. }`) is still a condition, and a
+    /// pattern other than `Some(..)` is still named by [`Self::parse_while_let`]'s error.
+    fn at_while_let_pattern_from(&self, offset: usize) -> bool {
+        if !matches!(&self.peek_at(offset).kind, TokenKind::Ident(k) if k == "let") {
+            return false;
+        }
+        let mut at = offset + 1;
+        if matches!(self.peek_at(at).kind, TokenKind::Ident(_)) {
+            at += 1;
+            while self.peek_at(at).kind == TokenKind::ColonColon
+                && matches!(self.peek_at(at + 1).kind, TokenKind::Ident(_))
+            {
+                at += 2;
+            }
+        } else if self.peek_at(at).kind != TokenKind::LParen {
+            return false;
+        }
+        if self.peek_at(at).kind == TokenKind::LParen {
+            let mut depth = 0usize;
+            loop {
+                match self.peek_at(at).kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            at += 1;
+                            break;
+                        }
+                    }
+                    TokenKind::Eof
+                    | TokenKind::LBrace
+                    | TokenKind::RBrace
+                    | TokenKind::Semicolon => {
+                        return false;
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+        }
+        self.peek_at(at).kind == TokenKind::Assign
     }
 
     pub(super) fn parse_for_stmt(&mut self, span: Span) -> Result<V2Stmt> {

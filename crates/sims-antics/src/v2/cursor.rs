@@ -1729,7 +1729,9 @@ fn mut_handle(s: &V2Stmt) -> bool {
 }
 
 /// `Some(o: Object)`, a pattern binding a cursor handle: `let Some(o: Object) = P else { .. };`
-/// or `if let Some(o: Object) = P { .. }`; `Some(mut o: Object)` (whose type the parser
+/// or `if let Some(o: Object) = P { .. }` (and `while let Some(o: Object) = P { .. }`, which the
+/// parser reads as `loop { let Some(o: Object) = P else { break; }; .. }`);
+/// `Some(mut o: Object)` (whose type the parser
 /// records as `&mut Object`, which no pattern spells); and `Some(o)` / `Some(mut o)` of a
 /// [`first_find`] or a [`spawn_find`], whose `Some` is an `Object` ([`object_option`]).
 fn option_handle(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
