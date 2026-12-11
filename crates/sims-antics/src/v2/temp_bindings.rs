@@ -13,8 +13,9 @@
 //! [`check_binding`] (run by the desugar, `expand_temp_bindings`) refuses:
 //!
 //! * a read of the name where the register may no longer hold it: after a call (any call but
-//!   the builtin draw `random(..)`, which writes only its destination, and a bitflags test
-//!   such as `flags.contains(F)`, which writes nothing, as `flags.has_bit(N)`; a file
+//!   the builtin draw `random(..)`, which writes only its destination, a bitflags test
+//!   such as `flags.contains(F)`, which writes nothing, as `flags.has_bit(N)`, and `a.min(b)` /
+//!   `a.max(b)`, which write only their destination or a local of their own; a file
 //!   declaring or importing its own `random` has no draw), a raw block, a write through a computed index
 //!   (`temp[i] = ..`) or a reference (`*p = ..`: an inline helper's `&mut` parameter may be a
 //!   caller's temp), a dynamic-sprite read by an index other than a register (staged in
@@ -74,9 +75,10 @@ thread_local! {
     /// The file being desugared declares or imports a callable named `random`, which then
     /// is no draw: [`UserDrawGuard`].
     static USER_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The file being desugared declares or imports a callable named as one of
-    /// [`UNRESERVED_FLAG_TESTS`], which then may be a call: [`UserFlagTestGuard`].
-    static USER_FLAG_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The names of [`UNRESERVED_PURE_METHODS`] the file being desugared declares or imports a
+    /// callable of, one bit each ([`pure_method_bits`]), which then may be a call:
+    /// [`UserFlagTestGuard`].
+    static USER_FLAG_TEST: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The names of [`REL_NAMES`] the file being desugared may give a meaning of its own, one
     /// bit each: [`UserRelGuard`].
     static USER_REL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
@@ -146,18 +148,32 @@ impl Drop for UserDrawGuard {
     }
 }
 
-/// The bitflags tests whose names are not reserved builtins
-/// (`lower::is_self_builtin_method`): a tree, helper or import of such a name is called by
-/// `x.<name>()` in place of the test.
-pub(crate) const UNRESERVED_FLAG_TESTS: [&str; 2] = ["intersects", "is_empty"];
+/// The builtin methods that run no call whose names are not reserved builtins
+/// (`lower::is_self_builtin_method`): the bitflags tests `intersects` and `is_empty`, and the
+/// compares `min` and `max` (`lower::stmt::min_max`). A tree, helper or import of such a name
+/// is called by `x.<name>(..)` in place of the builtin.
+pub(crate) const UNRESERVED_PURE_METHODS: [&str; 4] = ["intersects", "is_empty", "min", "max"];
 
-/// Marks the file being desugared as one with a callable named as one of
-/// [`UNRESERVED_FLAG_TESTS`]: while it lives, a method call of that name is a call like any
-/// other to the checks here.
-pub(crate) struct UserFlagTestGuard(bool);
+/// The bits of the [`UNRESERVED_PURE_METHODS`] that `named` holds, one per name in order.
+pub(crate) fn pure_method_bits(named: impl Fn(&str) -> bool) -> u8 {
+    UNRESERVED_PURE_METHODS
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| named(n))
+        .fold(0, |bits, (i, _)| bits | 1 << i)
+}
+
+/// Every bit of [`pure_method_bits`].
+pub(crate) const ALL_PURE_METHODS: u8 = (1 << UNRESERVED_PURE_METHODS.len()) - 1;
+
+/// Marks the names of [`UNRESERVED_PURE_METHODS`] the file being desugared has a callable of
+/// ([`pure_method_bits`]): while it lives, a method call of such a name is a call like any
+/// other to the checks here. Each name is its own: a file's `min` leaves `x.is_empty()` the
+/// builtin.
+pub(crate) struct UserFlagTestGuard(u8);
 
 impl UserFlagTestGuard {
-    pub(crate) fn set(user: bool) -> Self {
+    pub(crate) fn set(user: u8) -> Self {
         Self(USER_FLAG_TEST.with(|c| c.replace(user)))
     }
 }
@@ -886,32 +902,35 @@ struct Effect {
     aliased: Option<Span>,
 }
 
-/// Whether `e` is a bitflags test (`flags.contains(F)`, `.intersects(F)`, `.is_empty()`,
-/// `.contains_all([..])`, `.contains_any([..])`), lowered to a `flag_test` or a compare on a
-/// local of its own, as `flags.has_bit(N)` is a `flag_test`. It writes no temp; its receiver
-/// and arguments are walked as any operands are. `contains`, `contains_all` and
-/// `contains_any` are reserved builtins on every receiver, never a tree or helper call;
-/// `intersects` and `is_empty` are tests only in a file with no callable of that name
-/// ([`UserFlagTestGuard`]).
-fn is_flag_test(e: &V2Expr) -> bool {
+/// Whether `e` is a builtin method that runs no call: a bitflags test (`flags.contains(F)`,
+/// `.intersects(F)`, `.is_empty()`, `.contains_all([..])`, `.contains_any([..])`), lowered to
+/// a `flag_test` or a compare on a local of its own, as `flags.has_bit(N)` is a `flag_test`,
+/// or `a.min(b)` / `a.max(b)`, lowered to compares and stores into the destination or a local
+/// of its own. It writes no temp; its receiver and arguments are walked as any operands are.
+/// `contains`, `contains_all` and `contains_any` are reserved builtins on every receiver,
+/// never a tree or helper call; the [`UNRESERVED_PURE_METHODS`] are builtins only in a file
+/// with no callable of that name ([`UserFlagTestGuard`]).
+fn is_pure_method(e: &V2Expr) -> bool {
     matches!(e, V2Expr::MethodCall { method, type_args, .. }
     if type_args.is_empty()
         && match method.as_str() {
             "contains" | "contains_all" | "contains_any" => true,
-            m if UNRESERVED_FLAG_TESTS.contains(&m) => !USER_FLAG_TEST.with(std::cell::Cell::get),
-            _ => false,
+            m => {
+                let bit = pure_method_bits(|n| n == m);
+                bit != 0 && USER_FLAG_TEST.with(std::cell::Cell::get) & bit == 0
+            }
         })
 }
 
 /// Whether evaluating `e` may run a call that writes the temps (any call but the draw and a
-/// bitflags test, a closure, a diverging branch), or a dynamic-sprite read staging its index
+/// [`is_pure_method`], a closure, a diverging branch), or a dynamic-sprite read staging its index
 /// in `temp[0]`.
 fn calls_in(e: &V2Expr, name: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
         found |= match x {
             V2Expr::Call { callee, .. } => !is_draw(callee),
-            V2Expr::MethodCall { .. } => !is_flag_test(x),
+            V2Expr::MethodCall { .. } => !is_pure_method(x),
             V2Expr::Closure { .. } | V2Expr::Block { .. } => true,
             _ => stages_sprite_index(x, name),
         };
@@ -1032,7 +1051,7 @@ impl Effect {
                 let step = is_step_test(e);
                 self.args(&callee, args, name, late, dest, step);
             }
-            V2Expr::MethodCall { .. } if is_flag_test(e) => self.node(&subexprs(e), name, late),
+            V2Expr::MethodCall { .. } if is_pure_method(e) => self.node(&subexprs(e), name, late),
             V2Expr::MethodCall {
                 span,
                 receiver,

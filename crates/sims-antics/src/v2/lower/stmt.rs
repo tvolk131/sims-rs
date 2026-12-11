@@ -13,6 +13,7 @@ mod guard;
 pub(in crate::v2::lower) use guard::unknown_method;
 mod lets;
 mod loops;
+mod min_max;
 mod option;
 mod option_helper;
 pub(in crate::v2::lower) use option_helper::OPTION_NONE;

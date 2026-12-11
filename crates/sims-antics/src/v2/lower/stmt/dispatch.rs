@@ -184,6 +184,10 @@ impl<'a> TreeLowerer<'a> {
                 {
                     return Ok(());
                 }
+                // `place = random(n) + c;` likewise, then `place += c`.
+                if self.lower_random_offset_assign(target, *op, value)? {
+                    return Ok(());
+                }
                 // `place = direction_to(..);` measures straight into a direct word.
                 if self.lower_direction_assign(target, *op, value)? {
                     return Ok(());
@@ -224,6 +228,11 @@ impl<'a> TreeLowerer<'a> {
                     self.forget_saved_self(air);
                 }
                 let target_ty = lval.value_type().clone();
+                // `place = place.min(b);` is `if place > b { place = b; }` where nothing could
+                // tell the two apart; any other `.min` / `.max` value is an `if` value.
+                if self.lower_min_max_assign(*span, target, *op, value, &lval)? {
+                    return Ok(());
+                }
                 // Handle bitflags `flag_set` / `flag_clear` explicitly (1-based bit index!).
                 // An engine word also takes a raw bit number (`w flag_set 3`), lowered below
                 // exactly as for an `i16` cell.

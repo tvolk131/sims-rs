@@ -24,6 +24,14 @@ impl<'a> TreeLowerer<'a> {
         {
             return Ok(());
         }
+        // `let x = random(n) + c;` is the draw straight into `x`, then `x += c`.
+        if name != "_" && self.lower_random_offset_let(span, name, ty, slot, init)? {
+            return Ok(());
+        }
+        // `let x = e.min(b);` is `let x = e;`, then `if x > b { x = b; }`.
+        if name != "_" && self.lower_min_max_let(span, name, ty, init, slot)? {
+            return Ok(());
+        }
         // `let x = direction_to(..);` is `let x: i16;` and the measure straight into it.
         if name != "_" && self.lower_direction_let(span, name, ty, slot, init)? {
             return Ok(());

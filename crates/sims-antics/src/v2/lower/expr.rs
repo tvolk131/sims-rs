@@ -575,6 +575,10 @@ impl<'a> TreeLowerer<'a> {
         if let Some(res) = self.try_lower_mutex_value(expr)? {
             return Ok(res);
         }
+        // `a.min(b)` / `a.max(b)` on plain `i16`s: the value `if a < b { a } else { b }`.
+        if let Some(res) = self.lower_min_max_value(expr)? {
+            return Ok(res);
+        }
         if is_unwrap_adapter(expr) {
             // A scratch local the `unwrap_or` writes, as `let` would.
             let dest = self.fresh("__unwrap");

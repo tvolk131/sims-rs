@@ -1102,9 +1102,15 @@ impl<'a> Walker<'a, '_> {
             }
             "has_bit" | "contains" | "intersects" | "is_empty" | "contains_all"
             | "contains_any" | "is_type" | "sims" | "objects" | "any" | "all" | "find" | "take"
-            | "count" | "filter" | "rev" | "abs" | "min" | "max" | "clamp" | "is_locked"
-            | "holder" => {
+            | "count" | "filter" | "rev" | "abs" | "clamp" | "is_locked" | "holder" => {
                 self.expr(receiver);
+            }
+            // `a.min(b)` / `a.max(b)` reads both operands.
+            "min" | "max" => {
+                self.expr(receiver);
+                for a in args {
+                    self.expr(&a.value);
+                }
             }
             // `f(..).unwrap_or(d)` / `.is_some()`: the call reaches what its tree reaches;
             // the adapter itself reads only its value.

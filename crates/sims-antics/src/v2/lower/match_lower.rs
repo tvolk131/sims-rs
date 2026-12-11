@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The range of an extern BCON entry's `match` arm: empty (`1..=0`), as the entry's value is
+/// not known here, so it covers and overlaps no value.
+const EXTERN_ENTRY: (i16, i16) = (1, 0);
+
 impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_match(
         &mut self,
@@ -331,7 +335,8 @@ impl<'a> TreeLowerer<'a> {
             alts_scratch.clear();
             operands_scratch.clear();
             ends_scratch.clear();
-            for alt in pattern_alternatives(pattern) {
+            let alternatives = pattern_alternatives(pattern);
+            for alt in alternatives {
                 let (range, operand) = self.match_alt_range(
                     alt,
                     &val_ty,
@@ -340,6 +345,34 @@ impl<'a> TreeLowerer<'a> {
                     &cases,
                     &alts_scratch,
                 )?;
+                // An extern BCON entry ([`Self::match_alt_range`]) covers no value, so only the
+                // same entry named again is its duplicate. It is an arm's only pattern: the
+                // lowerings of an `|` pattern fold its alternatives by the values they cover.
+                if range == EXTERN_ENTRY
+                    && alternatives.len() > 1
+                    && let MatchPattern::Path(pspan, segs) = alt
+                {
+                    return Err(Error::at(
+                        *pspan,
+                        format!(
+                            "the extern BCON entry '{}' must be its arm's only pattern: write the other alternatives as their own arms",
+                            segs.join("::")
+                        ),
+                    ));
+                }
+                if range == EXTERN_ENTRY
+                    && let (Some(air), MatchPattern::Path(pspan, segs)) = (&operand, alt)
+                    && cases
+                        .iter()
+                        .flat_map(|c| c.operands.iter())
+                        .chain(&operands_scratch)
+                        .any(|o| o.as_ref() == Some(air))
+                {
+                    return Err(Error::at(
+                        *pspan,
+                        format!("duplicate match arm for '{}'", segs.join("::")),
+                    ));
+                }
                 alts_scratch.push(range);
                 operands_scratch.push(operand);
                 ends_scratch.push(match alt {
@@ -375,6 +408,23 @@ impl<'a> TreeLowerer<'a> {
             }
             next
         };
+        // A BCON entry's arm on an enum covers no variant: the word it reads is not one.
+        if let ValueType::Enum(ref key) = val_ty
+            && wildcard.is_none()
+            && cases.iter().any(|c| c.operands.iter().any(Option::is_some))
+        {
+            let name = self
+                .env
+                .all_enums
+                .get(key)
+                .map_or_else(|| key.clone(), |e| e.display_name.clone());
+            return Err(Error::at(
+                span,
+                format!(
+                    "a match on '{name}' with a BCON entry pattern needs a '_' arm (an entry covers no variant)"
+                ),
+            ));
+        }
         // Enforce exhaustiveness for enum matches when no `_` fallback is provided.
         let mut exhaustive_without_wildcard = false;
         if let ValueType::Enum(ref key) = val_ty
@@ -493,23 +543,25 @@ impl<'a> TreeLowerer<'a> {
         prior: &[MatchCase<'_>],
         current: &[(i16, i16)],
     ) -> Result<((i16, i16), Option<String>)> {
-        // A private BCON table's entry (`Table::entry`) on an `i16` scrutinee, a `const` of
-        // the file as Rust's const patterns are: its test reads the entry's word, as
-        // `x == Table::entry` does (resolved as that operand is: an enum or bitflags type of
-        // the same name wins), and its value (the table's) is what the checks see.
+        // A BCON table's entry (`Table::entry`) on a scrutinee `x == Table::entry` compares
+        // (an `i16`, or an engine word's enum such as `self.facing`), a `const` of the file as
+        // Rust's const patterns are: its test reads the entry's word, as `x == Table::entry`
+        // does (resolved as that operand is: an enum or bitflags type of the same name wins),
+        // and its value (the table's) is what the checks see.
         if let MatchPattern::Path(pspan, segs) = pattern
-            && *val_ty == ValueType::I16
+            && (*val_ty == ValueType::I16
+                || matches!(val_ty, ValueType::Enum(k) if is_engine_word_enum_key(k)))
             && let [table, entry] = segs.as_slice()
             && let Some(found) = self.bcon_field_ref(&V2Expr::Path(*pspan, segs.clone()))
         {
             let (air, value) = found?;
+            // v3.3 Wave 9C-1: an extern table's entry (`library_consts::G260_2`), whose value
+            // this file does not know, is tested in arm order like any other, so the first arm
+            // whose test holds runs, as in the `else if` chain it stands for. It covers no
+            // value and overlaps none ([`EXTERN_ENTRY`]), so no later arm is dropped or folded
+            // for it; the caller refuses the same entry named twice.
             let Some(v) = value else {
-                return Err(Error::at(
-                    *pspan,
-                    format!(
-                        "'{table}::{entry}' is an extern BCON entry, whose value this file does not know, so it cannot be a match pattern (compare it with '==')"
-                    ),
-                ));
+                return Ok((EXTERN_ENTRY, Some(air)));
             };
             let overlaps = prior
                 .iter()
@@ -545,7 +597,8 @@ impl<'a> TreeLowerer<'a> {
                 .iter()
                 .flat_map(|c| c.alts.iter())
                 .chain(current)
-                .any(|&(a, b)| a <= hi && lo <= b)
+                // An extern entry's empty range ([`EXTERN_ENTRY`]) overlaps nothing.
+                .any(|&(a, b)| a <= b && a <= hi && lo <= b)
         };
         match pattern {
             // A `keeps_i16_ops` engine word (`match world.interface_mode { 0 => .. }`) keeps the
