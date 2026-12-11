@@ -113,10 +113,10 @@ pub(crate) fn scroll_phase(camera: &Camera) -> (bool, i32) {
 /// Repaints `canvas`, which holds the lot pass of the same lot and camera
 /// at the camera origin `camera.origin - shift` with `previous` recorded,
 /// as the lot pass at `camera.origin`, bit for bit as
-/// [`paint_lot_with_env_hook`] paints it, returning its [`Stats`] and its
-/// [`ViewDependence`]. `canvas` must be exactly `width * height` pixels,
-/// the shift [`worth_scrolling`], and both frames of the same
-/// [`scroll_phase`].
+/// [`paint_lot_with_env_hook`] paints it, returning its [`Stats`], its
+/// [`ViewDependence`] and its commands. `canvas` must be exactly
+/// `width * height` pixels, the shift [`worth_scrolling`], and both frames
+/// of the same [`scroll_phase`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_lot_scrolled(
     world: &World,
@@ -134,7 +134,7 @@ pub(crate) fn paint_lot_scrolled(
     cut_mask: Option<&Mask>,
     level1_openings: Option<&BTreeMap<Edge, (usize, u16)>>,
     highlights: &Highlights,
-) -> (Stats, ViewDependence, LotTail) {
+) -> (Stats, ViewDependence, LotCommands) {
     let time_of_day = world.globals.get(4).copied().unwrap_or(lot.time_of_day);
     let house = world.globals.get(10).copied().unwrap_or(0);
     canvas.scroll_pixels(shift);
@@ -166,8 +166,8 @@ pub(crate) fn paint_lot_scrolled(
         &view,
     );
     painter.flush_into(rects, background(time_of_day, house));
-    let tail = painter.take_tail();
-    (painter.stats, view, tail)
+    let commands = LotCommands::take(&mut painter);
+    (painter.stats, view, commands)
 }
 
 /// The rectangles of a frame scrolled by `[dx, dy]` that moving the

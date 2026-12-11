@@ -1,9 +1,9 @@
-//! Partial tier-2 restores and deferred pans against full restores.
+//! Partial tier-2 restores and pan misses against full restores.
 
 use super::*;
 
 #[test]
-fn partial_tier2_restore_and_deferred_pan_match_full_restore_byte_for_byte() {
+fn partial_tier2_restore_and_pan_misses_match_full_restore_byte_for_byte() {
     let Some(root) = install() else {
         return;
     };
@@ -179,9 +179,9 @@ fn partial_tier2_restore_and_deferred_pan_match_full_restore_byte_for_byte() {
     );
     assert_eq!(partial_canvas, full_canvas, "highlight transition");
 
-    // 4. Consecutive pan misses (jumps too far to scroll) defer snapshots
-    //    while keeping pixel parity, then re-cache once the camera settles
-    //    for 1 frame.
+    // 4. Consecutive pan misses (jumps too far to scroll) keep pixel
+    //    parity and still cache each frame's surface, so a pan never locks
+    //    the cache out: the frame that follows them, still, hits Tier 2.
     for pan in 1..=4 {
         camera.origin[0] += 412;
         partial_cache.draw_lot_with_preview_options_highlights_and_dirty(
@@ -208,33 +208,13 @@ fn partial_tier2_restore_and_deferred_pan_match_full_restore_byte_for_byte() {
             &mut full_canvas,
         );
         assert_eq!(partial_cache.last_hit(), CacheHit::Miss);
-        if pan >= 2 {
-            assert!(
-                partial_cache.last_lot_depth().is_none(),
-                "consecutive pan frame {pan} must defer snapshot"
-            );
-        }
+        assert_eq!(
+            partial_cache.last_lot_depth(),
+            Some(&partial_canvas.depth[..]),
+            "pan frame {pan} keeps its surface"
+        );
         assert_eq!(partial_canvas, full_canvas, "pan frame {pan}");
     }
-    // Settle for 1 frame -> snapshots populate; next frame hits Tier-2.
-    partial_cache.draw_lot_with_preview_options_and_highlights(
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (800, 500),
-        None,
-        options,
-        &none,
-        &mut partial_canvas,
-    );
-    assert_eq!(partial_cache.last_hit(), CacheHit::Miss);
-    assert!(
-        partial_cache.last_lot_depth().is_some(),
-        "settled frame must populate Tier-2 snapshot"
-    );
-    assert_eq!(partial_canvas, full_canvas, "settled frame");
-
     partial_cache.draw_lot_with_preview_options_highlights_and_dirty(
         &world,
         &lot,
@@ -248,7 +228,10 @@ fn partial_tier2_restore_and_deferred_pan_match_full_restore_byte_for_byte() {
         &mut partial_canvas,
     );
     assert_eq!(partial_cache.last_hit(), CacheHit::Full);
-    assert_eq!(partial_canvas, full_canvas, "post-settle Tier-2 hit");
+    assert_eq!(
+        partial_canvas, full_canvas,
+        "Tier-2 hit after the pan misses"
+    );
 
     // 5. Zoom transition + canvas resize stay bit-for-bit identical.
     camera.zoom = Zoom::Near;

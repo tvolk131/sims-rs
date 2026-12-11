@@ -136,8 +136,8 @@ fn render_uncached(game: &mut Game) {
 
 /// A pan under a pointer that stands still, with the clock running so the
 /// objects the pointer leaves and reaches move for a while: the frames
-/// drawn again with the new marks patch the cached surface (unless a pan
-/// miss left none to patch), and every frame and pick matches a frame
+/// drawn again with the new marks patch the cached surface, and every
+/// frame and pick matches a frame
 /// whose lot passes are painted whole, at each zoom and with the view
 /// turned.
 #[test]
@@ -211,4 +211,86 @@ fn a_pan_under_a_still_pointer_patches_frames_and_picks_as_uncached() {
         patches >= 3 && patches > misses,
         "the pointer's moves patch ({patches} of {frames}, {misses} repainted)"
     );
+}
+
+/// Unpaused Live Mode panned by a pointer resting on the view's right
+/// edge, at 120 frames a second, alone and with a held arrow key jumping
+/// the view 64 pixels back every tenth frame, in Walls Up and Cutaway:
+/// every frame, its lot depth and its picks match a frame whose lot
+/// passes are painted whole, and most frames scroll or patch the cached
+/// surface, the objects the clock moves and the cutaway the pan moves
+/// notwithstanding.
+#[test]
+fn an_unpaused_live_edge_pan_scrolls_frames_and_picks_as_uncached() {
+    let (Some(mut game), Some(mut fresh)) = (open_house05(), open_house05()) else {
+        return;
+    };
+    let pointer = [1024 - 10, 768 / 3];
+    for g in [&mut game, &mut fresh] {
+        let _ = g.set_paused(false);
+        assert!(!g.paused());
+        let _ = g.apply(Move::ZoomIn);
+    }
+    for walls in [Walls::Up, Walls::Cutaway] {
+        for oscillate in [false, true] {
+            let label = format!("{walls:?}{}", if oscillate { " oscillating" } else { "" });
+            for g in [&mut game, &mut fresh] {
+                let _ = g.apply(Move::Walls(walls));
+            }
+            let start = game.view.camera.origin;
+            let (mut frames, mut kept, mut misses) = (0, 0, 0);
+            for i in 0..40 {
+                for g in [&mut game, &mut fresh] {
+                    let _ = g.hover(pointer);
+                    let _ = g.advance(8_333);
+                    let _ = g.edge_scroll(8_333);
+                    if oscillate && i % 10 == 0 {
+                        let _ = g.apply(Move::Scroll([64, 0]));
+                    }
+                }
+                let (first, again) = render_counting(&mut game);
+                let last = game.lot_cache.last_hit();
+                frames += 1;
+                kept += usize::from(
+                    [CacheHit::Scroll, CacheHit::Patch].contains(&first)
+                        && (!again || last != CacheHit::Miss),
+                );
+                misses += usize::from(first == CacheHit::Miss);
+                render_uncached(&mut fresh);
+                assert_eq!(game.view.camera, fresh.view.camera, "{label} frame {i}");
+                assert_eq!(
+                    game.pointed(),
+                    fresh.pointed(),
+                    "{label} frame {i}: pointed"
+                );
+                assert!(
+                    game.canvas.color == fresh.canvas.color
+                        && game.canvas.depth == fresh.canvas.depth
+                        && game.canvas.ids() == fresh.canvas.ids(),
+                    "{label} frame {i}: the panned frame differs from the uncached one"
+                );
+                assert_eq!(
+                    game.lot_depth_slice(),
+                    fresh.lot_depth_slice(),
+                    "{label} frame {i}: lot depth"
+                );
+                assert_eq!(
+                    PROBES.map(|point| game.under(point)),
+                    PROBES.map(|point| fresh.under(point)),
+                    "{label} frame {i}: picks"
+                );
+                assert_eq!(
+                    game.under(pointer),
+                    fresh.under(pointer),
+                    "{label} frame {i}"
+                );
+            }
+            assert_ne!(game.view.camera.origin, start, "{label}: the edge pans");
+            eprintln!("{label}: {frames} frames, {kept} scrolled or patched, {misses} missed");
+            assert!(
+                kept * 2 > frames,
+                "{label}: only {kept} of {frames} frames scrolled or patched ({misses} missed)"
+            );
+        }
+    }
 }

@@ -79,7 +79,7 @@ use painter::{rasterize_bands, resolve_commands};
 use painting::{Pass, cut, draw_set, paint, paint_with_precomputed};
 pub use painting::{draw_lot_with_preview_and_highlights, draw_with, holds_person};
 pub(crate) use painting::{paint_lot_from_env, paint_lot_with_env_hook};
-pub(crate) use patch::{LotTail, paint_lot_patched};
+pub(crate) use patch::{Before, LotCommands, LotTail, paint_lot_patched};
 pub(crate) use placement::place_moved;
 use placement::{object_edge, part_fine, place, place_base, project_fine_terrain, sprite_offset};
 pub use placement::{object_screen, view_direction};
