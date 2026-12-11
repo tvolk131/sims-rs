@@ -138,8 +138,7 @@ fn the_behavioral_lift_writes_option_handles() {
     );
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains("let Some(obj: Object) = CreateObject::new(")
-            && lifted.contains(".spawn() else {"),
+        lifted.contains("let Some(obj) = CreateObject::new(") && lifted.contains(".spawn() else {"),
         "{lifted}"
     );
     assert_contains_all(
@@ -172,7 +171,7 @@ fn lint_fix_folds_a_spawn_guard_into_let_some() {
     ));
     assert!(
         fixed.contains(
-            "        let Some(obj: Object) = CreateObject::new(0x7E3A_0002).at(off_lot).spawn() else {\n            return false;\n        };\n        obj.attr[1] = 2;\n        obj.hidden = 1;\n"
+            "        let Some(obj) = CreateObject::new(0x7E3A_0002).at(off_lot).spawn() else {\n            return false;\n        };\n        obj.attr[1] = 2;\n        obj.hidden = 1;\n"
         ),
         "{fixed}"
     );

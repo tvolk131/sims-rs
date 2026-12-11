@@ -261,7 +261,7 @@ fn the_behavioral_lift_names_an_object_a_step_or_spawn_puts_in_the_cursor() {
         "{lifted}"
     );
     assert!(
-        lifted.contains("        let Some(obj: Object) = CreateObject::new(GUID_7E3B0003).spawn() else {\n            return false;\n        };\n        obj.attr[4] = 1;\n        obj.attr[5] = 1;"),
+        lifted.contains("        let Some(obj) = CreateObject::new(GUID_7E3B0003).spawn() else {\n            return false;\n        };\n        obj.attr[4] = 1;\n        obj.attr[5] = 1;"),
         "{lifted}"
     );
     assert_same_bytes(&lifted, &src);

@@ -363,7 +363,8 @@ fn create_object_modes_by_name() {
             ".at(stack_slot_2).spawn_into_stack()",
             ".at(my_slot_3).spawn_into_stack()",
             "CreateObject::new(GUID_7E000499).spawn_into_stack()",
-            ".at(2).spawn_into_stack()",
+            // The tree's last statement: its object nothing reads (v3.3 Wave 8A-2).
+            "let _ = CreateObject::new(GUID_7E000499).at(2).spawn();",
         ] {
             assert!(make.contains(expected), "{expected}\n{make}");
         }

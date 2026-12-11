@@ -130,7 +130,8 @@ pub use entry::{lint_v2_ast_only, lint_v2_common_tail_candidates};
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_cursor_targets,
     lint_v2_cursor_walks, lint_v2_explicit_contexts, lint_v2_narrow_contexts, lint_v2_paths,
-    lint_v2_quarantine, lint_v2_sources, lint_v2_temp_args, lint_v2_temp_bindings, pack_dir_of,
+    lint_v2_quarantine, lint_v2_sources, lint_v2_spawn_handles, lint_v2_temp_args,
+    lint_v2_temp_bindings, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENGINE_ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -855,6 +856,9 @@ struct FileLinter<'a> {
     /// The lift's cursor-handle mode (`LintMode::CursorHandles`): the only one that proposes
     /// `cursor_handle`.
     cursor_handles: bool,
+    /// The strict lift's spawn-handle mode (`LintMode::SpawnHandles`): `cursor_handle`
+    /// proposes only the fold of a spawn's guard into its `Some(o)` pattern.
+    spawn_handles_only: bool,
     /// The lift's cursor-walk mode (`LintMode::CursorWalks`): the only one that proposes
     /// `cursor_walk`.
     cursor_walks: bool,

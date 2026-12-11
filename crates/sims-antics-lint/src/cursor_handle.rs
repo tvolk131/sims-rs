@@ -16,7 +16,8 @@
 //!   (`find_best_object(..)`, `CreateObject::..spawn_into_stack()`) is folded into the
 //!   `Some(obj: Object)` pattern its reads then name: `if !P { return ..; }` before them
 //!   becomes `let Some(obj: Object) = P else { return ..; };`, and `if P { .. }` around them
-//!   `if let Some(obj: Object) = P { .. }` (a spawn written `.spawn()`), from one read on.
+//!   `if let Some(obj: Object) = P { .. }`, from one read on. A spawn is written `.spawn()`,
+//!   whose `Some(obj)` is the handle unannotated (v3.3 Wave 8A-2).
 //!
 //! A tree entered with an object it reads before moving the cursor takes it as a
 //! `#[stack_obj] obj: Object` parameter, where its in-file callers pass a handle (or each
@@ -180,6 +181,10 @@ impl FileLinter<'_> {
             if entry && !w.entry.reads.is_empty() {
                 entries.push((idx, w.entry));
             }
+        }
+        // The strict lift names a spawn's object alone: no entry handle or parameter.
+        if self.spawn_handles_only {
+            entries.clear();
         }
         for (idx, entry) in entries {
             let ObjectMember::Tree(t) = &members[idx] else {
@@ -528,6 +533,10 @@ impl FileLinter<'_> {
                 pass: pass.clone(),
                 covered,
             }));
+        // The strict lift names a spawn's object alone (`SpawnHandles`).
+        if self.spawn_handles_only && !matches!(holder, Holder::Guarded { .. }) {
+            return;
+        }
         match holder {
             Holder::Assigned { span, at } => {
                 let renames = self.renames(&reads, w.name);
@@ -569,13 +578,18 @@ impl FileLinter<'_> {
                 if renames.len() != reads.len() {
                     return;
                 }
-                if let Some(mut edits) = self.guard_fold(span, let_else, w.name) {
+                if self.spawn_handles_only && self.strict_keeps_guard(span, let_else, &reads) {
+                    return;
+                }
+                if let Some((mut edits, spawn)) = self.guard_fold(span, let_else, w.name)
+                    && (spawn || !self.spawn_handles_only)
+                {
                     edits.extend(renames);
                     w.proposals.push((reads[0], edits));
                     return;
                 }
                 // A guard the fold cannot rewrite names its stretch as an unnamed one does.
-                if reads.len() < 2 {
+                if self.spawn_handles_only || reads.len() < 2 {
                     return;
                 }
                 let Some((at, indent)) = first.and_then(|j| self.line_insert(&list[j])) else {
@@ -639,11 +653,46 @@ impl FileLinter<'_> {
         w.proposals.push((entry.reads[0], edits));
     }
 
+    /// Whether the strict lift (`SpawnHandles`) leaves the spawn guard at `span`, whose
+    /// stretch reads `reads`, to the passes after it: a `let_else` guard leaving a labelled
+    /// block (`if !S { break 'b; }`, which the block passes write as `if S { .. }`: folded,
+    /// the block stays), or a read under a `#[padN]` attribute (still the register's
+    /// statement inside `unsafe { }`, which a named read between would split).
+    fn strict_keeps_guard(&self, span: Span, let_else: bool, reads: &[Span]) -> bool {
+        let toks = self.tokens;
+        let labelled_exit = let_else
+            && self.token_at(span).is_some_and(|at_if| {
+                toks.iter()
+                .skip(at_if)
+                .position(|t| t.kind == K::LBrace)
+                .map(|k| at_if + k)
+                .is_some_and(|open| {
+                    matches!(toks.get(open + 1).map(|t| &t.kind), Some(K::Ident(b)) if b == "break")
+                        && matches!(toks.get(open + 2).map(|t| &t.kind), Some(K::Label(_)))
+                })
+            });
+        let padded = reads.iter().any(|r| {
+            self.token_at(*r).is_some_and(|at| {
+                let line = toks[at].span.line;
+                let start = toks[..at]
+                    .iter()
+                    .rposition(|t| t.span.line != line)
+                    .map_or(0, |k| k + 1);
+                toks[start..at].windows(2).any(|w| {
+                    w[0].kind == K::HashBracket
+                        && matches!(&w[1].kind, K::Ident(n) if n.starts_with("pad"))
+                })
+            })
+        });
+        labelled_exit || padded
+    }
+
     /// The edits folding the guard `if` at `span` into a `Some(name: Object)` pattern:
     /// `if !P {` .. `}` to `let Some(name: Object) = P else {` .. `};` (`let_else`, a statement
     /// of its own), or `if P {` to `if let Some(name: Object) = P {`; a spawn's
-    /// `.spawn_into_stack()` written `.spawn()`. `None` where the text is not that plain form.
-    fn guard_fold(&self, span: Span, let_else: bool, name: &str) -> Option<Vec<TextEdit>> {
+    /// `.spawn_into_stack()` written `.spawn()`, its pattern `Some(name)` (the handle
+    /// unannotated on `CreateObject::new(..)`). `None` where the text is not that plain form.
+    fn guard_fold(&self, span: Span, let_else: bool, name: &str) -> Option<(Vec<TextEdit>, bool)> {
         let toks = self.tokens;
         let at_if = self.token_at(span)?;
         if !matches!(&toks[at_if].kind, K::Ident(n) if n == "if") {
@@ -687,7 +736,16 @@ impl FileLinter<'_> {
             return None;
         }
         let open = open?;
-        let pattern = format!("let Some({name}: Object) = ");
+        // A spawn's `Some(o)` is the cursor handle unannotated (Wave 8A-1); a find's keeps
+        // `: Object`.
+        let untyped_spawn = spawn.is_some()
+            && matches!(&toks[cond].kind, K::Ident(n) if n == "CreateObject")
+            && matches!(toks.get(cond + 2).map(|t| &t.kind), Some(K::Ident(n)) if n == "new");
+        let pattern = if untyped_spawn {
+            format!("let Some({name}) = ")
+        } else {
+            format!("let Some({name}: Object) = ")
+        };
         let mut edits = Vec::new();
         if let_else {
             edits.push(TextEdit {
@@ -726,7 +784,7 @@ impl FileLinter<'_> {
                 replacement: ";".to_owned(),
             });
         }
-        Some(edits)
+        Some((edits, untyped_spawn))
     }
 
     /// Each read of `reads` spelled `name` (fewer where one's text is not `stack_obj`).
@@ -901,6 +959,13 @@ fn handle_let_name(s: &V2Stmt) -> Option<&str> {
             ty: Some(V2Type::Object),
             ..
         } => Some(name),
+        V2Stmt::LetSome {
+            name,
+            tuple: None,
+            ty: None,
+            init,
+            ..
+        } if spawn_option(init) => Some(name),
         _ => None,
     }
 }
@@ -931,7 +996,9 @@ fn cursor_reads(e: &V2Expr, out: &mut Vec<Span>) {
     });
 }
 
-/// `let Some(name: Object) = ..` or `if let Some(name: Object) = ..`: a handle a pattern binds.
+/// `let Some(name: Object) = ..` or `if let Some(name: Object) = ..`: a handle a pattern binds;
+/// also `Some(name)` on `CreateObject::new(..)..spawn()`, an `Option<Object>` handle unannotated
+/// ([`spawn_option`]).
 fn option_handle_name(s: &V2Stmt) -> Option<&str> {
     match s {
         V2Stmt::LetSome {
@@ -946,8 +1013,31 @@ fn option_handle_name(s: &V2Stmt) -> Option<&str> {
             ty: Some(V2Type::Object),
             ..
         } => Some(name),
+        V2Stmt::LetSome {
+            name,
+            tuple: None,
+            ty: None,
+            init,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            name,
+            tuple: None,
+            ty: None,
+            init,
+            ..
+        } if spawn_option(init) => Some(name),
         _ => None,
     }
+}
+
+/// Whether `e` is `CreateObject::new(..)..spawn()`, whose `Some(o)` is a cursor handle
+/// unannotated (`sims_antics::v2::cursor`'s spawn: the object it makes, left in the cursor).
+pub(super) fn spawn_option(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::MethodCall { method, args, type_args, .. }
+        if method == "spawn" && args.is_empty() && type_args.is_empty())
+        && sims_antics::v2::lower::extract_builder_chain(e)
+            .is_some_and(|c| c.noun == "CreateObject" && c.ctor == "new")
 }
 
 /// Whether `e` is a builtin a `Some(o: Object)` pattern takes, which leaves what it finds or
