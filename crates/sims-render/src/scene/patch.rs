@@ -1,6 +1,8 @@
-//! Patching a cached lot pass whose objects only changed how the interface
-//! marks them: which objects are pointed or moving for now
-//! ([`Highlights`]) and which the lot pass leaves to a later one.
+//! Patching a cached lot pass to a frame that differs from it only in how
+//! the interface marks objects (which are pointed or moving for now,
+//! [`Highlights`], and which the lot pass leaves to a later one), in the
+//! objects the clock moved (before a scroll), or in its cutaway mask
+//! (after one).
 //!
 //! The lot pass's pixels are its draw commands rasterized in order, each
 //! pixel by itself: a command's pixels depend only on the command and on
@@ -13,10 +15,12 @@
 //! commands outside it reach.
 //!
 //! The commands of level 1's environment (before its objects) are not
-//! compared when only the marks changed: [`LotCache`](crate::LotCache) keys
-//! its level-1 environment without the marks, so they are the same in both
-//! frames. When the cutaway mask changed too, which cuts level 1's walls,
-//! the whole frames' commands are compared ([`Before::All`]).
+//! compared when only the marks or the objects changed:
+//! [`LotCache`](crate::LotCache) keys its level-1 environment without the
+//! marks, and checks that what it draws of the objects (floor shadows and
+//! wall openings) is the same, so they are the same in both frames. When
+//! the cutaway mask changed too, which cuts level 1's walls, the whole
+//! frames' commands are compared ([`Before::All`]).
 
 use super::*;
 use crate::canvas::Rect;
@@ -81,9 +85,11 @@ pub(crate) enum Before<'a> {
 const MOST_EDITS: usize = 2048;
 
 /// Repaints `canvas`, which holds the lot pass of the same frame but for
-/// its marks (and, with [`Before::All`], its cutaway mask), with
-/// `previous` its commands, as the lot pass with `held`, `cut_mask` and
-/// `highlights`, bit for bit as [`paint_lot_with_env_hook`] paints it.
+/// its marks and objects (and, with [`Before::All`], its cutaway mask),
+/// with `previous` its commands, as the lot pass of `world` with `held`,
+/// `cut_mask` and `highlights`, bit for bit as [`paint_lot_with_env_hook`]
+/// paints it. With [`Before::Tail`], level 1's environment must be the
+/// same in both.
 /// Returns its [`Stats`], [`ViewDependence`] and [`LotTail`], and the
 /// rectangles it repainted. `canvas` must be exactly `width * height`
 /// pixels.

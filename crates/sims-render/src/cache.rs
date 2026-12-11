@@ -46,10 +46,10 @@ pub enum CacheHit {
     /// `scene::scroll`), bit for bit as a full repaint.
     Scroll,
     /// Patch hit: the cached `Pass::Lot` surface differed only in which
-    /// objects are pointed, moving or held (after a scroll, if the camera
-    /// moved too), or, after a scroll, in its cutaway mask; repainted only
-    /// what the draw commands that changed reach (see `scene::patch`), bit
-    /// for bit as a full repaint.
+    /// objects are pointed, moving or held, or, when the camera moved too,
+    /// in its objects (patched before the scroll) or its cutaway mask
+    /// (after it); repainted only what the draw commands that changed reach
+    /// (see `scene::patch`), bit for bit as a full repaint.
     Patch,
     /// Full cache miss: painted terrain/floors/walls/trims and objects.
     #[default]
@@ -313,6 +313,9 @@ struct LotKey {
     /// The interface's pointed and moving objects, which change how the
     /// object pass draws and orders them.
     highlights: Highlights,
+    /// [`EnvKey::wall_openings0`]: what of the objects level 1's
+    /// environment draws, which a patch to moved objects takes as is.
+    wall_openings0: BTreeMap<Edge, (usize, u16)>,
 }
 
 /// Whether `o` must be tracked in `LotKey::objects`.
@@ -741,13 +744,24 @@ impl LotCache {
                 // one, comparing the whole frames' commands since the mask
                 // cuts level 1's walls.
                 let remask = !mask_match;
-                if (mask_match || scroll)
-                    && k.hidden_people
-                        .iter()
-                        .copied()
-                        .eq(hidden_people(&world.objects))
-                    && objects_match(&k.objects, world, assets, preview)
-                {
+                let objects_same = k
+                    .hidden_people
+                    .iter()
+                    .copied()
+                    .eq(hidden_people(&world.objects))
+                    && objects_match(&k.objects, world, assets, preview);
+                // The clock moved objects since the surface was drawn: a
+                // scroll first patches it to them where it stands, which
+                // leaves level 1's environment as it is, so that must not
+                // have changed with them.
+                let mut openings = None;
+                let restage = scroll && !objects_same && {
+                    let now = wall_objects_on_level(world, assets, 1);
+                    let same = now == k.wall_openings0;
+                    openings = Some(now);
+                    same
+                };
+                if (mask_match || scroll) && (objects_same || restage) {
                     let mut shadows_ok = true;
                     if options.shadows {
                         for level_index in 0..top {
@@ -780,7 +794,8 @@ impl LotCache {
                             });
                         }
                         let grass = &self.grass.as_ref().expect("grass populated").grass;
-                        let openings = wall_objects_on_level(world, assets, 1);
+                        let openings =
+                            openings.unwrap_or_else(|| wall_objects_on_level(world, assets, 1));
                         let Entry {
                             key,
                             canvas: cached,
@@ -792,6 +807,33 @@ impl LotCache {
                         // The scrolled surface's commands, which a new
                         // mask is patched from.
                         let mut scrolled_all = None;
+                        if restage {
+                            // The surface with the current objects, at its
+                            // own origin and with its own marks and mask:
+                            // from there it scrolls like any other.
+                            let previous = tail.take().expect("a patch needs the draw commands");
+                            let (stats, view_now, tail_now, _) = paint_lot_patched(
+                                world,
+                                lot,
+                                assets,
+                                &key.camera,
+                                viewport,
+                                preview,
+                                options,
+                                cached,
+                                Before::Tail(&previous),
+                                grass,
+                                key.held.clone(),
+                                key.cut_mask.as_ref(),
+                                Some(&openings),
+                                &key.highlights,
+                            );
+                            key.objects = collect_objects(world, assets, preview);
+                            key.hidden_people = hidden_people(&world.objects).collect();
+                            *cached_stats = stats;
+                            *view = Some(view_now);
+                            *tail = Some(tail_now);
+                        }
                         if scroll {
                             // Scrolled with its own marks and mask, then
                             // patched to the new ones below.
@@ -822,7 +864,11 @@ impl LotCache {
                             } else {
                                 *tail = Some(scrolled_commands.into_tail());
                             }
-                            self.last_hit = CacheHit::Scroll;
+                            self.last_hit = if restage {
+                                CacheHit::Patch
+                            } else {
+                                CacheHit::Scroll
+                            };
                         }
                         // Whether `canvas` holds `cached` but for `dirty`.
                         // `last_restore_was_partial` stays false all the
@@ -1019,6 +1065,7 @@ impl LotCache {
                         objects: collect_objects(world, assets, preview),
                         hidden_people: hidden_people(&world.objects).collect(),
                         highlights: highlights.clone(),
+                        wall_openings0: openings.clone(),
                     };
                     retire_entry(
                         &mut self.entry,
@@ -1156,7 +1203,7 @@ impl LotCache {
                 grid_flags: grid_flags.clone(),
                 lot: lot.clone(),
                 shadows0: shadows0.clone(),
-                wall_openings0: wall_openings0.unwrap_or_default(),
+                wall_openings0: wall_openings0.clone().unwrap_or_default(),
             };
             self.env = Some(EnvEntry {
                 key: env_key,
@@ -1185,6 +1232,7 @@ impl LotCache {
             objects: collect_objects(world, assets, preview),
             hidden_people: hidden_people(&world.objects).collect(),
             highlights: highlights.clone(),
+            wall_openings0: wall_openings0.unwrap_or_default(),
         };
         store_entry(
             &mut self.entry,
