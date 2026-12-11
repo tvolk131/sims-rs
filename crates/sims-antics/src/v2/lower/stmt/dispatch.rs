@@ -304,8 +304,13 @@ impl<'a> TreeLowerer<'a> {
                 // A trial lowering of the whole `if` value, discarded, first gives every
                 // diagnostic the scratch form gives (branch types, diverging branches) in the
                 // same order. Only where nothing could tell the two apart
-                // ([`in_place_if_store`]): an `i16` that neither aliases nor restores `self`
-                // (the cursor tracking would see each branch's store, the last one winning),
+                // ([`in_place_if_store`]): an `i16`, `bool`, enum or bitflags word (never an
+                // object, which the cursor tracking follows) that neither aliases nor restores
+                // `self` (the tracking would see each branch's store, the last one winning),
+                // with a test that does not fold where the place is new to Wave 9A-1 (there
+                // the scratch form of a folded test stores one value, and a staging could
+                // make `finish` lower the whole object again; v2.21's places keep their
+                // in-place fold),
                 // and where the scratch copy is not observable (`copy_staging`: a fixed frame,
                 // a `#[temp]` loop, a Global 34 read whose Expression pointer would retarget
                 // the store, and so on). It counts as a staging, so where the layout turns out
@@ -318,10 +323,21 @@ impl<'a> TreeLowerer<'a> {
                     else_value,
                 } = value
                     && let LValue::Direct { ref air, .. } = lval
-                    && target_ty == ValueType::I16
+                    && matches!(
+                        target_ty,
+                        ValueType::I16
+                            | ValueType::Bool
+                            | ValueType::Enum(_)
+                            | ValueType::Bitflags(_)
+                    )
                     && !value_aliases_self
                     && !value_restores_self
                     && in_place_if_store(air, *op, &[&**cond, &**then_value, &**else_value])
+                    && (v2_21_in_place_target(air, &target_ty)
+                        || self
+                            .try_eval_const_bool(cond)
+                            .or_else(|| self.try_fold_literal_cond(cond))
+                            .is_none())
                     && !self.copy_staging()
                 {
                     self.check_discarded(|c| {
@@ -346,14 +362,20 @@ impl<'a> TreeLowerer<'a> {
                     });
                 }
                 // `place op= match s { P => a, .., _ => z };` likewise: one store per arm, under
-                // the same guards as the `if` above.
+                // the same guards as the `if` above (a constant scrutinee for a folded test).
                 if let V2Expr::Match {
                     span: mspan,
                     scrutinee,
                     arms,
                 } = value
                     && let LValue::Direct { ref air, .. } = lval
-                    && target_ty == ValueType::I16
+                    && matches!(
+                        target_ty,
+                        ValueType::I16
+                            | ValueType::Bool
+                            | ValueType::Enum(_)
+                            | ValueType::Bitflags(_)
+                    )
                     && !value_aliases_self
                     && !value_restores_self
                     && in_place_if_store(
@@ -363,6 +385,8 @@ impl<'a> TreeLowerer<'a> {
                             .chain(arms.iter().map(|a| &a.value))
                             .collect::<Vec<_>>(),
                     )
+                    && (v2_21_in_place_target(air, &target_ty)
+                        || self.const_match_scrutinee(scrutinee).is_none())
                     && !self.copy_staging()
                 {
                     self.check_discarded(|c| {

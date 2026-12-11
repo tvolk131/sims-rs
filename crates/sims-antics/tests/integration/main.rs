@@ -47,3 +47,4 @@ mod v3_3_wave8a1_false_edge;
 mod v3_3_wave8a1_mut_alias;
 mod v3_3_wave8a1_spawn;
 mod v3_3_wave8c1_for_mut_walks;
+mod v3_3_wave9a1_in_place_if;
