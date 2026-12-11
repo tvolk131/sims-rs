@@ -369,7 +369,7 @@ const STMT_BUILTINS_BEFORE_HELPERS: &[&str] = &[
 ];
 
 /// Why an `if let Some(..) = ..` scrutinee is refused.
-const IF_LET_NEEDS_OPTION_TREE: &str = "'if let Some(v) = ..' needs a call to a tree returning 'Option<T>' with '#[ret(temp = N)]'; find_best_object, CreateObject, and run_functional bind with 'let Some(v) = .. else { .. }'";
+const IF_LET_NEEDS_OPTION_TREE: &str = "'if let Some(v) = ..' needs a call to a tree returning 'Option<T>' with '#[ret(temp = N)]'; find_best_object, CreateObject::typed::<T>(), and run_functional bind with 'let Some(v) = .. else { .. }'";
 
 /// The target of a one-line `.air` assignment `target op value`, where `op` is one of
 /// [`mir::ASSIGN_OPS`] outside any bracket: `scope(22, 0) := 7` → `scope(22, 0)`. Unlike

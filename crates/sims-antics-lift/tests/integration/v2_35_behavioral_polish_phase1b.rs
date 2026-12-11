@@ -99,7 +99,7 @@ fn builder_numbers_lint_to_typed_words_with_from_raw_residues() {
     let (found, out) = fix_rule(&src, UNTYPED_ENGINE_CONSTANT);
     assert_eq!(found.len(), 7, "{found:#?}");
     for want in [
-        "PushInteraction::new(2, sim).priority(PushPriority::Low).flags(PushFlags::ToFront | PushFlags::from_raw(0x08)).run();",
+        "PushInteraction::new(2, sim).priority(PushPriority::Low).flags(PushFlags::ToFront | PushFlags::NameFromRunning).run();",
         "FindLocation::new(FindLocationMode::Line).flags(FindLocationFlags::NearLocal).run();",
         "Headline::new(1, 2).options(HeadlineFlags::AlwaysVisible | HeadlineFlags::Cross).backdrop(2).run();",
         "Headline::new(1, 3).backdrop(2).run();",

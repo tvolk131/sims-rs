@@ -24,7 +24,11 @@
 //!   statement) makes it hold a value again: a call that may read its destination first
 //!   (`inc_lt`, a helper or tree) reads the name, and one that writes it on one edge alone
 //!   (`Rel::..try_get`, `std::rel`'s `try_daily` and kin when true, `Anim::..step` when false)
-//!   stores it on that edge of the `if` / `while` it tests. An `if` / `match` joins its
+//!   stores it on that edge of the `if` / `while` it tests. The built-in `try_get` and try
+//!   helpers fail before they write anything (`sims-vm` `primitives/relationship.rs`), so on
+//!   an `if`'s false edge of one whose operands run nothing the register keeps what it held
+//!   (`if try_lifetime(&mut name) { .. } else if name <= -50 { .. }`), as on the edge of `&&`
+//!   / `||` that goes on to the right (`!try_daily(&mut other) || name > 0`). An `if` / `match` joins its
 //!   branches, and a loop its passes, so a read is accepted only where every path to it holds
 //!   the value;
 //! * a read the statement's own calls may run before: a node's nested calls run before it
@@ -76,6 +80,53 @@ thread_local! {
     /// The names of [`REL_NAMES`] the file being desugared may give a meaning of its own, one
     /// bit each: [`UserRelGuard`].
     static USER_REL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// The file being desugared declares or imports a callable named as one of
+    /// [`PLACE_BUILTINS`], which then is no builtin: [`UserPlaceGuard`].
+    static USER_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The builtin stepping comparisons (`lower::builtins::format_step_test`): one primitive node
+/// that reads its `&mut` place and then writes it, and writes nothing else.
+const STEP_TESTS: [&str; 2] = ["inc_lt", "dec_gt"];
+
+/// The builtins whose use of a `&mut` place the checks here take from the name alone: the
+/// [`STEP_TESTS`], and the [`PURE_OUT`] builtins but `random` (which [`UserDrawGuard`] covers).
+pub(crate) const PLACE_BUILTINS: [&str; 5] = [
+    STEP_TESTS[0],
+    STEP_TESTS[1],
+    PURE_OUT[1],
+    PURE_OUT[2],
+    PURE_OUT[3],
+];
+
+/// Marks the file being desugared as one with a callable named as one of [`PLACE_BUILTINS`]
+/// (which a call of that name then runs in place of the builtin): while it lives, such a call
+/// is a call like any other to the checks here, and a `&mut name` it takes may be written
+/// through after the call writes the temps ([`Effect::args`]).
+pub(crate) struct UserPlaceGuard(bool);
+
+impl UserPlaceGuard {
+    pub(crate) fn set(user: bool) -> Self {
+        Self(USER_PLACE.with(|c| c.replace(user)))
+    }
+}
+
+impl Drop for UserPlaceGuard {
+    fn drop(&mut self) {
+        USER_PLACE.with(|c| c.set(self.0));
+    }
+}
+
+/// Whether the call `e` is a builtin step test ([`STEP_TESTS`], [`UserPlaceGuard`]).
+fn is_step_test(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Call { callee, .. }
+        if matches!(callee.as_ref(), V2Expr::Ident(_, n) if STEP_TESTS.contains(&n.as_str())))
+        && !user_place()
+}
+
+/// Whether a callable of the file may stand for a [`PLACE_BUILTINS`] name ([`UserPlaceGuard`]).
+fn user_place() -> bool {
+    USER_PLACE.with(std::cell::Cell::get)
 }
 
 /// Marks the file being desugared as one whose `random(..)` may be a callable of its own (a
@@ -170,17 +221,21 @@ fn builtin_rel(name: &str) -> bool {
 ///
 /// The chain lowers to one Relationship node: its constructor and modifiers run nothing. They
 /// name `stack_obj`, a local holding the other object, and constant column and flag numbers,
-/// which the node reads as operands. Only the terminal method is a node, and so the only part
-/// of the chain that runs. Any other method makes it no such chain.
+/// which the node reads as operands. `.on(o)` (`cursor`'s target step) moves the cursor to
+/// `o` before the node: it writes `stack_obj` and no temp, and `o` is read as any operand is.
+/// Only the terminal method is a node, and so the only part of the chain that runs. Any other
+/// method makes it no such chain.
 fn rel_chain_operands(e: &V2Expr) -> Option<Vec<&V2Expr>> {
     let chain = crate::v2::lower::extract_builder_chain(e)?;
     let builder = chain.noun == "Rel"
         && builtin_rel("Rel")
         && matches!(chain.ctor, "from_me" | "to_me" | "between")
-        && chain
-            .modifiers
-            .iter()
-            .all(|(m, ..)| matches!(*m, "column" | "neighborhood" | "legacy" | "flags" | "local"))
+        && chain.modifiers.iter().all(|(m, ..)| {
+            matches!(
+                *m,
+                "column" | "neighborhood" | "legacy" | "flags" | "local" | "on"
+            )
+        })
         && matches!(chain.terminal, "get" | "try_get" | "set" | "try_set");
     builder.then(|| {
         chain
@@ -239,7 +294,7 @@ fn dest_kind(e: &V2Expr) -> Dest {
     match e {
         V2Expr::Call { callee, .. } => match callee.as_ref() {
             V2Expr::Ident(_, f) if PURE_OUT.contains(&f.as_str()) => {
-                if f == DRAW && !is_draw(callee) {
+                if f == DRAW && !is_draw(callee) || f != DRAW && user_place() {
                     Dest::InOut
                 } else {
                     Dest::Out
@@ -320,6 +375,84 @@ fn written_edge(e: &V2Expr, name: &str) -> Option<bool> {
         }
         _ => None,
     }
+}
+
+/// Whether `temp[k]` holds the binding's value on each edge of the test `e` (`(true edge, false
+/// edge)`), given whether it held it before the test (`holds`).
+///
+/// A test that runs no call that may write the temps ([`calls_in`]) keeps what held before on
+/// both edges. A built-in fail-if-missing read (`Rel::..try_get(&mut d)`, `std::rel`'s
+/// `try_daily(&mut d)` and kin: [`quiet_try`]) is false only before it writes anything
+/// (`sims-vm` `primitives/relationship.rs` returns `false` on a missing row ahead of its
+/// store), so its false edge keeps what held, and its true edge holds the value only when it
+/// stored the name itself (`d` is `name`). `!` swaps the edges; `a && b` and `a || b` run `b`
+/// on `a`'s edge that goes on to it. Any other test with a call holds nothing on either edge.
+fn test_edges(e: &V2Expr, name: &str, holds: bool) -> (bool, bool) {
+    let e = e.without_unsafe();
+    if !calls_in(e, name) {
+        return (holds, holds);
+    }
+    match e {
+        V2Expr::Unary {
+            op: V2UnaryOp::Not,
+            inner,
+            ..
+        } => {
+            let (t, f) = test_edges(inner, name, holds);
+            (f, t)
+        }
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::And,
+            rhs,
+            ..
+        } => {
+            let (ta, fa) = test_edges(lhs, name, holds);
+            let (tb, fb) = test_edges(rhs, name, ta);
+            (tb, fa && fb)
+        }
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::Or,
+            rhs,
+            ..
+        } => {
+            let (ta, fa) = test_edges(lhs, name, holds);
+            let (tb, fb) = test_edges(rhs, name, fa);
+            (ta && tb, fb)
+        }
+        _ => match quiet_try(e, name) {
+            Some(stores_name) => (stores_name, holds),
+            None => (false, false),
+        },
+    }
+}
+
+/// Whether the call `e` is a built-in fail-if-missing relationship read whose operands run
+/// nothing ([`Dest::OnTrue`]: `Rel::..try_get(&mut d)` with the built-in `Rel`, or a
+/// `std::rel` try helper, [`UserRelGuard`]), and if so whether its destination is `name`.
+/// Such a call writes only its destination, and only when it returns true.
+fn quiet_try(e: &V2Expr, name: &str) -> Option<bool> {
+    if dest_kind(e) != Dest::OnTrue {
+        return None;
+    }
+    let (heads, args) = match e {
+        V2Expr::Call { callee, args, .. } if matches!(callee.as_ref(), V2Expr::Ident(..)) => {
+            (Vec::new(), args)
+        }
+        V2Expr::MethodCall { args, .. } => (rel_chain_operands(e)?, args),
+        _ => return None,
+    };
+    let [dest] = args.as_slice() else {
+        return None;
+    };
+    let V2Expr::MutRef { inner, .. } = dest.value.without_unsafe() else {
+        return None;
+    };
+    if heads.iter().any(|h| calls_in(h, name)) || calls_in(inner, name) {
+        return None;
+    }
+    Some(matches!(inner.as_ref(), V2Expr::Ident(_, n) if n == name))
 }
 
 /// The register words a binding cannot be named: substituting them would rewrite the
@@ -747,6 +880,10 @@ struct Effect {
     /// there, as everywhere after a call. An inline helper takes the register cell itself, so
     /// its body reads the name only after its own writes may have run.
     after_store: bool,
+    /// The first `&mut name` passed to a call that takes the register cell itself and may
+    /// write the temps before it reads it: an inline helper or tree, a file's own builtin
+    /// name. Only a builtin step test ([`is_step_test`]) reads its place before it writes.
+    aliased: Option<Span>,
 }
 
 /// Whether `e` is a bitflags test (`flags.contains(F)`, `.intersects(F)`, `.is_empty()`,
@@ -825,6 +962,7 @@ impl Effect {
         self.late = self.late.or(fx.late);
         self.clobber = self.clobber.or(fx.clobber);
         self.leaves |= fx.leaves;
+        self.aliased = self.aliased.or(fx.aliased);
     }
 
     fn expr(&mut self, e: &V2Expr, name: &str, late: bool) {
@@ -845,10 +983,15 @@ impl Effect {
                 // The right runs only on the left's edge that goes on to it (true for `&&`,
                 // false for `||`): where the left surely stored the name on that edge, with
                 // nothing run after the store, the right reads that store.
-                if written_edge(lhs, name) == Some(*op == V2BinOp::And) {
+                let goes_on = *op == V2BinOp::And;
+                if written_edge(lhs, name) == Some(goes_on) {
                     self.stored_expr(rhs, name, late);
                 } else {
-                    self.maybe_expr(rhs, name, late || calls_in(lhs, name));
+                    // Where the left keeps the register on that edge ([`test_edges`]: a
+                    // failed `try_get` writes nothing), the right reads what it held.
+                    let (t, f) = test_edges(lhs, name, true);
+                    let kept = if goes_on { t } else { f };
+                    self.maybe_expr(rhs, name, late || calls_in(lhs, name) && !kept);
                 }
                 // The right runs after the left's store.
                 self.stored &= !calls_in(rhs, name);
@@ -886,7 +1029,8 @@ impl Effect {
                     .then_some(callee.as_ref())
                     .into_iter()
                     .collect();
-                self.args(&callee, args, name, late, dest);
+                let step = is_step_test(e);
+                self.args(&callee, args, name, late, dest, step);
             }
             V2Expr::MethodCall { .. } if is_flag_test(e) => self.node(&subexprs(e), name, late),
             V2Expr::MethodCall {
@@ -899,7 +1043,7 @@ impl Effect {
                 // A `Rel` chain's constructor and modifiers run nothing: the node reads their
                 // operands, as it reads the terminal's.
                 let heads = rel_chain_operands(e).unwrap_or_else(|| vec![receiver.as_ref()]);
-                self.args(&heads, args, name, late, dest_kind(e));
+                self.args(&heads, args, name, late, dest_kind(e), false);
             }
             V2Expr::Index { span, .. } if stages_sprite_index(e, name) => {
                 // The staged index is written before the node reads the flag.
@@ -927,14 +1071,27 @@ impl Effect {
     /// receiver) and arguments: a `&mut name` destination the call always writes is a store
     /// ([`Dest`]: one it may read first is a read too, and one it writes on one edge alone is
     /// the test's, [`written_edge`]), and a list (`[a, b]`, staged in the temps before the
-    /// call) reads late.
-    fn args(&mut self, heads: &[&V2Expr], args: &[CallArg], name: &str, late: bool, dest: Dest) {
+    /// call) reads late. A `&mut name` an in-out call other than a builtin step test (`step`)
+    /// takes is [`Self::aliased`]: the callee takes the register cell itself, and may write
+    /// the temps before it reads it.
+    fn args(
+        &mut self,
+        heads: &[&V2Expr],
+        args: &[CallArg],
+        name: &str,
+        late: bool,
+        dest: Dest,
+        step: bool,
+    ) {
         let mut children: Vec<&V2Expr> = heads.to_vec();
         let mut stores = false;
         for a in args {
             if let V2Expr::MutRef { inner, .. } = a.value.without_unsafe()
                 && matches!(inner.as_ref(), V2Expr::Ident(_, n) if n == name)
             {
+                if dest == Dest::InOut && !step {
+                    self.aliased = self.aliased.or(Some(inner.span()));
+                }
                 if dest == Dest::InOut {
                     if self.after_store {
                         self.expr(inner, name, true);
@@ -1052,6 +1209,14 @@ impl Flow<'_> {
                 ),
             )?;
         }
+        if let Some(at) = fx.aliased {
+            self.refuse(
+                at,
+                format!(
+                    "'&mut {name}' hands the call temp[{k}] itself, which the call may write before it reads '{name}' through it: pass a variable of its own ('let mut v = {name};'), or write '&mut temp[{k}]' without the binding"
+                ),
+            )?;
+        }
         if fx.leaves {
             // A diverging branch may leave any frame, through any path.
             for f in &mut self.frames {
@@ -1147,8 +1312,10 @@ impl Flow<'_> {
                 let fx = Effect::of(&[cond], name);
                 let at = self.head(&fx, holds)?;
                 let edge = written_edge(cond, name);
-                let a = self.block(then_body, at || edge == Some(true))?;
-                let b = self.block(else_body, at || edge == Some(false))?;
+                // A failed fail-if-missing read keeps the register ([`test_edges`]).
+                let (t, f) = test_edges(cond, name, holds);
+                let a = self.block(then_body, at || edge == Some(true) || t)?;
+                let b = self.block(else_body, at || edge == Some(false) || f)?;
                 Ok(a && b)
             }
             V2Stmt::IfLetSome {

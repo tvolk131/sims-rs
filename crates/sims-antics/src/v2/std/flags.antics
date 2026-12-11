@@ -279,12 +279,14 @@ pub enum SpecialEffectFlags {
 }
 
 // Push Interaction (opcode 13, `sims-vm` `primitives/push.rs`) operand byte 3. Bits 1 and 2
-// (icon and object from a local) are spelled by `.icon(..)` and a `local[N]` object; bit 4
-// (action flag 0x40) has no confirmed meaning and stays `PushFlags::from_raw(0x08)`.
+// (icon and object from a local) are spelled by `.icon(..)` and a `local[N]` object.
 #[bitflags]
 pub enum PushFlags {
     // Queue the interaction at the front (action flag 2, `TO_FRONT`).
     ToFront = 3,
+    // Queued at the front, the interaction takes the running action's name (action flag 0x40,
+    // `NAME_FROM_RUNNING` in `primitives/in_way.rs`, 0x45d322).
+    NameFromRunning = 4,
 }
 
 // Set Balloon/Headline (opcode 41, `sims-vm` `primitives/headline.rs`) options word 3, above

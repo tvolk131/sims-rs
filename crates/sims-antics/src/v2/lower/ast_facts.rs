@@ -1681,10 +1681,11 @@ impl ExplicitStackOps {
 /// assigning it, as [`ExplicitStackOps`] counts for a call that is not one of the object's
 /// trees or inline helpers (a tree runs in a frame of its own): a `SetToNext` step of the
 /// cursor (or a `SetToNext::..first()`, which starts the cursor's search and steps it),
-/// `CreateObject..spawn_into_stack()`, Find Best Object, Find Best Interaction and
+/// `CreateObject..spawn_into_stack()` (or a `CreateObject::new(..)..spawn()`, which is it
+/// once `crate::v2::cursor` rewrites it), Find Best Object, Find Best Interaction and
 /// Make New Character. For cursor handles (`crate::v2::cursor`).
 pub(crate) fn node_moves_cursor_implicitly(expr: &V2Expr) -> bool {
-    if crate::v2::cursor::first_find(expr).is_some() {
+    if crate::v2::cursor::object_option(expr) {
         return true;
     }
     if let Some(chain) = extract_builder_chain(expr) {
