@@ -7,6 +7,8 @@
 
 use super::*;
 
+mod moving;
+
 const SIZE: [usize; 2] = [320, 240];
 
 /// Draws `camera` through `cache` and uncached, asserting the same stats,
