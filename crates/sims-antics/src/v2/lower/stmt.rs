@@ -401,10 +401,10 @@ fn air_assign_target(body: &str) -> Option<&str> {
 }
 
 /// Whether `place op= value;` may be written in each branch of an `if` or arm of a `match`
-/// (`parts`: its condition or scrutinee and its values) instead of through a scratch copy, with nothing to tell the two
-/// apart:
-/// - a store that cannot trap or fault, which would leave a different last result: a local,
-///   `temp[N]`, `local[N]`, `param[N]` or `my.attr[N]`, and no `/=` or `%=` (nor a flag op);
+/// (`parts`: its condition or scrutinee and its values) instead of through a scratch copy, with
+/// nothing to tell the two apart:
+/// - a store that cannot trap or fault, which would leave a different last result: a cell
+///   [`in_place_cell`] accepts, and no `/=` or `%=` (nor a flag op);
 /// - nothing in the parts that calls or holds a block, which may move the cursor or set the
 ///   index of a place the compiler tracks, as an inlined helper may.
 fn in_place_if_store(air: &str, op: V2AssignOp, parts: &[&V2Expr]) -> bool {
@@ -417,19 +417,8 @@ fn in_place_if_store(air: &str, op: V2AssignOp, parts: &[&V2Expr]) -> bool {
             | V2AssignOp::BitAnd
             | V2AssignOp::BitOr
             | V2AssignOp::BitXor
-    ) {
-        return false;
-    }
-    let cell = match air.split_once('[') {
-        None => !air.contains('.') && !air.contains('('),
-        Some((base, rest)) => {
-            matches!(base, "temp" | "local" | "param" | "my.attr")
-                && rest.strip_suffix(']').is_some_and(|index| {
-                    !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
-                })
-        }
-    };
-    if !cell || air == "stack_obj" {
+    ) || !in_place_cell(air)
+    {
         return false;
     }
     let mut calls = false;
@@ -446,6 +435,51 @@ fn in_place_if_store(air: &str, op: V2AssignOp, parts: &[&V2Expr]) -> bool {
         });
     }
     !calls
+}
+
+/// The literal index of `air` if it is `base[N]`.
+fn literal_index<'a>(air: &'a str, base: &str) -> Option<&'a str> {
+    air.strip_prefix(base)?
+        .strip_prefix('[')?
+        .strip_suffix(']')
+        .filter(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The cells an in-place `if` store reached before Wave 9A-1: a local, or `temp[N]`,
+/// `local[N]`, `param[N]` or `my.attr[N]` with a literal index. Their `i16` stores keep the
+/// lowering they had, a folded test included.
+fn v2_21_in_place_cell(air: &str) -> bool {
+    match air.split_once('[') {
+        None => !air.contains('.') && !air.contains('(') && air != "stack_obj",
+        Some((base, _)) => {
+            matches!(base, "temp" | "local" | "param" | "my.attr")
+                && literal_index(air, base).is_some()
+        }
+    }
+}
+
+/// Whether an in-place `if` or `match` store to `air` of type `ty` is one v2.21 already made:
+/// an `i16` [`v2_21_in_place_cell`]. A folded test or scrutinee keeps that lowering there;
+/// elsewhere it keeps the scratch form, which stores the one value with no staging.
+fn v2_21_in_place_target(air: &str, ty: &ValueType) -> bool {
+    *ty == ValueType::I16 && v2_21_in_place_cell(air)
+}
+
+/// A cell whose store cannot trap or fault: a [`v2_21_in_place_cell`], or the running object's
+/// own data word `my.data[N]` (`my.cook_score` is `my.data[32]`), short of:
+/// - words 2, 3 and 11 (the container, its slot and the object's ID), which trap on a changed
+///   value;
+/// - word 25 (the lockout), whose resolve wakes the object, which may fault;
+/// - word 64 and up: the engine bounds the index at 72 and creates 72 words, but a smaller
+///   block (64 words) is not ruled out.
+fn in_place_cell(air: &str) -> bool {
+    if v2_21_in_place_cell(air) {
+        return true;
+    }
+    let air = canonical_air_cell(air);
+    literal_index(&air, "my.data")
+        .and_then(|index| index.parse::<u16>().ok())
+        .is_some_and(|index| index < 64 && !matches!(index, 2 | 3 | 11 | 25))
 }
 
 #[cfg(test)]
@@ -504,5 +538,54 @@ mod tests {
                 "writes {text}"
             );
         }
+    }
+
+    /// In-place `if` stores reach only cells whose store cannot trap: the running object's
+    /// own words with a literal index, short of the guarded data words, the lockout word and
+    /// word 64.
+    #[test]
+    fn in_place_if_stores_reach_only_cells_that_cannot_trap() {
+        for air in [
+            "x",
+            "temp[0]",
+            "local[3]",
+            "param[1]",
+            "my.attr[9]",
+            "my.data[0]",
+            "my.data[7]",
+            "my.data[63]",
+            "my.cook_score",
+            "my.room",
+        ] {
+            assert!(in_place_if_store(air, V2AssignOp::Set, &[]), "{air}");
+        }
+        for air in [
+            "stack_obj",
+            "stack_obj[0]",
+            "my.data",
+            "my.data[]",
+            "my.data[2]",
+            "my.data[3]",
+            "my.data[11]",
+            "my.id",
+            "my.data[25]",
+            "my.in_use",
+            "my.data[64]",
+            "my.data[71]",
+            "stack.cook_score",
+            "my.priority",
+            "my.data[72]",
+            "my.data[99999]",
+            "my.data[temp[0]]",
+            "my.attr[temp[0]]",
+            "stack_obj.data[7]",
+            "stack_obj.attr[1]",
+            "my.person[9]",
+            "global[5]",
+            "my.motive[0]",
+        ] {
+            assert!(!in_place_if_store(air, V2AssignOp::Set, &[]), "{air}");
+        }
+        assert!(!in_place_if_store("my.data[7]", V2AssignOp::Div, &[]));
     }
 }
