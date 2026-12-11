@@ -155,10 +155,13 @@ fn verified_quarantine_keeps_initializer_binding_and_tail_in_scope() {
         "let x = unsafe { (temp[0] + 1) }; // initializer",
         "self.word = x;",
         "if unsafe { local[0] == 4 }",
-        "(unsafe { temp[2] != x })",
+        "unsafe { temp[2] != x }",
     ] {
         assert!(fixed.contains(text), "missing {text:?} in {fixed}");
     }
+    // A value right before its block's `}` is the tail `unsafe { expr }`, which the parser
+    // reads as a value: no parentheses (v3.3 Wave 9C-2).
+    assert!(!fixed.contains("(unsafe {"), "{fixed}");
     assert_eq!(compile_bytes(&fixed), compile_bytes(&src));
     assert_purity_quiet(&fixed);
 }

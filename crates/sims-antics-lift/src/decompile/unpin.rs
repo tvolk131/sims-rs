@@ -307,6 +307,122 @@ impl Model {
     }
 }
 
+/// Each `#[temp(k)]` attribute right before a `let` (on its line, or alone on the line
+/// before), with `k`: the edit dropping it (its whole line when it stands alone).
+fn temp_pins(text: &str) -> Vec<(TextEdit, u8)> {
+    use sims_antics::v2::lexer::{TokenKind as K, tokenize};
+    let Ok(tokens) = tokenize(text) else {
+        return Vec::new();
+    };
+    let offsets = TokenOffsets::new(text);
+    let mut out = Vec::new();
+    for k in 0..tokens.len() {
+        let kind = |d: usize| tokens.get(k + d).map(|t| &t.kind);
+        let (Some(K::HashBracket), Some(K::Ident(temp)), Some(K::LParen), Some(K::Int(n))) =
+            (kind(0), kind(1), kind(2), kind(3))
+        else {
+            continue;
+        };
+        if temp != "temp"
+            || !matches!(kind(4), Some(K::RParen))
+            || !matches!(kind(5), Some(K::RBracket))
+            || !matches!(kind(6), Some(K::Ident(w)) if w == "let")
+        {
+            continue;
+        }
+        let Ok(n) = u8::try_from(*n) else { continue };
+        if n > 7 {
+            continue;
+        }
+        let (Some(start), Some(end)) = (offsets.of(&tokens[k]), offsets.of(&tokens[k + 6])) else {
+            continue;
+        };
+        // The attribute alone (no comment in it), then only blanks (or one line break and
+        // the `let`'s indent).
+        let close = text[start..end].find(']').map_or(end, |i| start + i + 1);
+        if text[start..close] != format!("#[temp({n})]") {
+            continue;
+        }
+        let gap = &text[close..end];
+        if !gap.bytes().all(|b| b == b' ' || b == b'\n') || gap.matches('\n').count() > 1 {
+            continue;
+        }
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let edit = if gap.contains('\n') && text[line_start..start].bytes().all(|b| b == b' ') {
+            let after = close + gap.find('\n').map_or(0, |i| i + 1);
+            TextEdit {
+                start: line_start,
+                end: after,
+                replacement: String::new(),
+            }
+        } else {
+            TextEdit {
+                start,
+                end,
+                replacement: String::new(),
+            }
+        };
+        out.push((edit, n));
+    }
+    out
+}
+
+/// The edit dropping each `#[temp(k)]` of `text` ([`temp_pins`]) whose tree's mask in
+/// `live_out_temps` has bit `k` clear (a tree with no mask keeps its bindings).
+fn dead_temp_fixes(text: &str, live_out_temps: &BTreeMap<u16, u8>) -> Vec<LintFix> {
+    let pins = temp_pins(text);
+    if pins.is_empty() {
+        return Vec::new();
+    }
+    let Ok(tokens) = sims_antics::v2::lexer::tokenize(text) else {
+        return Vec::new();
+    };
+    let trees = frames::token_trees(&tokens);
+    let offsets = TokenOffsets::new(text);
+    let tree_at: BTreeMap<usize, u16> = tokens
+        .iter()
+        .zip(&trees)
+        .filter_map(|(t, tree)| Some((offsets.of(t)?, (*tree)?)))
+        .collect();
+    let tree_of = |at: usize| tree_at.range(..=at).next_back().map(|(_, &t)| t);
+    pins.into_iter()
+        .filter(|(edit, k)| {
+            tree_of(edit.end)
+                .and_then(|t| live_out_temps.get(&t))
+                .is_some_and(|m| m & (1 << k) == 0)
+        })
+        .map(|(edit, _)| LintFix {
+            edits: vec![edit],
+            imports: Vec::new(),
+            applicability: sims_antics_lint::Applicability::MachineApplicable,
+        })
+        .collect()
+}
+
+impl Model {
+    /// Behavioral: each `#[temp(k)] let` binding whose tree leaves temp `k` dead on every
+    /// exit (the original's `live_out_temps` mask, which loosened with the never-false call
+    /// edges and pinned entry points of the live-out audit) as a plain `let`, where its tree
+    /// is proven as before (v3.3 Wave 9C-2). A temp a callee or a later read sees is the
+    /// checker's to refuse; a tree whose mask keeps temp `k` live is never tried. Strict
+    /// mode keeps every binding.
+    pub(super) fn dead_temp_pins(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral || self.live_out_temps.values().all(|&m| m == 0xFF) {
+            return (text, recompiled, checks);
+        }
+        let fixes = dead_temp_fixes(&text, &self.live_out_temps);
+        if fixes.is_empty() {
+            return (text, recompiled, checks);
+        }
+        self.behavioral_fixes_in(text, (recompiled, checks), cache, fixes, true, true)
+    }
+}
+
 /// The lines of `text` (1-based) holding a `let` lint reports `separate_let_init` on in
 /// `after`, `text` without the whole lines `dropped`, and not in `text` itself.
 fn new_separate_inits(text: &str, after: &str, dropped: &BTreeSet<usize>) -> Vec<usize> {
@@ -695,5 +811,45 @@ mod tests {
         );
         let plain = object("", "");
         assert_eq!(stale_size_notes(plain.clone()), plain);
+    }
+
+    #[test]
+    fn a_temp_pin_goes_only_in_a_tree_leaving_its_temp_dead() {
+        // Trees 4300 and 4301 both bind temp 1; only 4300's mask has bit 1 clear.
+        let text = "impl Probe {\n    #[bhav(id = 4300)]\n    fn a(&mut self) {\n        #[temp(1)]\n        let v = self.n + 1;\n        self.n = v;\n    }\n\n    #[bhav(id = 4301)]\n    fn b(&mut self) {\n        #[temp(1)] let w = self.n + 2;\n        self.n = w;\n    }\n}\n";
+        let fix = |masks: &[(u16, u8)]| {
+            let fixes = dead_temp_fixes(text, &masks.iter().copied().collect());
+            let refs: Vec<&LintFix> = fixes.iter().collect();
+            sims_antics_lint::apply_fix_plan_raw(text, &refs)
+                .expect("apply")
+                .source
+        };
+        let one = fix(&[(4300, 0xFD), (4301, 0xFF)]);
+        assert!(
+            one.contains("    fn a(&mut self) {\n        let v = self.n + 1;"),
+            "{one}"
+        );
+        assert!(one.contains("#[temp(1)] let w"), "{one}");
+        let other = fix(&[(4300, 0xFF), (4301, 0xFD)]);
+        assert!(
+            other.contains("        #[temp(1)]\n        let v"),
+            "{other}"
+        );
+        assert!(other.contains("        let w = self.n + 2;"), "{other}");
+        // No mask, or bit 1 live: every binding stays.
+        assert_eq!(fix(&[]), text);
+        assert_eq!(fix(&[(4300, 0x02), (4301, 0xFB)]), text);
+    }
+
+    #[test]
+    fn a_temp_pin_holding_a_comment_stays() {
+        let text = "        #[temp(/* the caller's slot */ 1)]\n        let v = 2;\n";
+        assert!(temp_pins(text).is_empty());
+        let pins = temp_pins("        #[temp(3)]\n        let v = 2;\n");
+        assert!(
+            matches!(pins.as_slice(), [(e, 3)] if (e.start, e.end) == (0, 19)),
+            "{:?}",
+            pins.len()
+        );
     }
 }

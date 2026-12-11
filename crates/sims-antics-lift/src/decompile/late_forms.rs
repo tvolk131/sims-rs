@@ -10,6 +10,9 @@
 //! | `unsafe { temp[0] = 0; } raw { if local[1] == 1 { scope(27, 0) := 1; } }` | `#[temp(0)] let mut index = 0; if unsafe { local[1] == 1 } { obj.sprite_flags[index] = 1; }` | same bytes |
 //! | `unsafe { A } unsafe { B }` | `unsafe { A B }` | same bytes |
 //! | `if a { P; if T { X } } else if T { X }` | `if a { P; } if T { X }` (`if a && b { .. }` where `P` is one `if b { .. }`) | same bytes; behavioral: proven |
+//! | `let mut x = e; if x > b { x = b; }` (v3.3 Wave 9C-2) | `let x = e.min(b);` (`<`: `.max`; `mut` where a later write asks it) | same bytes |
+//! | `if x > b { x = b; }`, `} else if x > b { x = b; }` (9C-2) | `x = x.min(b);`, `} else { x = x.min(b); }` | same bytes |
+//! | `loop { if !o.on(p) { break; } .. }` (9C-2: a staged head) | `while o.on(p) { .. }` | same bytes |
 //!
 //! Each rewrite is also kept only where no rule that gates the lift's rewrites reports more
 //! ([`idioms::lint_counts_kept`]) and no `fn` item's idiom floors get worse
@@ -552,6 +555,195 @@ pub(super) fn assign_ifs(text: &str) -> Vec<Vec<Rewrite>> {
     out
 }
 
+/// The place, method and bound of the clamp `if x > b { x = b; }` whose `if` is line `i` of
+/// `ls` (`.min`; `<` is `.max`), written as `head` (`"if "` or `"} else if "`) at `pad`: `x`
+/// and `b` one line each with no top-level operator, block, string or comment, the body that
+/// one assignment, and the `if` closed by a lone `}` (no `else`).
+fn clamp_at<'a>(
+    ls: &[(usize, &'a str)],
+    i: usize,
+    pad: &str,
+    head: &str,
+) -> Option<(&'a str, &'static str, &'a str)> {
+    let c = ls
+        .get(i)?
+        .1
+        .strip_prefix(pad)?
+        .strip_prefix(head)?
+        .strip_suffix(" {")?;
+    let ops = top_ops(c);
+    let [(at, op)] = ops.as_slice() else {
+        return None;
+    };
+    let method = match *op {
+        ">" => "min",
+        "<" => "max",
+        _ => return None,
+    };
+    let (x, b) = (&c[..*at - 1], &c[*at + 2..]);
+    let body = ls.get(i + 1)?.1.strip_prefix(pad)?.strip_prefix("    ")?;
+    let (x2, aop, v) = assignment(body)?;
+    let plain = |e: &str| {
+        !e.is_empty()
+            && !opaque(e)
+            && !e.contains('?')
+            && balanced(e)
+            && top_ops(e).is_empty()
+            && !e.starts_with(['-', '!', '(', '*', '&'])
+    };
+    // A negative literal bound (`.max(-100)`).
+    let bound = plain(b)
+        || b.strip_prefix('-')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()));
+    // The in-place cells: a binding, a register or frame word, and this object's own words.
+    // A Sim's motive or skill and another object's word take the value form (other bytes).
+    let own = !x.contains('.') || x.starts_with("self.") || x.starts_with("me.attr");
+    (x2 == x
+        && aop == "="
+        && v == b
+        && plain(x)
+        && bound
+        && own
+        && ls.get(i + 2)?.1 == format!("{pad}}}"))
+    .then_some((x, method, b))
+}
+
+/// Each clamp `if x > b { x = b; }` as `x = x.min(b);` (`<`: `.max`), and the clamp ending a
+/// chain, `} else if x > b { x = b; }`, as `} else { x = x.min(b); }` (v3.3 Wave 9C-1's
+/// in-place form, which builds the clamp's two nodes on the places its record lists).
+pub(super) fn min_max(text: &str) -> Vec<Vec<Rewrite>> {
+    let ls = lines(text);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ls.len() {
+        let (start, l) = ls[i];
+        let pad = &l[..indent(l)];
+        let site = (|| {
+            if let Some((x, m, b)) = clamp_at(&ls, i, pad, "} else if ") {
+                let (end, last) = ls[i + 1];
+                return Some(Rewrite {
+                    range: start..end + last.len(),
+                    text: format!("{pad}}} else {{\n{pad}    {x} = {x}.{m}({b});"),
+                });
+            }
+            let (x, m, b) = clamp_at(&ls, i, pad, "if ")?;
+            if i > 0 {
+                let prev = ls[i - 1].1.trim_start();
+                if prev.ends_with("else") || prev.starts_with("#[") {
+                    return None;
+                }
+            }
+            let (end, last) = ls[i + 2];
+            Some(Rewrite {
+                range: start..end + last.len(),
+                text: format!("{pad}{x} = {x}.{m}({b});"),
+            })
+        })();
+        match site {
+            Some(r) => {
+                out.push(vec![r]);
+                i += 3;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
+/// Each `let [mut ]x[: i16] = e;` right before the clamp `if x > b { x = b; }` as `let x[:
+/// i16] = e.min(b);` (`<`: `.max`; `e` in brackets where it has an operator), with `mut`
+/// only where a later write of `x` still asks it (v3.3 Wave 9C-1's `let` form: `e` into the
+/// new local, then the clamp).
+pub(super) fn min_max_lets(text: &str) -> Vec<Vec<Rewrite>> {
+    let ls = lines(text);
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < ls.len() {
+        let (start, l) = ls[i - 1];
+        let ind = indent(l);
+        let pad = &l[..ind];
+        let site = (|| {
+            let (x, m, b) = clamp_at(&ls, i, pad, "if ")?;
+            let decl = l[ind..].strip_prefix("let ")?.strip_suffix(';')?;
+            let decl = decl.strip_prefix("mut ").unwrap_or(decl);
+            let (lhs, e) = decl.split_once(" = ")?;
+            let (name, ty) = match lhs.split_once(": ") {
+                Some((n, "i16")) => (n, ": i16"),
+                None => (lhs, ""),
+                Some(_) => return None,
+            };
+            if name != x
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || e.is_empty()
+                || opaque(e)
+                || e.contains('?')
+                || !balanced(e)
+                || b == name
+            {
+                return None;
+            }
+            // A prefix operator binds looser than the method call: `(*p).min(b)`.
+            let e = if top_ops(e).is_empty() && !e.starts_with(['-', '!', '*', '&']) {
+                e.to_owned()
+            } else {
+                format!("({e})")
+            };
+            let (end, last) = ls[i + 2];
+            let mut r = Rewrite {
+                range: start + ind..end + last.len(),
+                text: format!("let {name}{ty} = {e}.{m}({b});"),
+            };
+            let one = apply_rewrites(text, std::slice::from_ref(&r));
+            if super::let_branch_init::lets_needing_mut(&one)?.contains(&r.range.start) {
+                r.text = r.text.replacen("let ", "let mut ", 1);
+            }
+            Some(r)
+        })();
+        match site {
+            Some(r) => {
+                out.push(vec![r]);
+                i += 4;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
+/// Each `loop { if c { break; } .. }` the lint `manual_while` writes as `while !c { .. }`
+/// ([`loop_head_whiles`]), one site each: v3.3 Wave 9C-1 takes a `.on(o)` or `first()` test
+/// in a `while` head, which runs its staged statement before each test, so a loop the polish
+/// pass left (or a later pass made) builds the same bytes as its `while`.
+/// A negated `first()` test is written as its opposite (`while !f.first().is_some()` as
+/// `while f.first().is_none()`), the spelling v3.3 Wave 9C-1 flips it to.
+pub(super) fn while_heads(text: &str) -> Vec<Vec<Rewrite>> {
+    loop_head_whiles(text)
+        .into_iter()
+        .map(|mut r| {
+            let flipped = r
+                .text
+                .strip_prefix("while !")
+                .filter(|t| !t.contains("&&") && !t.contains("||"))
+                .and_then(|t| {
+                    let (test, rest) = t.split_once(" {")?;
+                    let test = if let Some(f) = test.strip_suffix(".first().is_some()") {
+                        format!("{f}.first().is_none()")
+                    } else {
+                        format!(
+                            "{}.first().is_some()",
+                            test.strip_suffix(".first().is_none()")?
+                        )
+                    };
+                    Some(format!("while {test} {{{rest}"))
+                });
+            if let Some(t) = flipped {
+                r.text = t;
+            }
+            vec![r]
+        })
+        .collect()
+}
+
 /// Each `unsafe { .. }` block right after another at the same indent, joined into it (the
 /// first's `}` and the second's `unsafe {` go). A block is found by its own lines:
 /// `unsafe {` and its `}` at the indent.
@@ -870,10 +1062,13 @@ fn opaque_spans(text: &str) -> Option<Vec<std::ops::Range<usize>>> {
         if let Some(first) = [gap.find("//"), gap.find("/*")].into_iter().flatten().min() {
             out.push(from + first..from + gap.trim_end().len());
         }
-        if matches!(token.kind, sims_antics::v2::lexer::TokenKind::Str(_))
-            && text[range.clone()].contains('\n')
-        {
-            out.push(range.clone());
+        if text[range.clone()].contains('\n') {
+            if matches!(token.kind, sims_antics::v2::lexer::TokenKind::Str(_)) {
+                out.push(range.clone());
+            } else {
+                // A token over several lines (a `raw { }` block) holds its comments inside.
+                out.extend(comments_in(&text[range.clone()], range.start));
+            }
         }
         at = at.max(range.end);
     }
@@ -882,6 +1077,30 @@ fn opaque_spans(text: &str) -> Option<Vec<std::ops::Range<usize>>> {
         out.push(at.min(text.len())..text.len());
     }
     Some(out)
+}
+
+/// The comments in `s` (a token's text starting at `base`), each from its `//` to the line's
+/// end or from its `/*` to its `*/` (the end of `s` when unclosed), as ranges of the text.
+fn comments_in(s: &str, base: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = [s[at..].find("//"), s[at..].find("/*")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        let from = at + i;
+        let end = if s[from..].starts_with("//") {
+            s[from..].find('\n').map_or(s.len(), |e| from + e)
+        } else {
+            s[from + 2..]
+                .find("*/")
+                .map_or(s.len(), |e| from + 2 + e + 2)
+        };
+        out.push(base + from..base + end);
+        at = end;
+    }
+    out
 }
 
 /// The sites of `found` that no other site's range overlaps, earlier sites first, and none
@@ -1049,6 +1268,21 @@ impl Model {
             },
             Form {
                 find: assign_ifs,
+                proven: false,
+                rounds: 2,
+            },
+            Form {
+                find: min_max_lets,
+                proven: false,
+                rounds: 1,
+            },
+            Form {
+                find: min_max,
+                proven: false,
+                rounds: 1,
+            },
+            Form {
+                find: while_heads,
                 proven: false,
                 rounds: 2,
             },

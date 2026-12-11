@@ -488,8 +488,20 @@ impl FileLinter<'_> {
             && range.start >= start
         {
             // A bare `unsafe {` at statement start is still a statement block. Use
-            // grouping to keep an implicit return (including a bare match arm) a value.
-            let (left, right) = if range.start == start {
+            // grouping to keep an implicit return (including a bare match arm) a value. A
+            // value right before a `}` (a block's tail) or a `)` (a closure body's) is the
+            // tail `unsafe { expr }`, which the parser reads as a value, so it takes none
+            // (v3.3 Wave 9C-2), unless the value opens with a word the parser reads as a
+            // statement's there (`unsafe { loop == local[0] }`, `loop` a binding).
+            let tail = self
+                .source
+                .get(range.end..)
+                .is_some_and(|rest| rest.trim_start().starts_with(['}', ')']))
+                && self
+                    .source
+                    .get(range.clone())
+                    .is_some_and(|value| !opens_statement(value));
+            let (left, right) = if range.start == start && !tail {
                 ("(unsafe { ", " })")
             } else {
                 ("unsafe { ", " }")
@@ -691,4 +703,38 @@ impl FileLinter<'_> {
 /// The source length of a one-character punctuation token (`;`, `}`).
 fn token_len(kind: &TokenKind) -> Option<usize> {
     matches!(kind, TokenKind::Semicolon | TokenKind::RBrace).then_some(1)
+}
+
+/// Whether `value`, put inside `unsafe { }`, opens with a word or token the parser reads as
+/// a statement's (sims-antics `unsafe_expr_close`): a statement keyword (also as a name, as
+/// `loop` in `loop == local[0]`), `panic`/`assert`/`defer`/`with`, a block, attribute, label
+/// or raw block. Such a value keeps its `( )`.
+fn opens_statement(value: &str) -> bool {
+    let value = value.trim_start();
+    let word: String = value
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    value.starts_with(['{', '}', '#', '\''])
+        || matches!(
+            word.as_str(),
+            "let"
+                | "const"
+                | "if"
+                | "match"
+                | "while"
+                | "loop"
+                | "for"
+                | "raw"
+                | "unsafe"
+                | "return"
+                | "break"
+                | "continue"
+                | "panic"
+                | "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "defer"
+                | "with"
+        )
 }

@@ -940,6 +940,12 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: each `#[temp(k)] let` on a temp its tree leaves dead, as a plain `let`
+    // (v3.3 Wave 9C-2): before the folds, which may then take it.
+    let (text, recompiled, checks) = model.dead_temp_pins(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Behavioral: a binding read once where the next statement first evaluates anything
     // moved into that read, or its live range split and folded as `let x = if ..`
     // (v3.3 Wave 7H-3): before the `let` folds.

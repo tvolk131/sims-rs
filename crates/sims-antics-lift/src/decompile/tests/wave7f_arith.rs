@@ -144,8 +144,10 @@ fn an_operand_naming_the_binding_or_a_call_ends_the_fold() {
         self.c = x;
         true
 ",
+        // A draw takes one `+`/`-` offset since v3.3 Wave 9C-2 (`wave9c2_late_forms`), and
+        // still nothing else.
         "        let mut x = random(4);
-        x += 2;
+        x *= 2;
         self.c = x;
         true
 ",
