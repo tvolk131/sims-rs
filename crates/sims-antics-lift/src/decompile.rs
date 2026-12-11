@@ -33,7 +33,7 @@ use sims_antics::structure_lift::{
     lift_bhav_structured_typed,
 };
 use sims_antics::v2::ast::{ContextSig, is_reserved_type_name, object_type_ident};
-use sims_antics::v2::fmt::format_v2_source;
+use sims_antics::v2::fmt::{format_v2_source, format_v2_source_expanded};
 use sims_antics::v2::parser::snake_case_ident;
 use sims_antics::v2::{
     PackResolverConfig, compile_expanded_v2_object_for_check, expand_v2_source_to_objects,

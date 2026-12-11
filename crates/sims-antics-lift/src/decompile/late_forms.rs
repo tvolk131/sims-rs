@@ -1153,7 +1153,7 @@ impl Model {
                 break;
             }
             let applied = apply_groups(&text, &kept);
-            text = sims_antics::v2::fmt::format_v2_source(&applied).unwrap_or(applied);
+            text = sims_antics::v2::fmt::format_v2_source_expanded(&applied).unwrap_or(applied);
             if sims_antics::v2::trial_exhausted() {
                 break;
             }
@@ -1225,7 +1225,7 @@ impl Model {
             if t == base {
                 return (t, r, c);
             }
-            let t = sims_antics::v2::fmt::format_v2_source(&t).unwrap_or(t);
+            let t = sims_antics::v2::fmt::format_v2_source_expanded(&t).unwrap_or(t);
             let worse = raw_animates::worse_trees(&t, &base);
             if worse.as_ref().is_some_and(BTreeSet::is_empty) {
                 return (t, r, c);

@@ -52,7 +52,7 @@ fn unsafe_expression_formats_and_round_trips() {
         &formatted,
         &[
             "let x = unsafe { temp[0] };",
-            "unsafe {\n            temp[1] = x;\n        }",
+            "unsafe { temp[1] = x; }",
             "return unsafe { temp[1] == 0 };",
         ],
     );

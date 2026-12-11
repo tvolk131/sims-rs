@@ -39,10 +39,10 @@ type Finder = fn(&str) -> Vec<Vec<Rewrite>>;
 
 /// `object(body)` with every site `find` proposes, formatted.
 fn rewritten(find: Finder, body: &str) -> (String, String) {
-    let text = sims_antics::v2::fmt::format_v2_source(&object(body)).expect("fmt");
+    let text = sims_antics::v2::fmt::format_v2_source_expanded(&object(body)).expect("fmt");
     let edits: Vec<Rewrite> = find(&text).into_iter().flatten().collect();
     let applied = apply_rewrites(&text, &edits);
-    let after = sims_antics::v2::fmt::format_v2_source(&applied)
+    let after = sims_antics::v2::fmt::format_v2_source_expanded(&applied)
         .unwrap_or_else(|e| panic!("{e:?}\n{applied}"));
     (text, after)
 }
@@ -68,7 +68,7 @@ fn proposes(find: Finder, body: &str, want: &str) {
 /// Asserts `find` proposes nothing for `object(body)`.
 #[track_caller]
 fn stays(find: Finder, body: &str) {
-    let text = sims_antics::v2::fmt::format_v2_source(&object(body)).expect("fmt");
+    let text = sims_antics::v2::fmt::format_v2_source_expanded(&object(body)).expect("fmt");
     assert!(
         find(&text).is_empty(),
         "proposed:\n{}",

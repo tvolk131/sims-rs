@@ -804,7 +804,9 @@ impl FileLinter<'_> {
     }
 
     /// Where a statement line goes just before `s` (the start of its line), with the line's
-    /// indent: only where `s` starts its line and follows a statement or a `{`.
+    /// indent: only where `s` follows a statement or a `{`. Where `s` shares its line with
+    /// that `{` or `;` (a one-line `unsafe { s; }`), the statement goes right before `s`,
+    /// with no indent, and the fix's formatting lays it out.
     fn line_insert(&self, s: &V2Stmt) -> Option<(usize, String)> {
         let span = stmt_span(s);
         let at = self.offset(span)?;
@@ -817,10 +819,13 @@ impl FileLinter<'_> {
         }
         let line = self.source[..at].rfind('\n').map_or(0, |i| i + 1);
         let indent = &self.source[line..at];
+        if indent.bytes().all(|b| b == b' ') {
+            return Some((line, indent.to_owned()));
+        }
         indent
-            .bytes()
-            .all(|b| b == b' ')
-            .then(|| (line, indent.to_owned()))
+            .trim_end()
+            .ends_with(['{', ';'])
+            .then(|| (at, String::new()))
     }
 
     /// Where a `#[stack_obj]` parameter goes in tree `t`'s parameter list (before its `)`),

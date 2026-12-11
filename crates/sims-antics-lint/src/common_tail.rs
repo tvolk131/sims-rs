@@ -72,10 +72,9 @@ impl FileLinter<'_> {
             let Some(last) = body.last() else {
                 return;
             };
-            let line = self.own_line(last).and_then(|(from, to)| {
-                let text = self.source[from..to].trim();
-                hoistable(last, text, tail).then(|| (from, to, text.to_owned()))
-            });
+            let line = self
+                .own_line(last)
+                .filter(|(_, _, text)| hoistable(last, text, tail));
             lasts.push(Last {
                 line,
                 leaves: leaves_chain(last),
@@ -102,7 +101,7 @@ impl FileLinter<'_> {
         }
         let tail_text = tail_text.to_owned();
         let mut ends: Vec<BranchEnd> = Vec::new();
-        let mut shared: Option<&V2Stmt> = None;
+        let mut shared: Option<(&V2Stmt, usize)> = None;
         // `if c { T } else { B; T }`, written `if !c { B } T`.
         let mut invert = false;
         for (k, (l, body)) in lasts.iter().zip(&bodies).enumerate() {
@@ -121,7 +120,7 @@ impl FileLinter<'_> {
                         from: *from,
                         to: *to,
                     });
-                    shared.get_or_insert(l.stmt);
+                    shared.get_or_insert((l.stmt, *to));
                 }
                 _ if l.leaves => ends.push(BranchEnd::Leaves),
                 _ => return,
@@ -130,8 +129,8 @@ impl FileLinter<'_> {
         // `T` names no binding a branch declares, nor a block `const` (one a branch declares
         // would stand for another value after the chain; the parser has already put in the
         // values, so the names are judged as written).
-        if shared.is_some_and(|st| {
-            self.line_idents(st)
+        if shared.is_some_and(|(st, to)| {
+            self.line_idents(st, to)
                 .iter()
                 .any(|n| local.contains(n) || self.block_const_names.contains(*n))
         }) {
@@ -271,21 +270,45 @@ impl FileLinter<'_> {
         self.secondary = false;
     }
 
-    /// The line `from..to` (its `\n` excluded) that statement `st` has to itself: `st`
-    /// starts it after its indent, ends it, and the branch's `}` (`} else {` in a chain)
-    /// opens the next line, with no comment on the line above it. `None` otherwise.
-    fn own_line(&self, st: &V2Stmt) -> Option<(usize, usize)> {
+    /// The line `from..to` (its `\n` excluded) that statement `st` has to itself, with its
+    /// text: `st` starts it after its indent, ends it, and the branch's `}` (`} else {` in a
+    /// chain) opens the next line, with no comment on the line above it. `None` otherwise.
+    /// An `unsafe { .. }` block holding one such statement counts as one line whatever its
+    /// layout (v3.3 Wave 9D-1): written over three lines (`unsafe {` / `S` / `}`), `from..to`
+    /// spans them and its text is the one-line `unsafe { S }` the formatter may print.
+    fn own_line(&self, st: &V2Stmt) -> Option<(usize, usize, String)> {
         let at = self.offset(stmt_span(st))?;
         let from = self.source[..at].rfind('\n').map_or(0, |n| n + 1);
-        let to = self.source[at..]
-            .find('\n')
-            .map_or(self.source.len(), |n| at + n);
+        let line_end = |at: usize| {
+            self.source[at..]
+                .find('\n')
+                .map_or(self.source.len(), |n| at + n)
+        };
+        let mut to = line_end(at);
         if self.source[from..at].trim() != "" {
             return None;
         }
-        let text = self.source[from..to].trim();
-        // One whole statement: its braces close on the line.
-        if text.matches('{').count() != text.matches('}').count() || has_comment(text) {
+        let mut text = self.source[from..to].trim().to_owned();
+        if text == "unsafe {"
+            && let V2Stmt::Block {
+                body,
+                is_unsafe: true,
+                ..
+            } = st
+            && let [inner] = body.as_slice()
+        {
+            // The statement's own line, then the block's `}` alone on the next.
+            let (_, inner_to, inner_text) = self.statement_line(inner)?;
+            let close_to = line_end((inner_to + 1).min(self.source.len()));
+            if inner_to + 1 > self.source.len()
+                || self.source[inner_to + 1..close_to].trim() != "}"
+                || self.source[to + 1..inner_to].trim() != inner_text
+            {
+                return None;
+            }
+            to = close_to;
+            text = format!("unsafe {{ {inner_text} }}");
+        } else if !one_statement(&text) {
             return None;
         }
         if !self
@@ -305,7 +328,19 @@ impl FileLinter<'_> {
         if from > 0 && (has_comment(above) || above.contains("*/")) {
             return None;
         }
-        Some((from, to))
+        Some((from, to, text))
+    }
+
+    /// The line `from..to` statement `st` starts after its indent and ends, with its text.
+    fn statement_line(&self, st: &V2Stmt) -> Option<(usize, usize, String)> {
+        let at = self.offset(stmt_span(st))?;
+        let from = self.source[..at].rfind('\n').map_or(0, |n| n + 1);
+        let to = self.source[at..]
+            .find('\n')
+            .map_or(self.source.len(), |n| at + n);
+        let text = self.source[from..to].trim();
+        (self.source[from..at].trim() == "" && one_statement(text))
+            .then(|| (from, to, text.to_owned()))
     }
 
     /// The edit writing `!cond` in place of `cond`, the test of the `if` whose first token
@@ -445,21 +480,27 @@ impl FileLinter<'_> {
         }
     }
 
-    /// The names on statement `st`'s line (its identifier tokens).
-    fn line_idents(&self, st: &V2Stmt) -> Vec<&str> {
+    /// The names on statement `st`'s lines, which end at `to` (its identifier tokens).
+    fn line_idents(&self, st: &V2Stmt, to: usize) -> Vec<&str> {
         let span = stmt_span(st);
         let Some(first) = self.token_at(span) else {
             return Vec::new();
         };
         self.tokens[first..]
             .iter()
-            .take_while(|t| t.span.line == span.line)
+            .take_while(|t| self.offset(t.span).is_some_and(|o| o < to))
             .filter_map(|t| match &t.kind {
                 TokenKind::Ident(n) => Some(n.as_str()),
                 _ => None,
             })
             .collect()
     }
+}
+
+/// Whether `text`, a line, is one whole statement: its braces close on it, and it holds no
+/// comment.
+fn one_statement(text: &str) -> bool {
+    text.matches('{').count() == text.matches('}').count() && !has_comment(text)
 }
 
 /// Whether `last`, a branch's last statement written `text` on a line of its own, may be

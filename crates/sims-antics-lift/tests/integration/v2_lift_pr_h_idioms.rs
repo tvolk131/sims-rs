@@ -93,7 +93,7 @@ fn lifecycle_trees_stay_blocks_with_their_header() {
             // The default header reproduces `init`, so it takes no `#[frame]`.
             "#[id(4201)]\n    fn init(&self) {",
             // A hook takes no parameters: its argument word is read in `unsafe { }`.
-            "unsafe {\n            temp[0] = param[1];\n        }",
+            "unsafe { temp[0] = param[1]; }",
         ],
     );
     assert!(!lifted.contains("written as a plain tree"), "{lifted}");

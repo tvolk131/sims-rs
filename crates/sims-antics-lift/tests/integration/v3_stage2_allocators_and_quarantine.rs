@@ -287,7 +287,7 @@ fn quarantine_wraps_runs_of_raw_register_statements() {
     assert_eq!(
         out,
         act(
-            "        unsafe {\n            temp[0] = 3;\n            self.heat = temp[0];\n        }\n        self.heat += 1;\n        unsafe {\n            local[1] = 2;\n        }\n        true\n"
+            "        unsafe {\n            temp[0] = 3;\n            self.heat = temp[0];\n        }\n        self.heat += 1;\n        unsafe { local[1] = 2; }\n        true\n"
         )
     );
     assert_eq!(compile_bytes(&out), compile_bytes(&src));
@@ -400,7 +400,7 @@ fn a_let_reading_a_register_stays_outside_unsafe() {
     let src =
         act("        temp[0] += 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
     let lifted = lift_source(&src, true);
-    assert_contains_all(&lifted, &["unsafe {\n            temp[0] += 3;\n        }"]);
+    assert_contains_all(&lifted, &["unsafe { temp[0] += 3; }"]);
     assert!(!lifted.contains("#[temp("), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
     // Named, the stored register is read by the `let` with no block at all.
@@ -586,12 +586,9 @@ fn quarantine_leaves_a_tail_if_and_wraps_inside_it() {
         "        if temp[0] == 0 {\n            temp[1] = 2;\n            false\n        } else {\n            self.heat = temp[0];\n            true\n        }\n",
     );
     let lifted = lift_source(&src, true);
+    assert!(lifted.contains("unsafe { temp[1] = 2; }"), "{lifted}");
     assert!(
-        lifted.contains("unsafe {\n                temp[1] = 2;\n            }"),
-        "{lifted}"
-    );
-    assert!(
-        lifted.contains("unsafe {\n                self.attr_0 = temp[0];\n            }"),
+        lifted.contains("unsafe { self.attr_0 = temp[0]; }"),
         "{lifted}"
     );
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
