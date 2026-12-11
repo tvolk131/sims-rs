@@ -46,3 +46,4 @@ mod v3_3_wave7j1_temp_binding_rel;
 mod v3_3_wave8a1_false_edge;
 mod v3_3_wave8a1_mut_alias;
 mod v3_3_wave8a1_spawn;
+mod v3_3_wave8c1_for_mut_walks;

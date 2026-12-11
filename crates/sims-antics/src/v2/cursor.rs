@@ -62,6 +62,9 @@ use crate::v2::ast::{
 use crate::v2::mir::cursor::{Effects, Exit, Kind, Node, Path, Plan};
 use crate::v2::mir::{Target, jump_target};
 
+mod mut_walk;
+use mut_walk::plain_locals;
+
 /// The cursor register's name.
 pub const CURSOR: &str = "stack_obj";
 
@@ -164,6 +167,10 @@ impl StackObjSlot {
 pub struct MovingFns {
     least: BTreeMap<String, usize>,
     raw: BTreeSet<String>,
+    /// The inline helpers that write a frame word by number (`local[N]`, `param[N]`: the frame
+    /// of the tree they are lowered into), directly or through a helper they call, which a
+    /// `for mut` walk's copies of its object may live in ([`mut_walk`]).
+    frame: BTreeSet<String>,
     handles: BTreeSet<String>,
     /// The `#[stack_obj]` slots of the scope's trees and `extern mod` fns by call name (`f`,
     /// `m::f`, [`CursorParams::note_targets`]): a call passing another object there moves the
@@ -238,11 +245,14 @@ impl MovingFns {
             }
             if let V2Stmt::ForEach {
                 binding,
-                iter: crate::v2::ast::ForEachIter::SetToNext { .. },
+                iter: crate::v2::ast::ForEachIter::SetToNext { is_mut, .. },
                 ..
             } = s
             {
                 handle_names.insert(binding.clone());
+                if *is_mut {
+                    names.insert(binding.clone());
+                }
             }
         });
         if names.is_empty() && self.targets.is_empty() {
@@ -405,6 +415,13 @@ impl CursorParams {
                         || calls_raw_helper(&f.body, &self.moving_fns).is_some())
                 {
                     self.moving_fns.raw.insert(f.name.clone());
+                    raised = true;
+                }
+                if !self.moving_fns.frame.contains(&f.name)
+                    && (mut_walk::writes_frame_word(&f.body)
+                        || calls_helper_in(&f.body, &self.moving_fns.frame).is_some())
+                {
+                    self.moving_fns.frame.insert(f.name.clone());
                     raised = true;
                 }
             }
@@ -1295,11 +1312,13 @@ fn desugar_body_in(
         by_number,
     };
     let moving_fns = params.moving_fns.with_handles_of(body);
+    let plain = plain_locals(body);
     let callees = Callees {
         params,
         sim_caller,
         hoist,
         try_exit,
+        plain: &plain,
     };
     desugar_block(
         body,
@@ -2781,10 +2800,15 @@ fn expand_cursor_targets(
 /// The step finds the object after the one the cursor holds, so the body cannot move the
 /// cursor: the walk would go on from wherever it left it. Nor can it name a handle bound
 /// outside it (`outer`, or before it in `list`), which the compiler restores to the cursor.
+///
+/// `for mut o in ..` binds `o` as a mutable handle (`let mut o: Object = stack_obj;`): the
+/// body may move the cursor and reassign `o`, as long as every path that goes round leaves
+/// the walk's object in `o` and the cursor ([`mut_walk::check`]).
 fn expand_cursor_walks(
     list: &mut Vec<V2Stmt>,
     moving_fns: &MovingFns,
     outer: &BTreeSet<String>,
+    plain: &mut_walk::Locals,
 ) -> Result<()> {
     let is_walk = |s: &V2Stmt| {
         matches!(
@@ -2807,7 +2831,12 @@ fn expand_cursor_walks(
         let V2Stmt::ForEach {
             span,
             binding,
-            iter: crate::v2::ast::ForEachIter::SetToNext { chain, dest },
+            iter:
+                crate::v2::ast::ForEachIter::SetToNext {
+                    chain,
+                    dest,
+                    is_mut,
+                },
             cancel_on_abort: _,
             mut body,
             else_body: _,
@@ -2823,7 +2852,9 @@ fn expand_cursor_walks(
                 format!("a 'SetToNext' walk's binding cannot be named '{binding}'"),
             ));
         }
-        if let Some(at) = body
+        if is_mut {
+            mut_walk::check(span, &binding, &body, label.as_deref(), moving_fns, plain)?;
+        } else if let Some(at) = body
             .iter()
             .find(|s| moves_cursor(s, moving_fns))
             .map(stmt_span)
@@ -2876,7 +2907,7 @@ fn expand_cursor_walks(
                     init: cursor(),
                     slot: None,
                     temp: None,
-                    is_mut: false,
+                    is_mut,
                 },
             );
         }
@@ -2913,6 +2944,9 @@ struct Callees<'a> {
     hoist: bool,
     /// What `?` on a `SetToNext::..first()` does here ([`expand_first_finds`]).
     try_exit: TryExit<'a>,
+    /// The body's plain locals ([`plain_locals`]): the names a `for mut` walk's body may keep
+    /// a copy of its object in ([`mut_walk::check`]).
+    plain: &'a mut_walk::Locals,
 }
 
 /// What `?` on a `SetToNext::..first()` does in a body: what it does on any `Option` there
@@ -3173,7 +3207,7 @@ fn desugar_block(
     expand_first_finds(list, callees.try_exit)?;
     expand_cursor_targets(list, moving_fns, outer)?;
     expand_stack_obj_args(list, callees, moving_fns, outer, live_after)?;
-    expand_cursor_walks(list, moving_fns, outer)?;
+    expand_cursor_walks(list, moving_fns, outer, callees.plain)?;
     expand_option_handles(list, moving_fns)?;
     let mut bound = outer.clone();
     // What each statement observes, decided once for the list, before its nested lists are
@@ -4160,6 +4194,11 @@ fn raw_in(list: &[V2Stmt]) -> Option<Span> {
 /// A call in `list` (nested statements included) of an inline helper that holds raw code
 /// ([`MovingFns`]).
 fn calls_raw_helper(list: &[V2Stmt], fns: &MovingFns) -> Option<Span> {
+    calls_helper_in(list, &fns.raw)
+}
+
+/// A call in `list` (nested statements included) of an inline helper named in `helpers`.
+fn calls_helper_in(list: &[V2Stmt], helpers: &BTreeSet<String>) -> Option<Span> {
     let mut at = None;
     walk_stmts(list, &mut |s| {
         for e in stmt_exprs(s) {
@@ -4176,7 +4215,7 @@ fn calls_raw_helper(list: &[V2Stmt], fns: &MovingFns) -> Option<Span> {
                     }
                     _ => None,
                 };
-                if name.is_some_and(|n| fns.raw.contains(n)) {
+                if name.is_some_and(|n| helpers.contains(n)) {
                     at = at.or(Some(x.span()));
                 }
             });

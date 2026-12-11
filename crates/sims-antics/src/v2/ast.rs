@@ -1591,6 +1591,12 @@ pub enum ForEachIter {
         chain: V2Expr,
         /// `#[stack_obj] for`: the step names its destination.
         dest: bool,
+        /// `for mut o in SetToNext::X(..)`: the binding is a mutable cursor handle
+        /// (`let mut o: Object = stack_obj;`), which the body may reassign as long as every
+        /// path that goes round puts the walk's object back in it and in the cursor (v3.3
+        /// Wave 8C-1, `cursor::mut_walk`): the walk then goes on from that object, as a
+        /// Rust `for mut` binding's reassignment leaves its iterator where it was.
+        is_mut: bool,
     },
 }
 
