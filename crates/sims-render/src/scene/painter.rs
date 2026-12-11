@@ -396,7 +396,9 @@ pub(super) fn resolve_commands<'r>(
 }
 
 /// Rasterizes `cmds` into each of `bands`, in parallel when there are
-/// several.
+/// several and the machine has more than one CPU (see [`draw_bands`]).
+/// The bands are disjoint rows of the canvas, and each draws every command
+/// in order, so the pixels do not depend on which thread draws which band.
 pub(super) fn rasterize_bands(
     mut bands: Vec<CanvasBand<'_>>,
     cmds: &[ResolvedCmd<'_>],
@@ -404,19 +406,7 @@ pub(super) fn rasterize_bands(
     pools: Option<&Pools>,
     grass: Option<&Grass>,
 ) {
-    if bands.len() <= 1 {
-        if let Some(band) = bands.first_mut() {
-            rasterize_band(band, cmds, depth_table, pools, grass);
-        }
-    } else if let Some(pool) = band_pool() {
-        pool.install(|| {
-            bands.par_iter_mut().for_each(|band| {
-                rasterize_band(band, cmds, depth_table, pools, grass);
-            });
-        });
-    } else {
-        for band in &mut bands {
-            rasterize_band(band, cmds, depth_table, pools, grass);
-        }
-    }
+    draw_bands(&mut bands, worker_count() > 1, |band| {
+        rasterize_band(band, cmds, depth_table, pools, grass);
+    });
 }

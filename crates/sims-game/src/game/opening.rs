@@ -13,11 +13,16 @@ impl Game {
         // once, sharing a single ArchivePool across every FAR read. Error
         // checks are deferred to match the exact original sequential order:
         // `open_house` -> `Lot::load` -> `Hud::open` -> `People::open`.
+        //
+        // Stage B: link Program, load Animations, resolve person types, and load
+        // Index/Catalog-dependent HUD tables in parallel. All but the person
+        // types need only the Index and Catalog, so they start as soon as
+        // those are read, while the rest of stage A (the wardrobes and the
+        // avatar registry, which the person types need) is still loading.
         let (
-            index_catalog_res,
+            opened,
             people_assets_res,
             ordered_wardrobe,
-            registry_res,
             surfaces_res,
             hud_static_res,
             base_assets_res,
@@ -77,8 +82,8 @@ impl Game {
                 Ok((
                     neighborhood,
                     characters,
-                    index,
-                    catalog,
+                    Arc::new(index),
+                    Arc::new(catalog),
                     house_file,
                     initial_centre,
                 ))
@@ -109,30 +114,92 @@ impl Game {
             let base_assets_res = BaseAssets::load(&install).map_err(|e| e.to_string());
             let icon_frames_res = sims_vm::icon_frames(&install);
             let default_name = default_character_name(&install);
+            let (install, pool) = (&install, &pool);
+            let opened = idx_handle
+                .join()
+                .expect("index/catalog worker panicked")
+                .map(|read| {
+                    // As before, nothing in stage B runs once an Index,
+                    // Catalog or base-asset error is due.
+                    if base_assets_res.is_err() {
+                        return (read, None);
+                    }
+                    let (_, _, index, catalog, ..) = &read;
+                    let prog_handle = scope.spawn({
+                        let (index, catalog) = (Arc::clone(index), Arc::clone(catalog));
+                        move || {
+                            Program::link_with_pool(
+                                &index,
+                                &catalog,
+                                catalog.objects.iter().map(|o| o.guid),
+                                pool,
+                            )
+                        }
+                    });
+                    let anim_handle = scope.spawn({
+                        let index = Arc::clone(index);
+                        move || Animations::load_with_pool(install, &index, pool)
+                    });
+                    let hud_shared_handle = scope.spawn({
+                        let (index, catalog) = (Arc::clone(index), Arc::clone(catalog));
+                        move || HudShared::load(&index, &catalog, pool)
+                    });
+                    let handles = (prog_handle, anim_handle, hud_shared_handle);
+                    (read, Some(handles))
+                });
+            let people_assets_res = people_handle.join().expect("people assets worker panicked");
+            let ordered_wardrobe = ordered_ward_handle
+                .join()
+                .expect("ordered wardrobe worker panicked");
+            let registry_res = reg_handle.join().expect("avatar registry worker panicked");
+            let surfaces_res = surf_handle.join().expect("surfaces worker panicked");
+            let hud_static_res = hud_handle.join().expect("hud static worker panicked");
+            let opened = opened.map(|(read, handles)| {
+                let (_, _, index, catalog, ..) = &read;
+                let Some((prog_handle, anim_handle, hud_shared_handle)) = handles else {
+                    return (read, None);
+                };
+                let person_types = catalog
+                    .objects
+                    .iter()
+                    .filter(|o| o.kind == 2)
+                    .map(|o| o.guid);
+                let people_res = ContentPeople::load_each_with_registry_result(
+                    index,
+                    catalog,
+                    person_types,
+                    registry_res,
+                    pool,
+                );
+                let stage_b = (
+                    prog_handle.join().expect("program link worker panicked"),
+                    anim_handle.join().expect("animations worker panicked"),
+                    people_res,
+                    hud_shared_handle
+                        .join()
+                        .expect("hud shared worker panicked"),
+                );
+                (read, Some(stage_b))
+            });
             (
-                idx_handle.join().expect("index/catalog worker panicked"),
-                people_handle.join().expect("people assets worker panicked"),
-                ordered_ward_handle
-                    .join()
-                    .expect("ordered wardrobe worker panicked"),
-                reg_handle.join().expect("avatar registry worker panicked"),
-                surf_handle.join().expect("surfaces worker panicked"),
-                hud_handle.join().expect("hud static worker panicked"),
+                opened,
+                people_assets_res,
+                ordered_wardrobe,
+                surfaces_res,
+                hud_static_res,
                 base_assets_res,
                 icon_frames_res,
                 default_name,
             )
         });
 
-        let (neighborhood, characters, index, catalog, house_file, initial_centre) =
-            index_catalog_res?;
+        let ((neighborhood, characters, index, catalog, house_file, initial_centre), stage_b) =
+            opened?;
         let base_roof = house_file
             .view
             .as_ref()
             .map(RoofState::from_house_view)
             .unwrap_or_default();
-        let index = Arc::new(index);
-        let catalog = Arc::new(catalog);
         let (surfaces_res, floor_plugins, wall_plugins) = match surfaces_res {
             Ok((surfaces, floor_plugins, wall_plugins)) => {
                 (Ok(surfaces), floor_plugins, wall_plugins)
@@ -151,43 +218,8 @@ impl Game {
             Arc::clone(&catalog),
             Arc::clone(&pool),
         );
-
-        // Stage B: link Program, load Animations, resolve person types, and load
-        // Index/Catalog-dependent HUD tables in parallel.
         let (program_res, animations_res, people_res, hud_shared_res) =
-            std::thread::scope(|scope| {
-                let prog_handle = scope.spawn(|| {
-                    Program::link_with_pool(
-                        &index,
-                        &catalog,
-                        catalog.objects.iter().map(|o| o.guid),
-                        &pool,
-                    )
-                });
-                let anim_handle =
-                    scope.spawn(|| Animations::load_with_pool(&install, &index, &pool));
-                let hud_shared_handle = scope.spawn(|| HudShared::load(&index, &catalog, &pool));
-                let person_types = catalog
-                    .objects
-                    .iter()
-                    .filter(|o| o.kind == 2)
-                    .map(|o| o.guid);
-                let people_res = ContentPeople::load_each_with_registry_result(
-                    &index,
-                    &catalog,
-                    person_types,
-                    registry_res,
-                    &pool,
-                );
-                (
-                    prog_handle.join().expect("program link worker panicked"),
-                    anim_handle.join().expect("animations worker panicked"),
-                    people_res,
-                    hud_shared_handle
-                        .join()
-                        .expect("hud shared worker panicked"),
-                )
-            });
+            stage_b.expect("stage B runs whenever the base assets load");
 
         let preloaded_cast = people_res
             .as_ref()

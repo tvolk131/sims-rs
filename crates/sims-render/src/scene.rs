@@ -16,10 +16,8 @@ use crate::lot::{self, Lot, WallCell};
 use crate::pools::{self, Pools};
 use crate::shadows;
 use crate::wall_rows;
-use rayon::prelude::*;
 use sims_sim::{CowMap, Object, World};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 mod bands;
 mod commands;
@@ -41,7 +39,7 @@ mod scroll;
 pub(crate) mod tests;
 mod walls;
 
-use bands::{MAX_BAND_WORKERS, band_pool, default_band_count, rasterize_band};
+use bands::{MAX_BAND_WORKERS, default_band_count, draw_bands, rasterize_band, worker_count};
 use commands::{
     DrawCmd, DrawCmdKind, PixelDepthMode, ResolvedCmd, ResolvedCmdKind, ResolvedWallLight, RowBlit,
     RowBuffer, RowDepthMode, RowLight, SpriteRef, SpriteShading, WallDepthMode, WallLight,
