@@ -299,9 +299,12 @@ fn iff_external_entry_points_pin_live_out_temps() {
         IffVerdict::Different
     );
 
-    // 3a. TTAB guard 4097 whose paired action (4096) kills temp[0] without reading it and
-    //     with no sibling guard reading temp[0] -> temp[0] is dead in behavioral mode (still
-    //     rejected in strict mode).
+    // 3a. TTAB guard 4097 whose paired action (4096) kills temp[0] without reading it: a
+    //     guard still pins every temp, since its temps are read before the scan puts them
+    //     back, by the Cancelled callback through scope 13 (`sims-vm/src/primitives/idle.rs:
+    //     137-213`), by a pie menu's offer to join, which keeps another person's temps
+    //     (`orders.rs:502-548`, `autonomy.rs:1490`), and by other files' guards in the same
+    //     scan (`autonomy.rs:1085-1204`) -> MUST reject in both modes!
     let ttab_guard = ttab_chunk(128, &[(4096, 4097)]);
     let iff_a = build_iff(vec![
         objd_chunk(128, 4096, 0, 4),
@@ -317,9 +320,9 @@ fn iff_external_entry_points_pin_live_out_temps() {
     ]);
     assert_eq!(
         check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
-            .expect("ttab guard dead temp[0]")
+            .expect("ttab guard pins temp[0]")
             .verdict(),
-        IffVerdict::Equivalent
+        IffVerdict::Different
     );
     assert_eq!(
         check_iff_equivalent(&iff_a, &iff_b, &IffEquivOptions::default())
