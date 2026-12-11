@@ -148,6 +148,9 @@ pub(super) struct ArithFold {
     pub(super) rewrite: Rewrite,
     /// The same `let` keeping its `: i16`, where [`Self::rewrite`] drops it.
     pub(super) annotated: Option<Rewrite>,
+    /// The same `let` reading an atom of another type as `i16` (`let s = sim.facing as i16 %
+    /// 8;` for `let mut s: i16 = sim.facing; s %= 8;`), where it keeps its `: i16`.
+    pub(super) cast: Option<Rewrite>,
 }
 
 /// The index of the first token in `from..to` at bracket depth 0 that `pick` accepts.
@@ -309,10 +312,22 @@ fn fold_at(src: &Source, head: &V2Stmt, rest: &[V2Stmt]) -> Option<(ArithFold, u
         Some("i16") => ArithFold {
             rewrite: rewrite(write(None)?),
             annotated: write(Some("i16")).map(rewrite),
+            // An enum or flags word read as a number: `as` binds before any operator.
+            cast: name
+                .filter(|_| top.is_none())
+                .map(|name| {
+                    format!(
+                        "let {name} = {};",
+                        compose(&format!("{base} as i16"), None, &ops)
+                    )
+                })
+                .filter(|line| prefix.len() + line.len() <= MAX_LINE)
+                .map(rewrite),
         },
         ann => ArithFold {
             rewrite: rewrite(write(ann)?),
             annotated: None,
+            cast: None,
         },
     };
     Some((fold, ops.len()))
@@ -356,7 +371,10 @@ pub(super) fn proposed_arith_folds(text: &str) -> Vec<ArithFold> {
             }
             let one = apply_rewrites(text, std::slice::from_ref(&f.rewrite));
             if lets_needing_mut(&one)?.contains(&f.rewrite.range.start) {
-                for r in std::iter::once(&mut f.rewrite).chain(f.annotated.as_mut()) {
+                for r in std::iter::once(&mut f.rewrite)
+                    .chain(f.annotated.as_mut())
+                    .chain(f.cast.as_mut())
+                {
                     r.text = r.text.replacen("let ", "let mut ", 1);
                 }
             }
@@ -731,22 +749,25 @@ impl Model {
         if !text.contains("= ") {
             return (text, recompiled, checks);
         }
-        for annotated in [false, true] {
+        // As written, then keeping a `: i16`, then reading the value `as i16`.
+        for written in [
+            (|f: ArithFold| Some(f.rewrite)) as fn(ArithFold) -> Option<Rewrite>,
+            |f| f.annotated,
+            |f| f.cast,
+        ] {
             if sims_antics::v2::trial_exhausted() {
                 return (text, recompiled, checks);
             }
-            let mut todo = proposed_arith_folds(&text);
-            if annotated {
-                todo = todo
-                    .into_iter()
-                    .filter_map(|f| {
-                        Some(ArithFold {
-                            rewrite: f.annotated?,
-                            annotated: None,
-                        })
+            let todo: Vec<ArithFold> = proposed_arith_folds(&text)
+                .into_iter()
+                .filter_map(|f| {
+                    Some(ArithFold {
+                        rewrite: written(f)?,
+                        annotated: None,
+                        cast: None,
                     })
-                    .collect();
-            }
+                })
+                .collect();
             if todo.is_empty() {
                 continue;
             }

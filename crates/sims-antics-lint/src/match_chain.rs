@@ -91,8 +91,11 @@ impl FileLinter<'_> {
                         _ => None,
                     };
                     let mut next = ladder.clone();
-                    if let Some((_, v)) =
-                        inner.and_then(|c| chain_arm(c, key.as_deref(), &values, &mut next, false))
+                    // A guard testing several values stays the fallback's block (Sol review:
+                    // as an or-pattern arm it builds other bytes than the chain without it).
+                    if let Some((_, v)) = inner
+                        .and_then(|c| chain_arm(c, key.as_deref(), &values, &mut next, false))
+                        .filter(|(_, v)| !v.contains(" | "))
                     {
                         values.push(v);
                         ladder = next;
@@ -138,8 +141,18 @@ impl FileLinter<'_> {
             let Some((x, v)) = test.split_once(op) else {
                 return;
             };
-            // A ladder's arm is the range its bound leaves.
-            let v = if ladder.is_some() {
+            // A ladder's arm is the range its bound leaves, and an or-pattern's the values
+            // its `||` tests name, each against the same place.
+            let or_pattern = ladder.is_none() && values[arms.len()].contains(" | ");
+            if or_pattern
+                && !test.split(" || ").all(|t| {
+                    t.split_once(" == ")
+                        .is_some_and(|(y, _)| y.trim() == x.trim())
+                })
+            {
+                return;
+            }
+            let v = if ladder.is_some() || or_pattern {
                 values[arms.len()].as_str()
             } else {
                 v.trim()
@@ -219,7 +232,7 @@ impl FileLinter<'_> {
         // chain runs, and refuses a `_` arm (`enum_wildcard_all_covered`): that chain stays.
         let covers_enum = arms[0].0.split_once("::").is_some_and(|(e, _)| {
             matches!(self.enums.get(e), Some(Some(vs)) if vs.iter().all(|v| {
-                arms.iter().any(|(p, _)| *p == format!("{e}::{v}"))
+                arms.iter().any(|(p, _)| p.split(" | ").any(|a| a == format!("{e}::{v}")))
             }))
         });
         if covers_enum {
@@ -362,10 +375,37 @@ fn chain_arm(
     let V2Expr::Binary { lhs, op, rhs, .. } = cond else {
         return None;
     };
+    // An arm testing several values, `x == a || x == b`, is the or-pattern `a | b` (v3.3
+    // Wave 9B-2: the lift's idiom floors count it as the logic test it replaces).
+    if *op == V2BinOp::Or {
+        if ladder.is_some() {
+            return None;
+        }
+        let mut tests = Vec::new();
+        or_tests(cond, &mut tests);
+        let mut k = key.map(str::to_owned);
+        let mut alts: Vec<String> = Vec::new();
+        for t in tests {
+            let V2Expr::Binary {
+                lhs,
+                op: V2BinOp::Eq,
+                rhs,
+                ..
+            } = t
+            else {
+                return None;
+            };
+            let place = place_key(lhs).filter(|p| k.as_deref().is_none_or(|x| x == p))?;
+            let v = pattern_text(rhs).filter(|v| !named(values, v) && !alts.contains(v))?;
+            k = Some(place);
+            alts.push(v);
+        }
+        return Some((k?, alts.join(" | ")));
+    }
     let k = place_key(lhs).filter(|k| key.is_none_or(|x| x == k))?;
     match op {
         V2BinOp::Eq if ladder.is_none() => pattern_text(rhs)
-            .filter(|v| !values.contains(v))
+            .filter(|v| !named(values, v))
             .map(|v| (k, v)),
         V2BinOp::Lt | V2BinOp::Le if ladder.is_some() || first => {
             let bound = i32::from(int_literal(rhs)?);
@@ -396,6 +436,27 @@ fn chain_arm(
         }
         _ => None,
     }
+}
+
+/// The tests `cond` joins with `||`, left to right.
+fn or_tests<'e>(cond: &'e V2Expr, out: &mut Vec<&'e V2Expr>) {
+    match cond {
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::Or,
+            rhs,
+            ..
+        } => {
+            or_tests(lhs, out);
+            or_tests(rhs, out);
+        }
+        _ => out.push(cond),
+    }
+}
+
+/// Whether an arm's pattern in `values` names `v` (alone, or as one value of an or-pattern).
+fn named(values: &[String], v: &str) -> bool {
+    values.iter().any(|p| p.split(" | ").any(|a| a == v))
 }
 
 /// An integer literal (`5`, `-5`) as an `i16`.

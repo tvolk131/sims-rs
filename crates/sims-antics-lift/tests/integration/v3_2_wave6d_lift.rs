@@ -59,8 +59,9 @@ fn a_body_quarantined_whole_takes_its_tail_inside_unsafe() {
     let t = tree(&strict, "t");
     assert!(t.contains("unsafe {"), "{strict}");
     assert!(!t.contains("return temp[0] == 3;"), "{strict}");
+    // The `if` that returns `true` before it joins the tail (v3.3 Wave 9B-2), inside the block.
     assert!(
-        t.contains("\n            temp[0] == 3\n        }\n"),
+        t.contains("\n            temp[0] == 1 || temp[0] == 3\n        }\n"),
         "{strict}"
     );
     settled_and_same(&strict, &src);
