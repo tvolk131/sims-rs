@@ -35,7 +35,8 @@ impl RawAnimates {
 /// The idiom counts of a piece of lifted source: the forms that make it less Rust-like
 /// (`raw { }` and `unsafe { }` blocks, `#[slot(N)]` pins, `call_with_temps!`, `temp[N] =`
 /// stores, `loop { }`, labelled blocks, `!(..)` negations), and the forms that make it more
-/// (`.on(o)`, `for .. in SetToNext`, `= if` / `= match` values, `&&`/`||` tests, `&self`,
+/// (`.on(o)`, `for .. in SetToNext`, `= if` / `= match` values, `&&`/`||` tests and the
+/// or-patterns that replace them, `&self`,
 /// `#[ret(temp = N)]` Option trees, `let Some(..)` chains, shared context references).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Floors {
@@ -177,7 +178,7 @@ pub(super) fn floors_by_item(source: &str) -> Option<BTreeMap<String, (Option<u1
             ident(i, "in") && ident(i + 1, "SetToNext"),
             matches!(t.kind, K::Assign) && ident(i + 1, "if"),
             matches!(t.kind, K::Assign) && ident(i + 1, "match"),
-            matches!(t.kind, K::AndAnd | K::OrOr),
+            matches!(t.kind, K::AndAnd | K::OrOr) || or_pattern(&tokens, i),
             matches!(t.kind, K::Amp) && ident(i + 1, "self"),
             matches!(t.kind, K::HashBracket) && ident(i + 1, "ret"),
             ident(i, "let")
@@ -198,6 +199,32 @@ pub(super) fn floors_by_item(source: &str) -> Option<BTreeMap<String, (Option<u1
         }
     }
     Some(out)
+}
+
+/// Whether token `i` of `tokens` is the `|` of a `match` arm's or-pattern (`a | b =>`): the
+/// logic test a chain arm `x == a || x == b` is written as (v3.3 Wave 9B-2: it counts as the
+/// `||` it replaces).
+fn or_pattern(tokens: &[sims_antics::v2::lexer::Token], i: usize) -> bool {
+    use sims_antics::v2::lexer::TokenKind as K;
+    if !matches!(tokens[i].kind, K::Pipe) {
+        return false;
+    }
+    tokens[i + 1..]
+        .iter()
+        .find(|t| {
+            !matches!(
+                t.kind,
+                K::Ident(_)
+                    | K::Int(_)
+                    | K::ColonColon
+                    | K::Minus
+                    | K::Plus
+                    | K::Pipe
+                    | K::DotDot
+                    | K::DotDotEq
+            )
+        })
+        .is_some_and(|t| matches!(t.kind, K::FatArrow))
 }
 
 /// The trees of the items of `cand` whose [`Floors`] are worse than the same item's in

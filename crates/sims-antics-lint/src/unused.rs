@@ -124,9 +124,22 @@ impl FileLinter<'_> {
             self.warn(UNUSED_LABEL, at, message, Some(help));
             return;
         };
-        // A loop keeps its keyword's span: its label is the `'l` `:` before it.
-        let label_span = self
-            .token_at(kw)
+        // A loop keeps its keyword's span: its label is the `'l` `:` before it. A `while let`
+        // loop is spanned at its `let` (v3.3 Wave 9B-1, so `while_true` stays quiet): its
+        // keyword is the `while` just before.
+        let is_ident = |i: usize, w: &str| {
+            toks.get(i)
+                .is_some_and(|t| matches!(&t.kind, TokenKind::Ident(x) if x == w))
+        };
+        let kw_index = self.token_at(kw).map(|i| {
+            if is_ident(i, "let") && i > 0 && is_ident(i - 1, "while") {
+                i - 1
+            } else {
+                i
+            }
+        });
+        let kw = kw_index.and_then(|i| toks.get(i)).map_or(kw, |t| t.span);
+        let label_span = kw_index
             .and_then(|i| Some((toks.get(i.checked_sub(2)?)?, toks.get(i - 1)?)))
             .filter(|(l, colon)| is_label(l) && colon.kind == TokenKind::Colon)
             .map(|(l, _)| l.span);

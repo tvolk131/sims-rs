@@ -1,5 +1,5 @@
 //! `.antics` v3.3 Wave 8D under the linter: `collapsible_if_chain` writes a chain whose
-//! bodies hold comments with them (an arm testing several values stays a chain); `manual_while` writes a loop holding only its test as
+//! bodies hold comments with them; `manual_while` writes a loop holding only its test as
 //! `while !c {}`. Each is reported only where it builds the same bytes. All sources are
 //! synthetic.
 
@@ -38,23 +38,6 @@ fn fixed(src: &str, rule: &str) -> String {
     assert!(is_v2_formatted(&out).expect("fmt"), "{out}");
     none(&out, rule);
     out
-}
-
-#[test]
-fn an_arm_testing_two_values_stays_a_chain() {
-    // `x == a || x == b` would be the or-pattern `a | b`; the lift's idiom floors count the
-    // `||` test, so the chain stays (a decision for the floors, v3.3 Wave 8D's record).
-    let src = obj("        if self.u == 1 || self.u == 2 {
-            self.w = 1;
-        } else if self.u == 3 {
-            self.w = 2;
-        } else if self.u == 4 {
-            self.w = 3;
-        } else {
-            self.w = 4;
-        }");
-    compile_bytes(&src);
-    none(&src, COLLAPSIBLE_IF_CHAIN);
 }
 
 #[test]

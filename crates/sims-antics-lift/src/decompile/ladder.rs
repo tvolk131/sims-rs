@@ -893,6 +893,13 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Each `if a { P; if T { X } } else if T { X }` as `if a { P; } if T { X }` (v3.3 Wave
+    // 9B-2): byte-checked, then (behavioral) proven; before the final joins, which write the
+    // `if` it leaves in the `then` joined.
+    let (text, recompiled, checks) = model.else_if_tail_hoists(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.final_common_tails(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
@@ -947,6 +954,14 @@ pub(super) fn finish_finalize_lift(
         return Err(Error::new("trial build budget exhausted"));
     }
     let (text, recompiled, checks) = model.let_branch_inits(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // The forms written once the control flow is settled (v3.3 Wave 9B-2): `while let` find
+    // loops, in-place `x op= if ..` values, boolean tails (`C || E`, `!C && E`) and adjacent
+    // `unsafe { }` blocks joined; after the `let` folds, whose `let x = if` an in-place value
+    // would take, and before `mut` is settled.
+    let (text, recompiled, checks) = model.late_forms(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
