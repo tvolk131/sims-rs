@@ -486,6 +486,8 @@ impl Parser {
                 "destructuring patterns like 'for (i, x) in ...' are not supported in .antics: bind a single identifier ('for i in a..b { ... }')",
             ));
         }
+        let mut_at = self.span();
+        let is_mut = self.eat_ident("mut");
         let (binding, _) = self.expect_binding_ident("loop variable name")?;
         if !self.eat_ident("in") {
             return Err(Error::at(self.span(), "expected 'in' in 'for' loop"));
@@ -504,6 +506,19 @@ impl Parser {
         } else {
             None
         };
+        if is_mut && !(self.is_ident("SetToNext") && self.peek_at(1).kind == TokenKind::ColonColon)
+        {
+            return Err(Error::at(
+                mut_at,
+                "'for mut' binds a mutable cursor handle, so it walks 'SetToNext::X(..)' only: bind a 'let mut' copy in the body to change another loop's value",
+            ));
+        }
+        if is_mut && binding == "_" {
+            return Err(Error::at(
+                mut_at,
+                "'for mut _' binds nothing to reassign: write 'for _ in ..'",
+            ));
+        }
         if let Some(chain) = anim {
             if self.is_ident("cancel_on_abort") {
                 return Err(Error::at(
@@ -547,7 +562,11 @@ impl Parser {
             return Ok(V2Stmt::ForEach {
                 span,
                 binding,
-                iter: ForEachIter::SetToNext { chain, dest: false },
+                iter: ForEachIter::SetToNext {
+                    chain,
+                    dest: false,
+                    is_mut,
+                },
                 cancel_on_abort: false,
                 body,
                 else_body: None,
