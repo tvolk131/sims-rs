@@ -28,14 +28,16 @@ pub fn format_v2_source(source: &str) -> Result<String> {
 }
 
 /// Formats like [`format_v2_source`] in the layout before v3.3 Wave 9D-1: every `unsafe {
-/// stmt; }` statement block spans lines, and a `fn`'s last attribute keeps the line the
-/// source gave it. For tools that rewrite the text line by line and look for an `unsafe {`
-/// line; their result goes through [`format_v2_source`] after.
+/// stmt; }` statement block and every match arm's block spans lines, a `fn`'s last
+/// attribute and a `let`'s `#[temp(k)]` keep the line the source gave them. For tools that
+/// rewrite the text line by line and look for an `unsafe {` or `pat => {` line, or a
+/// `#[temp(k)]` line; their result goes through [`format_v2_source`] after.
 pub fn format_v2_source_expanded(source: &str) -> Result<String> {
     format_with(source, false)
 }
 
-/// `compact`: one-line `unsafe { stmt; }` blocks and a `fn`'s attributes on their own lines.
+/// `compact`: one-line `unsafe { stmt; }` blocks and match arms (`pat => { stmt; }`), a
+/// `fn`'s attributes on their own lines and a `let`'s `#[temp(k)]` on its line.
 fn format_with(source: &str, compact: bool) -> Result<String> {
     let (_, syntax) = parse_v2_with_expr_syntax(source)?;
     let mut scanned = scan(source)?;
@@ -255,6 +257,22 @@ fn scan(source: &str) -> Result<Scanned> {
         }
         tokens.push(tok);
     }
+}
+
+/// Whether line comment `text` (with its `//`) is an outer `antics-lint: allow(..)`
+/// directive, read as the linter reads one.
+fn is_allow_directive(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("//") else {
+        return false;
+    };
+    if rest.starts_with('!') {
+        return false;
+    }
+    let rest = rest.strip_prefix('/').unwrap_or(rest).trim();
+    rest.strip_prefix("antics-lint:")
+        .and_then(|r| r.trim().strip_prefix("allow"))
+        .and_then(|r| r.trim().strip_prefix('('))
+        .is_some_and(|r| r.contains(')'))
 }
 
 /// Moves a line comment at the end of a one-line statement that the printer will break up
@@ -565,13 +583,15 @@ enum Frame {
     InlineUnsafe,
     /// A multiline `unsafe { expr }` whose closing brace can be followed by more expression.
     ExprBlock,
-    /// An `unsafe { stmt; }` statement block printed on one line (see [`one_line_unsafe`]).
-    /// Every rule that reads an enclosing frame treats it as a [`Frame::Block`], and the
-    /// printer turns it into one when its line would pass [`MAX_WIDTH`].
-    UnsafeLine,
+    /// An `unsafe { stmt; }` statement block or a match arm's `pat => { stmt; }` block
+    /// printed on one line (see [`one_line_block`]). Every rule that reads an enclosing frame
+    /// treats it as a [`Frame::Block`], and the printer turns it into one when its line would
+    /// pass [`MAX_WIDTH`] or an `antics-lint:` directive covers it.
+    LineBlock,
 }
 
-/// The widest line a one-line `unsafe { stmt; }` block may end, in characters.
+/// The widest line a one-line block (`unsafe { stmt; }`, `pat => { stmt; }`) may end, and
+/// the widest a `#[temp(k)] let ..` line may start, in characters.
 const MAX_WIDTH: usize = 100;
 
 impl Frame {
@@ -764,7 +784,7 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>, compact: bool) -> Ana
                             Some(
                                 Frame::Block
                                     | Frame::ExprBlock
-                                    | Frame::UnsafeLine
+                                    | Frame::LineBlock
                                     | Frame::BrokenGroup
                             )
                         )
@@ -775,8 +795,8 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>, compact: bool) -> Ana
                 } else {
                     Frame::ExprBlock
                 }
-            } else if compact && one_line_unsafe(toks, &partner, &frame, o, c) {
-                Frame::UnsafeLine
+            } else if compact && one_line_block(toks, &partner, &frame, o, c) {
+                Frame::LineBlock
             } else {
                 Frame::Block
             }
@@ -821,7 +841,7 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>, compact: bool) -> Ana
                 if k < c
                     && matches!(
                         frame[k],
-                        Some(Frame::Block | Frame::ExprBlock | Frame::UnsafeLine)
+                        Some(Frame::Block | Frame::ExprBlock | Frame::LineBlock)
                     )
                     && partner[k].is_some_and(|kc| non_empty(k, kc))
                 {
@@ -1005,15 +1025,16 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>, compact: bool) -> Ana
     a
 }
 
-/// Whether the `{` at `o` (closing at `c`) opens an `unsafe { stmt; }` statement block that
-/// may print on one line: `unsafe` before it, one statement ending at its `}` (the only `;`
+/// Whether the `{` at `o` (closing at `c`) opens an `unsafe { stmt; }` statement block or a
+/// match arm's block (`pat => { stmt; }`) that may print on one line: `unsafe` or `=>`
+/// before it, one statement ending at its `}` (the only `;`
 /// in it), no brace, raw block or attribute inside (so no nested `if`, `match`, loop or
 /// closure body), no group that breaks over lines, and no comment from `{` through the
 /// line's end after `}` and the `,`, `;` or `)` it takes (a comment there stays with the
 /// statement's line). Each fact is kept by the output, so the choice is the same on every
 /// pass; the line's width and any `antics-lint:` directive above it are checked when it
 /// is printed.
-fn one_line_unsafe(
+fn one_line_block(
     toks: &[Tok],
     partner: &[Option<usize>],
     frame: &[Option<Frame>],
@@ -1031,8 +1052,8 @@ fn one_line_unsafe(
         after += 1;
     }
     o > 0
-        && toks[o - 1].class == Class::Ident
-        && toks[o - 1].text == "unsafe"
+        && ((toks[o - 1].class == Class::Ident && toks[o - 1].text == "unsafe")
+            || punct(o - 1, "=>"))
         && toks[o].leading.is_empty()
         && c >= o + 3
         && punct(c - 1, ";")
@@ -1073,10 +1094,9 @@ fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &m
                     j += 1;
                     continue;
                 };
-                let non_empty_block =
-                    (matches!(a.frame[j], Some(Frame::Block | Frame::UnsafeLine))
-                        || (kind == "strings" && a.frame[j] == Some(Frame::BrokenGroup)))
-                        && (c > j + 1 || !toks[c].leading.is_empty());
+                let non_empty_block = (matches!(a.frame[j], Some(Frame::Block | Frame::LineBlock))
+                    || (kind == "strings" && a.frame[j] == Some(Frame::BrokenGroup)))
+                    && (c > j + 1 || !toks[c].leading.is_empty());
                 if a.frame[j] == Some(Frame::Block) && kind == "impl" && !seen_container_body {
                     seen_container_body = true;
                     scan_members(toks, a, j + 1, c, forced);
@@ -1196,6 +1216,12 @@ struct Printer<'a> {
     after_opener: bool,
     /// The layout [`format_v2_source`] writes (not [`format_v2_source_expanded`]'s).
     compact: bool,
+    /// The line being written holds code.
+    line_has_code: bool,
+    /// An own-line `// antics-lint: allow(..)` was written, and no code since.
+    directive_pending: bool,
+    /// The line being written is the one such a directive covers (its first code line).
+    line_under_directive: bool,
 }
 
 impl<'a> Printer<'a> {
@@ -1209,6 +1235,9 @@ impl<'a> Printer<'a> {
             indent: 0,
             at_line_start: true,
             after_opener: false,
+            line_has_code: false,
+            directive_pending: false,
+            line_under_directive: false,
         }
     }
 
@@ -1252,6 +1281,15 @@ impl<'a> Printer<'a> {
             self.out.push('\n');
         }
         self.at_line_start = true;
+        self.line_has_code = false;
+    }
+
+    /// Notes that code is about to be written on the current line.
+    fn mark_code(&mut self) {
+        if !self.line_has_code {
+            self.line_has_code = true;
+            self.line_under_directive = std::mem::take(&mut self.directive_pending);
+        }
     }
 
     fn write(&mut self, s: &str) {
@@ -1293,7 +1331,7 @@ impl<'a> Printer<'a> {
             && pt == "{"
             && matches!(
                 self.frame(p),
-                Some(Frame::InlineBlock | Frame::InlineUnsafe | Frame::UnsafeLine)
+                Some(Frame::InlineBlock | Frame::InlineUnsafe | Frame::LineBlock)
             )
         {
             return Sep::Space;
@@ -1302,7 +1340,7 @@ impl<'a> Printer<'a> {
             && nt == "}"
             && matches!(
                 self.frame(i),
-                Some(Frame::InlineBlock | Frame::InlineUnsafe | Frame::UnsafeLine)
+                Some(Frame::InlineBlock | Frame::InlineUnsafe | Frame::LineBlock)
             )
         {
             return Sep::Space;
@@ -1341,7 +1379,7 @@ impl<'a> Printer<'a> {
         if self.is_closer(i) && self.frame(i) == Some(Frame::BrokenGroup) {
             return Sep::Newline;
         }
-        if p_punct && pt == "}" && matches!(self.frame(p), Some(Frame::Block | Frame::UnsafeLine)) {
+        if p_punct && pt == "}" && matches!(self.frame(p), Some(Frame::Block | Frame::LineBlock)) {
             if self.toks[i].class == Class::Ident && nt == "else" {
                 return Sep::Space;
             }
@@ -1487,10 +1525,10 @@ impl<'a> Printer<'a> {
         false
     }
 
-    /// Whether the one-line `unsafe { stmt; }` block opening at `o` (the separator before
+    /// Whether the one-line block (`unsafe { stmt; }`, `pat => { stmt; }`) opening at `o` (the separator before
     /// it already written) ends its line within [`MAX_WIDTH`], counting the tokens that
     /// follow its `}` on the line (`,`, `;`, `)`).
-    fn unsafe_line_fits(&self, o: usize) -> bool {
+    fn line_block_fits(&self, o: usize) -> bool {
         let Some(c) = self.a.partner[o] else {
             return false;
         };
@@ -1518,30 +1556,80 @@ impl<'a> Printer<'a> {
         width <= MAX_WIDTH
     }
 
-    /// Whether the line being written is the one an own-line `// antics-lint: allow(..)`
-    /// directive above it covers (the next line holding code). A one-line block there would
-    /// put its statement under the directive, so it keeps its lines.
-    fn under_lint_directive(&self) -> bool {
-        let done = &self.out[..self.out.rfind('\n').map_or(0, |k| k + 1)];
-        for line in done.lines().rev() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let Some(rest) = line.strip_prefix("//") else {
+    /// Whether the `let` at `i`, after its binding attributes on the line being written
+    /// (`#[temp(k)]`, `#[slot(k)]`, `#[stack_obj]`), joins their line in the compact layout:
+    /// the first line of the `let` fits there within [`MAX_WIDTH`] (a trailing line comment
+    /// not counted), with no other comment in it, and no own-line `antics-lint:` directive
+    /// covers the attributes' line (on one line it would cover the `let` too). Otherwise the
+    /// `let` keeps the line the source gave it. The width and the directive depend only on the
+    /// lines above and on the `let`'s own tokens, which no choice here changes, so a second
+    /// pass makes the same choice.
+    fn joins_let_attrs(&self, i: usize) -> bool {
+        let tok = &self.toks[i];
+        if !self.compact
+            || i == 0
+            || !self.a.attr_close[i - 1]
+            || tok.class != Class::Ident
+            || tok.text != "let"
+        {
+            return false;
+        }
+        // The attributes before `let`, back to the line's start: all binding attributes.
+        let mut k = i;
+        while k > 0 && self.a.attr_close[k - 1] {
+            let Some(o) = self.a.partner[k - 1] else {
                 return false;
             };
-            if !rest.starts_with('!')
-                && rest
-                    .strip_prefix('/')
-                    .unwrap_or(rest)
-                    .trim_start()
-                    .starts_with("antics-lint:")
-            {
-                return true;
+            let binding = self.toks.get(o + 1).is_some_and(|t| {
+                t.class == Class::Ident && matches!(t.text.as_str(), "temp" | "slot" | "stack_obj")
+            });
+            if !binding || (o + 1..k).any(|j| !self.toks[j].leading.is_empty()) {
+                return false;
+            }
+            k = o;
+            if !self.toks[k].leading.is_empty() || self.toks[k].newlines_before > 0 {
+                break;
             }
         }
-        false
+        if k == 0 || self.sep(k) != Sep::Newline || self.under_lint_directive() {
+            return false;
+        }
+        let line = self.out.rsplit('\n').next().unwrap_or("");
+        let mut width = line.chars().count() + 1 + tok.text.chars().count();
+        let mut j = i + 1;
+        while let Some(t) = self.toks.get(j) {
+            if let Some(c) = t.leading.first() {
+                // A directive at the end of the `let`'s line would cover the attribute too.
+                if c.newlines_before == 0 && c.is_line && is_allow_directive(&c.text) {
+                    return false;
+                }
+                if c.newlines_before > 0 || c.is_line {
+                    break;
+                }
+                return false;
+            }
+            match self.sep(j) {
+                Sep::None => {}
+                Sep::Space => width += 1,
+                Sep::Newline => break,
+                Sep::Preserve if t.newlines_before > 0 => break,
+                Sep::Preserve => width += 1,
+            }
+            if t.class == Class::Raw {
+                return false;
+            }
+            width += t.text.chars().count();
+            j += 1;
+        }
+        width <= MAX_WIDTH
+    }
+
+    /// Whether the line being written is the one an own-line `// antics-lint: allow(..)`
+    /// directive above it covers (the next line holding code, past comment-only lines, as
+    /// the linter finds it). A one-line block there would put its statement under the
+    /// directive, so it keeps its lines.
+    fn under_lint_directive(&self) -> bool {
+        self.line_under_directive
     }
 
     fn print(mut self) -> String {
@@ -1568,6 +1656,16 @@ impl<'a> Printer<'a> {
                 self.indent = self.indent.saturating_sub(1);
             }
 
+            // A `let`'s `#[temp(k)]` (or `#[slot(k)]`, `#[stack_obj]`) shares its line.
+            let tsep = if tsep == Sep::Preserve
+                && tok_newlines > 0
+                && emitted_comment.is_none()
+                && self.joins_let_attrs(i)
+            {
+                Sep::Space
+            } else {
+                tsep
+            };
             match emitted_comment {
                 Some(last_is_line) => {
                     if last_is_line || tok_newlines > 0 || tsep == Sep::Newline {
@@ -1598,14 +1696,15 @@ impl<'a> Printer<'a> {
                 },
             }
 
-            if self.frame(i) == Some(Frame::UnsafeLine)
+            if self.frame(i) == Some(Frame::LineBlock)
                 && self.is_opener(i)
-                && (!self.unsafe_line_fits(i) || self.under_lint_directive())
+                && (!self.line_block_fits(i) || self.under_lint_directive())
             {
                 let c = self.a.partner[i].expect("an opener");
                 self.a.frame[i] = Some(Frame::Block);
                 self.a.frame[c] = Some(Frame::Block);
             }
+            self.mark_code();
             if self.toks[i].class == Class::Raw {
                 self.write_raw(i);
             } else {
@@ -1658,6 +1757,9 @@ impl<'a> Printer<'a> {
             }
             last_is_line = Some(c.is_line);
             if c.is_line {
+                if !self.line_has_code && is_allow_directive(&c.text) {
+                    self.directive_pending = true;
+                }
                 self.newline(false);
             }
         }

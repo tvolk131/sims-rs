@@ -136,7 +136,7 @@ fn a_fallback_guarding_the_next_value_is_its_arm() {
     assert!(
         out.contains(concat!(
             "            7 => {\n                sleep(4);\n                self.mood = 0;\n            }\n",
-            "            _ => {\n                return false;\n            }\n",
+            "            _ => { return false; }\n",
         )),
         "{out}"
     );

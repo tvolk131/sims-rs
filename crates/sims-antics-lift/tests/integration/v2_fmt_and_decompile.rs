@@ -436,7 +436,7 @@ fn formatter_handles_if_expressions_or_patterns_and_frame_kinds() {
         "    #[bhav(id = 4200, label = \"Pick\", kind = 3)]\n    fn pick(&mut self) {\n",
         "        self.level = if self.level > 3 { 1 } else if self.level > 1 { 2 } else { 3 };\n",
         "            Mode::Off | Mode::Low => 1,\n",
-        "            Mode::Off | Mode::Low => {\n                self.level += 1;\n            }\n",
+        "            Mode::Off | Mode::Low => { self.level += 1; }\n",
     ] {
         assert!(
             formatted.contains(expected),

@@ -47,7 +47,7 @@ fn a_tree_whose_raw_stores_kept_its_layout_names_its_locals() {
         "let slot_0: i16 = 5;",
         // The entry object is a `mut` handle parameter (Wave 6C-2).
         "let slot_1: i16 = obj;",
-        "#[temp(0)]\n        let value = slot_0;",
+        "#[temp(0)] let value = slot_0;",
         "obj = slot_1;",
     ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);

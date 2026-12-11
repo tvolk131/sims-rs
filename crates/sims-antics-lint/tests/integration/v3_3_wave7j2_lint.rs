@@ -47,7 +47,7 @@ fn a_branch_opening_on_a_test_of_the_register_is_named_and_joins() {
     );
     let out = bound(&src);
     assert!(
-        out.contains("        #[temp(0)]\n        let value: i16;\n        unsafe {\n            if try_daily(&mut value) {\n                if value > 80 {\n"),
+        out.contains("        #[temp(0)] let value: i16;\n        unsafe {\n            if try_daily(&mut value) {\n                if value > 80 {\n"),
         "{out}"
     );
     // The lift's later join reads the store on the right of `&&`.
@@ -73,7 +73,7 @@ fn the_binding_goes_before_an_if_holding_just_the_test() {
     );
     let out = bound(&src);
     assert!(
-        out.contains("        #[temp(0)]\n        let value: i16;\n        unsafe {\n            if self.mood != 0 {\n                if try_daily(&mut value) {\n"),
+        out.contains("        #[temp(0)] let value: i16;\n        unsafe {\n            if self.mood != 0 {\n                if try_daily(&mut value) {\n"),
         "{out}"
     );
     // Nothing stands between the tests, so all three join.
@@ -90,7 +90,7 @@ fn the_binding_goes_before_an_if_holding_just_the_test() {
     );
     let out = bound(&src);
     assert!(
-        out.contains("            if self.mood != 0 {\n                #[temp(0)]\n                let value: i16;\n                if try_daily(&mut value) {\n"),
+        out.contains("            if self.mood != 0 {\n                #[temp(0)] let value: i16;\n                if try_daily(&mut value) {\n"),
         "{out}"
     );
 }
@@ -103,7 +103,7 @@ fn a_name_bound_in_a_sibling_branch_is_free() {
     );
     let out = bound(&src);
     assert!(
-        out.contains("        } else {\n            #[temp(0)]\n            let value: i16;\n            unsafe {\n                if try_lifetime(&mut value) {\n                    self.pace = value;\n"),
+        out.contains("        } else {\n            #[temp(0)] let value: i16;\n            unsafe {\n                if try_lifetime(&mut value) {\n                    self.pace = value;\n"),
         "{out}"
     );
     // So may a statement after an earlier one's block whose own `let value` ends with it.
@@ -140,7 +140,7 @@ fn a_store_after_an_unnamed_one_is_named() {
     );
     let out = bound(&src);
     assert!(
-        out.contains("            self.level = temp[0];\n            #[temp(0)]\n            let value: i16;\n            if try_lifetime(&mut value) {\n                self.pace = value;\n"),
+        out.contains("            self.level = temp[0];\n            #[temp(0)] let value: i16;\n            if try_lifetime(&mut value) {\n                self.pace = value;\n"),
         "{out}"
     );
     // A first store named over its own statement keeps the second unnamed: a second
@@ -174,7 +174,7 @@ fn an_if_opening_on_a_temp_binding_joins_with_the_binding_before_it() {
     );
     let (_, joined) = fix_rule(&src, COLLAPSIBLE_IF);
     assert!(
-        joined.contains("        #[temp(0)]\n        let value: i16;\n        if self.mood != 0 && try_daily(&mut value) && value > 80 {\n            return false;\n        }\n        true\n"),
+        joined.contains("        #[temp(0)] let value: i16;\n        if self.mood != 0 && try_daily(&mut value) && value > 80 {\n            return false;\n        }\n        true\n"),
         "{joined}"
     );
     assert_eq!(compile_bytes(&joined), compile_bytes(&src), "{joined}");

@@ -102,14 +102,16 @@ fn a_register_a_test_stores_and_its_own_body_reads_is_named() {
     let picked = sims_antics_lint::select_non_overlapping_fixes(&fixes);
     let out = apply_fix_plan(&src, &picked).expect("apply").source;
     assert!(
-        out.contains("        #[temp(0)]\n        let mut value: i16;\n        unsafe {\n            if try_daily(&mut value) {\n                self.level = value;\n                value -= 1;"),
+        out.contains("        #[temp(0)] let mut value: i16;\n        unsafe {\n            if try_daily(&mut value) {\n                self.level = value;\n                value -= 1;"),
         "{out}"
     );
     assert_eq!(compile_bytes(&out), compile_bytes(&src), "{out}");
     // The block holds no register any more: `unused_unsafe` takes it away.
     let (_, out) = fix_rule(&out, sims_antics_lint::UNUSED_UNSAFE);
     assert!(
-        out.contains("        let mut value: i16;\n        if try_daily(&mut value) {\n"),
+        out.contains(
+            "        #[temp(0)] let mut value: i16;\n        if try_daily(&mut value) {\n"
+        ),
         "{out}"
     );
     // The name read on the right of `&&` after the store on its left reads that store (Wave
@@ -238,7 +240,7 @@ fn an_if_storing_on_its_branches_keeps_the_binding_inside() {
     let picked = sims_antics_lint::select_non_overlapping_fixes(&fixes.iter().collect::<Vec<_>>());
     let out = apply_fix_plan(&src, &picked).expect("apply").source;
     assert!(
-        out.contains("            #[temp(0)]\n            let mut value: i16;\n            if self.pace == 2 {"),
+        out.contains("            #[temp(0)] let mut value: i16;\n            if self.pace == 2 {"),
         "{out}"
     );
     assert!(out.contains("            temp[0] = 5;"), "{out}");

@@ -178,10 +178,7 @@ fn behavioral_lift_checks_quarantined_tail_bytes() {
     let src = source("temp[0] = 1; temp[0] == 1");
     let lifted = lift_source(&src, true);
     assert_purity_quiet(&lifted);
-    assert_contains_all(
-        &lifted,
-        &["#[temp(0)]\n        let value = 1;\n        value == 1"],
-    );
+    assert_contains_all(&lifted, &["#[temp(0)] let value = 1;\n        value == 1"]);
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
 

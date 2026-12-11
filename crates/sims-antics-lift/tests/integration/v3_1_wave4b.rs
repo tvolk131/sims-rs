@@ -183,7 +183,7 @@ fn the_lift_names_a_draw_read_by_a_branch() {
     );
     let strict = lift_source(&src, false);
     assert!(
-        strict.contains("#[temp(0)]\n        let roll = random(4);")
+        strict.contains("#[temp(0)] let roll = random(4);")
             && strict.contains("if roll == 0 {\n            self.attr_0 = 1;")
             && !strict.contains("temp[0]"),
         "strict:\n{strict}"
@@ -193,7 +193,7 @@ fn the_lift_names_a_draw_read_by_a_branch() {
     // tail folds back into the `if` (Wave 6F-2), byte for byte in strict mode.
     let behavioral = lift_source(&src, true);
     assert!(
-        behavioral.contains("#[temp(0)]\n        let roll = random(4);")
+        behavioral.contains("#[temp(0)] let roll = random(4);")
             && behavioral.contains("if roll == 0 {\n            self.attr_0 = 1;")
             && !behavioral.contains("temp[0]"),
         "behavioral:\n{behavioral}"

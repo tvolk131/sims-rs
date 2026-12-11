@@ -259,7 +259,7 @@ fn raw_code_keeps_its_own_syntax() {
                 decl,
                 &format!("slot_0 = {p};"),
                 // The register it stores is named for the compare (v3.1 Wave 4B).
-                &format!("#[temp(0)]\n        let value = {p};"),
+                &format!("#[temp(0)] let value = {p};"),
             ],
         );
     }
