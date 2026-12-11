@@ -38,8 +38,9 @@ use super::*;
 use sims_antics::v2::ast::CallArg;
 use sims_antics::v2::ast::{ForEachIter, MatchArm};
 use sims_antics::v2::cursor;
-use sims_antics::v2::lexer::TokenKind as K;
+use sims_antics::v2::lexer::{Token, TokenKind as K};
 use sims_antics::v2::temp_bindings::check_binding;
+use std::cell::OnceCell;
 
 /// The most ranges one store tries, longest first.
 const MAX_TRIES: usize = 4;
@@ -275,9 +276,13 @@ impl FileLinter<'_> {
     pub(super) fn temp_bindings(&mut self, members: &[ObjectMember]) {
         let (mut stores, mut others): (Vec<Found>, Vec<Found>) = (Vec::new(), Vec::new());
         for body in member_bodies(members) {
-            let taken =
-                self.names_spelled(self.member_extent(body).unwrap_or((0, self.tokens.len())));
-            self.bindings_in(body, &taken, &mut stores, &mut others);
+            let extent = self.member_extent(body).unwrap_or((0, self.tokens.len()));
+            let names = Names {
+                spelled: self.names_spelled(extent),
+                extent,
+                braces: OnceCell::new(),
+            };
+            self.bindings_in(body, &names, &mut stores, &mut others);
         }
         // A declaration or a call's words over the statements of a store's binding waits for
         // the next pass, which sees the binding: the store's own `let` names it closer.
@@ -331,20 +336,20 @@ impl FileLinter<'_> {
         }
     }
 
-    /// Every name the tokens `from..to` spell, but a field's or a path's last segment.
-    fn names_spelled(&self, (from, to): (usize, usize)) -> BTreeSet<&str> {
-        (from..to)
-            .filter_map(|i| match &self.tokens[i].kind {
-                K::Ident(w)
-                    if !i
-                        .checked_sub(1)
-                        .is_some_and(|p| matches!(self.tokens[p].kind, K::Dot | K::ColonColon)) =>
-                {
-                    Some(w.as_str())
-                }
-                _ => None,
-            })
-            .collect()
+    /// Every name the tokens `from..to` spell, but a field's or a path's last segment, with
+    /// the tokens spelling it.
+    fn names_spelled(&self, (from, to): (usize, usize)) -> BTreeMap<&str, Vec<usize>> {
+        let mut out: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for i in from..to {
+            if let K::Ident(w) = &self.tokens[i].kind
+                && !i
+                    .checked_sub(1)
+                    .is_some_and(|p| matches!(self.tokens[p].kind, K::Dot | K::ColonColon))
+            {
+                out.entry(w.as_str()).or_default().push(i);
+            }
+        }
+        out
     }
 
     /// The tokens of the member whose block `body` is: from after the `}` or `;` before its
@@ -389,30 +394,65 @@ impl FileLinter<'_> {
         None
     }
 
+    /// Whether a binding `let name` at `list[i]` (its scope: from there to the end of `list`'s
+    /// block) neither shadows nor is shadowed by what the member already spells `name`: each
+    /// such spelling sits in braces wholly before or after that scope (a sibling branch's own
+    /// binding, `if a { let value: i16; .. } else { <here> }`). A name never spelled is free;
+    /// one in the header (a parameter) or among `list`'s own statements is not.
+    fn name_free(&self, names: &Names<'_>, name: &str, list: &[V2Stmt], i: usize) -> bool {
+        let Some(at) = names.spelled.get(name) else {
+            return true;
+        };
+        let (from, to) = names.extent;
+        let braces = names
+            .braces
+            .get_or_init(|| Braces::of(&self.tokens[from..to]));
+        let token = |at: Span| {
+            self.tokens
+                .partition_point(|t| (t.span.line, t.span.column) < (at.line, at.column))
+        };
+        // The scope, in tokens relative to the member: the statement's first token through
+        // the `}` closing its list's block.
+        let Some(start) = token(stmt_span(&list[i])).checked_sub(from) else {
+            return false;
+        };
+        let Some(end) = braces.open[start].map(|o| braces.close[o]) else {
+            return false;
+        };
+        // A binding's scope never leaves the braces holding its name.
+        at.iter()
+            .all(|&t| braces.open[t - from].is_some_and(|o| braces.close[o] < start || o > end))
+    }
+
     /// The bindings of `list` and of every list nested in it: the stores' (`stores`) and the
     /// declarations and calls' words (`others`).
     fn bindings_in(
         &self,
         list: &[V2Stmt],
-        taken: &BTreeSet<&str>,
+        names: &Names<'_>,
         stores: &mut Vec<Found>,
         others: &mut Vec<Found>,
     ) {
+        // The registers each statement's own declaration names.
+        let mut declared = vec![0u8; list.len()];
         for (i, s) in list.iter().enumerate() {
             for b in cursor::stmt_lists(s) {
-                self.bindings_in(b, taken, stores, others);
+                self.bindings_in(b, names, stores, others);
             }
-            stores.extend(self.binding(list, i, taken));
-            others.extend(self.declared(list, i, taken));
-            others.extend(self.words(list, i, taken));
+            stores.extend(self.binding(list, i, names));
+            if let Some((k, found)) = self.declared(list, i, names, &declared) {
+                declared[i] = 1 << k;
+                others.push(found);
+            }
+            others.extend(self.words(list, i, names));
         }
     }
 
     /// The store `list[i]` as a binding of the longest range the compiler accepts.
-    fn binding(&self, list: &[V2Stmt], i: usize, taken: &BTreeSet<&str>) -> Option<Found> {
+    fn binding(&self, list: &[V2Stmt], i: usize, names: &Names<'_>) -> Option<Found> {
         let (k, value) = temp_store(&list[i])?;
         let name = register_name(if is_draw(value) { "roll" } else { "value" }, k);
-        if taken.contains(name.as_str()) {
+        if !self.name_free(names, &name, list, i) {
             return None;
         }
         let plan = Plan {
@@ -428,24 +468,27 @@ impl FileLinter<'_> {
 
     /// A declared binding `#[temp(k)] let mut value: i16;` before `list[i]`, a statement
     /// whose branches store `temp[k]` (and which is not itself a store), over the longest
-    /// range the compiler accepts. Only the first such statement since the register's last
-    /// store in `list` is tried.
-    fn declared(&self, list: &[V2Stmt], i: usize, taken: &BTreeSet<&str>) -> Option<Found> {
+    /// range the compiler accepts, with `k`. A statement after one whose own declaration of
+    /// `k` is proposed (`declared`, by statement) is not tried: that range spans this
+    /// statement's stores if the compiler takes it, and two `let value`s in one list would
+    /// shadow. One after statements whose declarations the compiler refused (or a store it
+    /// names over no range, `if !try_daily(&mut temp[0]) { .. }` read by nothing) still is.
+    fn declared(
+        &self,
+        list: &[V2Stmt],
+        i: usize,
+        names: &Names<'_>,
+        declared: &[u8],
+    ) -> Option<(u8, Found)> {
         if temp_store(&list[i]).is_some() {
             return None;
         }
         (0..8u8).find_map(|k| {
-            if !probe(&list[i], k).0
-                || list[..i]
-                    .iter()
-                    .rev()
-                    .take_while(|s| !temp_store(s).is_some_and(|(t, _)| t == k))
-                    .any(|s| probe(s, k).0)
-            {
+            if !probe(&list[i], k).0 || declared[..i].iter().any(|d| d & 1 << k != 0) {
                 return None;
             }
             let name = register_name("value", k);
-            if taken.contains(name.as_str()) {
+            if !self.name_free(names, &name, list, i) {
                 return None;
             }
             let plan = Plan {
@@ -457,17 +500,18 @@ impl FileLinter<'_> {
             // The statement itself last: an `if` whose own test stores the register and which
             // then reads it (`if try_daily(&mut temp[0]) { temp[0] -= 2; .. }`) names it alone.
             // One storing it on its branches alone waits for a binding inside them, which
-            // keeps the branch's own `let` (`let value = if ..`). One with a branch opening
-            // on an `if` that tests the register stays: the lift's later passes join the two
-            // tests (`try_daily(&mut temp[0]) && temp[0] > 80`), which the compiler does not
-            // take with the name.
+            // keeps the branch's own `let` (`let value = if ..`). A branch opening on an `if`
+            // that tests the register is no exception: the lift's later join of the two tests
+            // (`try_daily(&mut value) && value > 80`) reads the store on the right of `&&`,
+            // which the compiler takes with the name (v3.3 Wave 7J-1).
             let mut tries = ends(list, i, k);
-            if test_stores(&list[i], k) && probe(&list[i], k).1 && !branch_tests(&list[i], k) {
+            if test_stores(&list[i], k) && probe(&list[i], k).1 {
                 tries.push(i);
             }
             tries
                 .into_iter()
                 .find_map(|j| self.planned(list, j, std::slice::from_ref(&plan), false))
+                .map(|f| (k, f))
         })
     }
 
@@ -475,21 +519,22 @@ impl FileLinter<'_> {
     /// word, from `temp[0]` up while one is found, bound (`#[temp(k)] let word_k`) from its
     /// last store before the call (or a declaration before the statement whose branches store
     /// it) to the call.
-    fn words(&self, list: &[V2Stmt], j: usize, taken: &BTreeSet<&str>) -> Option<Found> {
+    fn words(&self, list: &[V2Stmt], j: usize, names: &Names<'_>) -> Option<Found> {
         pass_through(&list[j])?;
         let mut plans: Vec<Plan> = Vec::new();
         let mut found = None;
         for k in 0..8u8 {
             let name = format!("word_{k}");
-            if taken.contains(name.as_str()) {
-                break;
-            }
             let mut next = None;
             for i in (0..j)
                 .rev()
                 .filter(|&i| probe(&list[i], k).0)
                 .take(MAX_TRIES)
             {
+                // Its scope opens at the store.
+                if !self.name_free(names, &name, list, i) {
+                    break;
+                }
                 let init = temp_store(&list[i]).is_some_and(|(t, v)| t == k && !reads(v, k));
                 let mut trial = plans.clone();
                 trial.push(Plan {
@@ -754,53 +799,72 @@ fn probe(s: &V2Stmt, k: u8) -> (bool, bool) {
     (r.writes, r.reads)
 }
 
-/// Whether `s` is an `if` whose test itself stores `temp[k]` (through `&mut temp[k]`), or an
-/// `unsafe { }` block holding just such an `if`.
+/// Whether `s` is an `if` whose test itself stores `temp[k]` (through `&mut temp[k]`), an `if`
+/// without `else` holding just such an `if` (the lift joins the two tests:
+/// `if ready && try_daily(&mut value) && value > 80`, so the binding goes before both), or an
+/// `unsafe { }` block holding just one of these.
 fn test_stores(s: &V2Stmt, k: u8) -> bool {
-    let cond = match s {
-        V2Stmt::If { cond, .. } => cond,
-        V2Stmt::Block {
-            body,
-            is_unsafe: true,
-            ..
-        } if body.len() == 1 => return test_stores(&body[0], k),
-        _ => return false,
-    };
-    let mut r = Rename {
-        k,
-        name: "_",
-        ..Rename::default()
-    };
-    r.expr(&mut cond.clone());
-    r.writes
-}
-
-/// Whether `s` (or the `unsafe { }` block holding just it) is an `if` one of whose branches
-/// opens on an `if` whose test reads `temp[k]`.
-fn branch_tests(s: &V2Stmt, k: u8) -> bool {
     match s {
         V2Stmt::If {
+            cond,
             then_body,
             else_body,
             ..
-        } => [then_body, else_body].into_iter().any(|b| match b.first() {
-            Some(V2Stmt::If { cond, .. }) => {
-                let mut r = Rename {
-                    k,
-                    name: "_",
-                    ..Rename::default()
-                };
-                r.expr(&mut cond.clone());
-                r.reads
-            }
-            _ => false,
-        }),
+        } => {
+            let mut r = Rename {
+                k,
+                name: "_",
+                ..Rename::default()
+            };
+            r.expr(&mut cond.clone());
+            r.writes
+                || (else_body.is_empty() && then_body.len() == 1 && test_stores(&then_body[0], k))
+        }
         V2Stmt::Block {
             body,
             is_unsafe: true,
             ..
-        } if body.len() == 1 => branch_tests(&body[0], k),
+        } if body.len() == 1 => test_stores(&body[0], k),
         _ => false,
+    }
+}
+
+/// What a member already spells, for a binding's name.
+struct Names<'a> {
+    /// Every name the member's tokens spell (header and block), with where (by token).
+    spelled: BTreeMap<&'a str, Vec<usize>>,
+    /// The member's tokens.
+    extent: (usize, usize),
+    /// Its braces, found when a taken name is first asked about.
+    braces: OnceCell<Braces>,
+}
+
+/// The braces of a run of tokens, by index into it.
+struct Braces {
+    /// For each token, the innermost `{` still open before it (a `{` itself: the one around
+    /// it).
+    open: Vec<Option<usize>>,
+    /// For each `{`, its `}` (or the run's end, unclosed).
+    close: Vec<usize>,
+}
+
+impl Braces {
+    fn of(tokens: &[Token]) -> Self {
+        let mut open = Vec::with_capacity(tokens.len());
+        let mut close = vec![tokens.len(); tokens.len()];
+        let mut stack: Vec<usize> = Vec::new();
+        for (t, token) in tokens.iter().enumerate() {
+            if token.kind == K::RBrace
+                && let Some(o) = stack.pop()
+            {
+                close[o] = t;
+            }
+            open.push(stack.last().copied());
+            if token.kind == K::LBrace {
+                stack.push(t);
+            }
+        }
+        Self { open, close }
     }
 }
 
