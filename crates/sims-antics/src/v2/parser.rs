@@ -76,10 +76,25 @@ pub const WORLD_GLOBALS: &[(&str, u8)] = &[
     ("performance_class", 33),
 ];
 
+/// v3.4 Wave 10E-1: engine globals `world.<name>` names that the lift does not write yet. The
+/// lift (`sims-antics-lift` `nouns.rs`) and the lint (`sims-antics-lint` `decls.rs`,
+/// `raw_forms.rs`) read [`WORLD_GLOBALS`] to spell and propose names, so these are kept apart
+/// until a lift wave writes them and the corpus is relifted, and then move into it. The
+/// parser reads both alike (`world_global`).
+pub const WORLD_GLOBALS_UNLIFTED: &[(&str, u8)] = &[
+    // The tutorial flag, nonzero while the lot is the tutorial house: families may not move
+    // in, buy mode does not repeat a definition whose word 96 asks it to, and the
+    // neighborhood's save writes the house number to `neighborhood.tutorial_house` (sims-vm
+    // `lifecycle/move_in.rs`, `buy/tool.rs` `with_word_96`, `coop.rs` `GLOBAL_TUTORIAL`;
+    // sims-sim `neighborhood_store/record.rs`). Not the `tutorial(mode)` primitive.
+    ("tutorial", 26),
+];
+
 /// The global index of `world.<name>`.
 pub(crate) fn world_global(name: &str) -> Option<u8> {
     WORLD_GLOBALS
         .iter()
+        .chain(WORLD_GLOBALS_UNLIFTED)
         .find(|(n, _)| *n == name)
         .map(|&(_, i)| i)
 }
@@ -704,6 +719,7 @@ fn unknown_world_global_err(span: Span, field: &str) -> Error {
             "unknown engine global 'world.{field}' (expected {}; or write 'global[N]')",
             WORLD_GLOBALS
                 .iter()
+                .chain(WORLD_GLOBALS_UNLIFTED)
                 .map(|(n, _)| *n)
                 .collect::<Vec<_>>()
                 .join(", ")

@@ -198,6 +198,15 @@ impl<'a> TreeLowerer<'a> {
                     }
                 }
             },
+            // `neighborhood.tutorial_house`, like `neighborhood.data[N]`.
+            V2Expr::Field { span, field, .. } if self.neighborhood_named_word(expr).is_some() => {
+                Err(Error::at(
+                    *span,
+                    format!(
+                        "'neighborhood.{field}' is read-only (the engine hands back its value, not a word)"
+                    ),
+                ))
+            }
             // A neighbor cell (`h.neighbor.x`, `h.neighbor.person[i]`) is a value with no word
             // behind it (`sims-vm` `memory.rs` scopes 24 and 32).
             V2Expr::Field { span, base, .. } | V2Expr::Index { span, base, .. }

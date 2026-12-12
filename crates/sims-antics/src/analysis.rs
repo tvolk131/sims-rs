@@ -21,7 +21,7 @@ pub mod text;
 
 pub(crate) use canon::operand_pad_for;
 pub use canon::{apply_operand_pad, canonicalize_primitive_operands};
-pub use frames::{FrameUse, primitive_frame_uses};
+pub use frames::{FrameUse, primitive_frame_uses, primitive_frame_uses_in};
 pub use primitives::is_always_true_instruction;
 pub use primitives::never_branches_false;
 pub(crate) use rename::pack_locals;

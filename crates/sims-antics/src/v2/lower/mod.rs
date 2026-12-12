@@ -92,7 +92,7 @@ use self::scope::air_loop_label;
 use self::stmt::{OPTION_NONE, is_unwrap_adapter, iter_combinator_misuse};
 pub use self::tree::{
     DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
-    STRICT_WORD_ENUM_KEYS, keeps_i16_uses,
+    SIM_PERSON_WORDS_UNLIFTED, STRICT_WORD_ENUM_KEYS, keeps_i16_uses,
 };
 use self::tree::{
     definition_field, neighbor_cell, neighbor_indexed_scope, object_data_word, sim_person_word,
@@ -828,6 +828,7 @@ fn is_engine_word_enum_key(key: &str) -> bool {
     OBJECT_DATA_WORDS
         .iter()
         .chain(SIM_PERSON_WORDS)
+        .chain(SIM_PERSON_WORDS_UNLIFTED)
         .any(|(_, w)| matches!(w.ty, EngineWordTy::Enum(k) if k == key))
         || lvalue::GLOBAL_ENUM_WORDS.iter().any(|&(_, k)| k == key)
 }

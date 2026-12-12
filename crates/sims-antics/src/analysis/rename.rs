@@ -19,7 +19,9 @@
 //! - **Readers the renaming cannot follow.** `Dialog` and `ActionString` format locals
 //!   their strings name (`$Local:N`, `$TimeLocal:N`): those keep their number when the
 //!   tree's own file's strings are known ([`super::text`]), and otherwise any local may
-//!   be read. An unmodeled primitive may read the whole frame. A tree with either of
+//!   be read, as a `SpecialEffect` caption's text may. In a frame with no parameters, Set
+//!   To Next mode 6 reads `local[0]` ([`super::frames::primitive_frame_uses_in`]), which
+//!   keeps its number. An unmodeled primitive may read the whole frame. A tree with either of
 //!   those keeps every number. A slot any other primitive names
 //!   (Random's destination, Set To Next's, Relationship's, ...) keeps its number too; only
 //!   `Expression` operands and Animate's event local are renamed. A call that takes its
@@ -33,8 +35,10 @@
 //! to the other one as usual. Kind-4 trees, which every node may enter, are not renamed.
 
 use super::context::LiveContext;
-use super::frames::{frame_dims, primitive_frame_writes};
-use super::{FrameUse, never_branches_false, primitive_frame_uses, word_i16};
+use super::frames::{
+    SET_TO_NEXT_WORD0_LOCAL, frame_dims, primitive_frame_uses_in, primitive_frame_writes,
+};
+use super::{FrameUse, never_branches_false, word_i16};
 use crate::ir::BhavChunk;
 use sims_formats::behavior::Instruction;
 
@@ -121,7 +125,7 @@ impl Pos {
 
 /// The operands of primitive `opcode` that name a local, each with whether the
 /// primitive writes it without reading it first, mirroring the scope-25 uses
-/// [`primitive_frame_uses`] and [`primitive_frame_writes`] list for these opcodes (the
+/// [`super::primitive_frame_uses`] and [`primitive_frame_writes`] list for these opcodes (the
 /// renamed tree is checked against both, in [`renamed`]). Only Random Number's
 /// destination counts as a write: `random.rs` stores it and takes the true branch.
 /// Every other one counts as a read, which can only keep more slots dirty.
@@ -218,7 +222,7 @@ fn named_slots(ins: &Instruction) -> (Vec<i16>, Vec<u8>) {
 fn node_use(
     ins: &Instruction,
     tree: u16,
-    locals: usize,
+    (args, locals): (usize, usize),
     ctx: &LiveContext,
 ) -> Result<NodeUse, &'static str> {
     let slot = |idx: i16| usize::try_from(idx).ok().filter(|&i| i < locals);
@@ -279,7 +283,7 @@ fn node_use(
         }
     }
     let covered = |s: &usize| covered.contains(s);
-    for frame_use in primitive_frame_uses(ins.opcode, ops) {
+    for frame_use in primitive_frame_uses_in(ins.opcode, ops, args) {
         match frame_use {
             FrameUse::AllLocals(_) => {
                 // The locals its file's strings name keep their number
@@ -294,8 +298,12 @@ fn node_use(
                 }
             }
             FrameUse::WholeFrame => return Err("an unmodeled primitive may read any local"),
-            FrameUse::Read(LOCAL, idx, _) => {
-                if let Some(s) = slot(idx).filter(|s| !covered(s)) {
+            // Set To Next mode 6's `local[0]` is fixed by the frame, not by an operand, so it
+            // keeps its number even where an operand the renaming follows names it too.
+            FrameUse::Read(LOCAL, idx, what) => {
+                if let Some(s) =
+                    slot(idx).filter(|s| what == SET_TO_NEXT_WORD0_LOCAL || !covered(s))
+                {
                     out.reads.push(s);
                     out.pinned.push(s);
                     out.touches.push(s);
@@ -337,7 +345,8 @@ pub(super) fn local_use(bhav: &BhavChunk, ctx: &LiveContext) -> Result<LocalUse,
     if bhav.kind == 4 {
         return Err("every node of a kind-4 tree is an entry");
     }
-    let locals = frame_dims(bhav).1;
+    let dims = frame_dims(bhav);
+    let locals = dims.1;
     let len = bhav.instructions.len();
     if len == 0 {
         return Err("an empty tree");
@@ -345,7 +354,7 @@ pub(super) fn local_use(bhav: &BhavChunk, ctx: &LiveContext) -> Result<LocalUse,
     let uses: Vec<NodeUse> = bhav
         .instructions
         .iter()
-        .map(|ins| node_use(ins, bhav.id, locals, ctx))
+        .map(|ins| node_use(ins, bhav.id, dims, ctx))
         .collect::<Result<_, _>>()?;
     // Forward must-be-written analysis: the slots written on every path to a node.
     let mut written: Vec<Option<Slots>> = vec![None; len];
@@ -580,6 +589,17 @@ fn similar_pairs(
 /// name exactly the renamed slots everywhere the checker looks.
 pub fn renamed(bhav: &BhavChunk, perm: &[usize]) -> Option<BhavChunk> {
     let n = perm.len();
+    // A caption's text names its locals by number, in a table this does not read, and its
+    // `AllLocals` use compares equal however the slots move: only the identity is safe.
+    let moves = perm.iter().enumerate().any(|(i, &p)| i != p);
+    if moves
+        && bhav
+            .instructions
+            .iter()
+            .any(|ins| ins.opcode == 35 && ins.operands[5] != 0)
+    {
+        return None;
+    }
     let map = |idx: i16| -> i16 {
         usize::try_from(idx)
             .ok()
@@ -613,15 +633,16 @@ pub fn renamed(bhav: &BhavChunk, perm: &[usize]) -> Option<BhavChunk> {
         FrameUse::Dst(LOCAL, idx, w) => FrameUse::Dst(LOCAL, map(idx), w),
         other => other,
     };
+    let args = frame_dims(bhav).0;
     for (old, new) in bhav.instructions.iter().zip(&out.instructions) {
         if old.opcode == 2 {
             continue;
         }
-        let expected: Vec<FrameUse> = primitive_frame_uses(old.opcode, &old.operands)
+        let expected: Vec<FrameUse> = primitive_frame_uses_in(old.opcode, &old.operands, args)
             .into_iter()
             .map(map_use)
             .collect();
-        if primitive_frame_uses(new.opcode, &new.operands) != expected {
+        if primitive_frame_uses_in(new.opcode, &new.operands, args) != expected {
             return None;
         }
         let expected: Vec<(u8, i16)> = primitive_frame_writes(old.opcode, &old.operands)
@@ -719,10 +740,11 @@ pub(crate) fn pack_locals(
     let usage = local_use(bhav, &ctx)?;
     let locals = usage.locals;
     let len = bhav.instructions.len();
+    let dims = (frame_dims(bhav).0, locals);
     let mut uses: Vec<NodeUse> = bhav
         .instructions
         .iter()
-        .map(|ins| node_use(ins, bhav.id, locals, &ctx))
+        .map(|ins| node_use(ins, bhav.id, dims, &ctx))
         .collect::<Result<_, _>>()?;
     // Random Number may leave its destination as it was (the engine stores the draw in the
     // range's cell when the range resolves as a word pointer), so its destination does not

@@ -123,7 +123,8 @@ impl<'a> TreeLowerer<'a> {
         // `#[bhav(keep_layout)]` keeps the backend pass off as a `raw` block that ends the body
         // and keeps its layout would: lowering itself is unchanged.
         self.keep_layout |= self.pinned_layout;
-        let formats_text = self.raw_formats_text || mir::events_format_text(self.em.events());
+        let formats_text = self.raw_formats_text
+            || mir::events_format_text(self.em.events(), self.captions_may_read_words());
         if formats_text {
             self.env.saw_text_tree.set(true);
         }
@@ -1243,6 +1244,42 @@ impl<'a> TreeLowerer<'a> {
                     if r == "neighborhood" && self.lookup_var(r).is_none()))
     }
 
+    /// v3.4 Wave 10E-1: whether a Special Effect caption of this object may show a frame word:
+    /// the object holds a caption table (`STR#` 0x131, `special_effect.rs` `CAPTIONS`) and one of
+    /// its strings names a word ([`mir::strings_read`]). A caption names an entry of that table
+    /// in the tree's own file, which holds exactly the object's tables, so without one a caption
+    /// shows no text that reads a local.
+    pub(super) fn captions_may_read_words(&self) -> bool {
+        self.env.strings.get(&0x131).is_some_and(|table| {
+            mir::reads_a_word(&mir::strings_read(
+                table.entries.iter().map(|(_, _, text)| text.as_str()),
+            ))
+        })
+    }
+
+    /// v3.4 Wave 10E-1: the word of the neighborhood's data `expr` names as
+    /// `neighborhood.<name>` ([`NEIGHBORHOOD_WORDS`]), with `neighborhood` naming no binding
+    /// and no BCON table entry (either keeps its own fields): the same cell as
+    /// `neighborhood.data[N]`.
+    pub(super) fn neighborhood_named_word(&self, expr: &V2Expr) -> Option<u8> {
+        let V2Expr::Field {
+            base: root, field, ..
+        } = expr
+        else {
+            return None;
+        };
+        if !matches!(root.as_ref(), V2Expr::Ident(_, r)
+            if r == "neighborhood" && self.lookup_var(r).is_none())
+            || self.bcon_field_ref(expr).is_some()
+        {
+            return None;
+        }
+        NEIGHBORHOOD_WORDS
+            .iter()
+            .find(|(n, _)| n == field)
+            .map(|&(_, i)| i)
+    }
+
     /// Whether `base[index]` is `stack_obj.attr[param[N]]` (scope 22): the index is a word of
     /// the frame's parameters ([`Self::param_word_index`]).
     pub(super) fn is_param_attr_place(&self, base: &V2Expr, index: &V2Expr) -> bool {
@@ -1882,6 +1919,24 @@ pub const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("away_badge", word(87, EngineWordTy::I16)),
 ];
 
+/// v3.4 Wave 10E-1: person words lowering names that the lift does not write yet. The lift
+/// (`sims-antics-lift` `engine_names.rs`) and the lint (`sims-antics-lint` `fields.rs`) read
+/// [`SIM_PERSON_WORDS`] to spell and propose names, so a name there changes what they write;
+/// these are kept apart until a lift wave writes them and the corpus is relifted, and then
+/// move into [`SIM_PERSON_WORDS`]. Lowering reads both alike (`sim_person_word`).
+pub const SIM_PERSON_WORDS_UNLIFTED: &[(&str, EngineWord)] = &[
+    // How the person is drawn and heard (`std::flags::PersonEffects`: the tints, the hidden
+    // markers over the head, the voice, the footsteps). A write releases the running
+    // object's cached portraits (`sims-vm` `memory.rs`, 0x4538fd).
+    (
+        "effect_flags",
+        word(
+            74,
+            EngineWordTy::Flags("bitflags::std::flags::PersonEffects"),
+        ),
+    ),
+];
+
 /// Read-only words of an object's definition, read through the stack object (`sims-vm`
 /// `memory.rs` scope 21, the stack object's definition as words; the word meanings are the
 /// engine's, `factory.rs` `word`): `object_type` is word 9 (2 for a person) and `sub_index`
@@ -1919,6 +1974,15 @@ pub const DEFINITION_FIELDS: &[(&str, u8)] = &[
     ("build_kind", 69),
     ("original_guid_low", 70),
 ];
+
+/// v3.4 Wave 10E-1: the neighborhood's data words `neighborhood.<name>` names, each the same
+/// read-only cell as `neighborhood.data[N]` (scope 34, `sims-vm` `memory.rs`, 0x4531bf).
+///
+/// - `tutorial_house` (word 2): the tutorial house's number. While the tutorial flag
+///   (`world.tutorial`, global 26) is set, the neighborhood's save writes the house played
+///   there (sims-sim `neighborhood_store/record.rs` `write_back_world`, 0x4252cc); a family
+///   that moves into that house clears it (sims-content `family_import.rs`).
+pub(super) const NEIGHBORHOOD_WORDS: &[(&str, u8)] = &[("tutorial_house", 2)];
 
 /// `h.neighbor.<name>`: a read-only cell of the neighborhood record the stack object names, as
 /// `set_to_next(neighbor)` leaves it (`sims-vm` `memory.rs`).
@@ -1969,6 +2033,7 @@ pub(super) fn object_data_word(name: &str) -> Option<EngineWord> {
 pub(super) fn sim_person_word(name: &str) -> Option<EngineWord> {
     SIM_PERSON_WORDS
         .iter()
+        .chain(SIM_PERSON_WORDS_UNLIFTED)
         .find(|(n, _)| *n == name)
         .map(|&(_, w)| w)
 }

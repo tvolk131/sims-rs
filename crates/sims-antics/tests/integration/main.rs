@@ -54,3 +54,4 @@ mod v3_3_wave9d1_unsafe_and_fmt;
 mod v3_3_wave9e1_match_arms_and_temp;
 mod v3_4_wave10a1_shortcircuit_targets_braceless;
 mod v3_4_wave10d1_zerocopy_temp_calls_let_else_find;
+mod v3_4_wave10e1_engine_words_and_frame_uses;
