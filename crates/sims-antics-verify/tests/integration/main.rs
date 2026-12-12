@@ -26,3 +26,4 @@ mod structure_lift;
 #[allow(dead_code)] // Shared helpers: each test binary uses some of them.
 mod v2_helpers;
 mod v2_typed_std;
+mod vm_diff_fuzz;

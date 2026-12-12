@@ -131,9 +131,23 @@ fn collect_tree_lock_ops(
             // FindBestInteraction (3, TTAB check trees), GosubFoundAction (30), and
             // Reach (47, CT - Grab/Put) invoke dynamic trees.
             out.has_dynamic_call = true;
-        } else if ins.opcode == 28 {
-            match resolve_named_tree_local(model, &ins.operands) {
+        } else if matches!(ins.opcode, 20 | 28) {
+            let resolution = if ins.opcode == 20 {
+                resolve_functional_tree(model, &ins.operands)
+            } else {
+                resolve_named_tree_local(model, &ins.operands)
+            };
+            match resolution {
                 NamedTreeResolution::NoMatchFalse => {}
+                // Mode 1 runs the tree as the target, whose own attributes this scan would
+                // take for the actor's; the prover gives up there too.
+                NamedTreeResolution::Private(callee_id)
+                    if ins.opcode == 28
+                        && ins.operands[5] == 1
+                        && may_depend_on_identity(model, callee_id, 0) =>
+                {
+                    out.has_dynamic_call = true;
+                }
                 NamedTreeResolution::Private(callee_id) => {
                     let call_params = vec![SymWord::Unknown; 8];
                     collect_tree_lock_ops(model, callee_id, &call_params, depth + 1, out);

@@ -221,6 +221,63 @@ pub(super) fn resolve_named_tree_local(model: &ObjectModel, ops: &[u8; 8]) -> Na
     ))
 }
 
+/// Resolves `Run Functional Tree` (opcode 20) on the initial target: the action of the
+/// callback its function names in this object's function table (`run_functional_tree.rs`),
+/// which runs on the actor's thread with its temps as arguments, as a call. Every `OBJD` of
+/// the object must name the same private, non-empty tree; function 8 depends on the actor
+/// and is left unresolved.
+pub(super) fn resolve_functional_tree(model: &ObjectModel, ops: &[u8; 8]) -> NamedTreeResolution {
+    let function = word_i16(ops, 0);
+    let callback = match function {
+        0..=7 => 0x12 + function as usize,
+        9 => 0x1b,
+        10 => 0x0e,
+        11 => 0x1c,
+        12 => 0x10,
+        13 => 0x11,
+        14 => 0x1d,
+        8 => {
+            return NamedTreeResolution::Unresolved(
+                "Run Functional Tree function 8 depends on the actor".to_owned(),
+            );
+        }
+        _ => return NamedTreeResolution::NoMatchFalse,
+    };
+    // Without an `OBJf`, the callbacks are words of the definition itself
+    // (`sims-vm` `program.rs` `DEFINITION_CALLBACKS`, `program/loading.rs`).
+    const DEFINITION_CALLBACKS: [usize; 30] = [
+        0x56, 0x0a, 0x5e, 0x68, 0x78, 0x2a, 0x7c, 0x64, 0x9c, 0x58, 0x94, 0x60, 0x5a, 0x6a, 0x6e,
+        0x22, 0x0c, 0x18, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x3c, 0x3e, 0x40, 0x42, 0x76, 0xa0,
+    ];
+    let actions: BTreeSet<u16> = model
+        .objds
+        .iter()
+        .map(|(id, objd)| match model.objfs.get(id) {
+            Some(f) => f.entries.get(callback).map_or(0, |e| e.action),
+            None => objd
+                .words
+                .get(DEFINITION_CALLBACKS[callback] / 2)
+                .copied()
+                .unwrap_or(0),
+        })
+        .collect();
+    match actions.iter().copied().collect::<Vec<_>>().as_slice() {
+        [0] => NamedTreeResolution::NoMatchFalse,
+        [tree]
+            if (4096..=8191).contains(tree)
+                && model
+                    .behaviors
+                    .get(tree)
+                    .is_some_and(|(_, b)| !b.instructions.is_empty()) =>
+        {
+            NamedTreeResolution::Private(*tree)
+        }
+        _ => NamedTreeResolution::Unresolved(format!(
+            "Run Functional Tree callback {callback:#04x} names {actions:?}, not one private tree"
+        )),
+    }
+}
+
 /// Collects parameter indices that may be mutated anywhere in the reachable instructions of `bhav`
 /// so lock discovery never uses stale caller-passed `initial_params` values.
 pub(super) fn collect_mutated_params(bhav: &Behavior, reachable: &[bool]) -> BTreeSet<i16> {
@@ -261,4 +318,30 @@ pub(super) fn collect_mutated_params(bhav: &Behavior, reachable: &[bool]) -> BTr
         }
     }
     mutated
+}
+
+/// Whether `tree`, run as another object (Run Tree By Name mode 1, `named_tree.rs:134`),
+/// may do what the prover's frames do not model: write an attribute of the object it runs as
+/// (scope 0), or run a primitive whose failure the prover decides by taking the actor to be
+/// a person. Only `Expression`, Random Number and Get Direction To with other destinations,
+/// Sleep, Show String, the sound primitives and private calls of the same kind pass.
+pub(super) fn may_depend_on_identity(model: &ObjectModel, tree: u16, depth: usize) -> bool {
+    let Some((_, bhav)) = model.behaviors.get(&tree) else {
+        return true;
+    };
+    if depth > 8 {
+        return true;
+    }
+    bhav.instructions.iter().any(|ins| {
+        let ops = &ins.operands;
+        match ins.opcode {
+            2 => matches!(ops[5], 3..=7 | 9..=13 | 17..=20) && ops[6] == 0,
+            8 | 12 => u16::from_le_bytes([ops[2], ops[3]]) == 0,
+            0 | 21 | 23 | 48 => false,
+            opcode if (4096..=8191).contains(&opcode) && model.behaviors.contains_key(&opcode) => {
+                may_depend_on_identity(model, opcode, depth + 1)
+            }
+            _ => true,
+        }
+    })
 }

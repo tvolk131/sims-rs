@@ -97,6 +97,7 @@ pub(super) fn lockstep_traced(
             env_b: LocalEnv::new(args_b, locals_b),
             constraints: BTreeMap::new(),
             last_differs: false,
+            scratch: [LockScratch::Entry; 2],
         };
         if visited.insert(init.clone()) {
             queue.push_back((init, Vec::new()));
@@ -146,6 +147,13 @@ pub(super) fn lockstep_traced(
             // A silent step sets its side's last result alone.
             state.last_differs = true;
         }
+        // A silent step is an `Expression`, which sets its side's scratch pointer alone.
+        if pc_a != state.pc_a {
+            state.scratch[0] = LockScratch::Expression;
+        }
+        if pc_b != state.pc_b {
+            state.scratch[1] = LockScratch::Expression;
+        }
         state.pc_a = pc_a;
         state.pc_b = pc_b;
 
@@ -154,6 +162,15 @@ pub(super) fn lockstep_traced(
 
         if term_a || term_b {
             if pc_a == pc_b {
+                if state.scratch[0] != state.scratch[1] {
+                    return EquivResult::Inconclusive {
+                        reason: format!(
+                            "both trees reach {} but a silent step on one side may leave its \
+                             scratch pointer different from the other's",
+                            format_pc(pc_a)
+                        ),
+                    };
+                }
                 if opts.observe_last_result && state.last_differs {
                     return EquivResult::Counterexample {
                         path,
@@ -204,6 +221,7 @@ pub(super) fn lockstep_traced(
                 env_b: widened_b,
                 constraints: BTreeMap::new(),
                 last_differs: state.last_differs,
+                scratch: state.scratch,
             };
             if !visited.insert(widened.clone()) {
                 paths_verified += 1;
@@ -236,6 +254,9 @@ pub(super) fn lockstep_traced(
                     divergence: format!("{msg} at A@n{pc_a} vs B@n{pc_b}"),
                 };
             }
+            if let Some(result) = scratch_differs_at_fault(&state, ins_a, ins_b, pc_a, pc_b) {
+                return result;
+            }
             let la = state
                 .env_a
                 .read(ins_a.operands[6], word_i16(&ins_a.operands, 0));
@@ -249,10 +270,24 @@ pub(super) fn lockstep_traced(
                 .env_b
                 .read(ins_b.operands[7], word_i16(&ins_b.operands, 2));
 
+            // Folding or commuting a comparison changes which operand is read first, or
+            // drops the reads. Reading a local the tree may not have written yet can fail
+            // (`interpreter.rs:1277`), before or after the scratch pointer is set
+            // (`expression.rs:51`), so such a comparison keeps its operands as written.
+            let may_fail = |v: CanonOperand| {
+                matches!(
+                    v,
+                    CanonOperand::InitLocal(_) | CanonOperand::WidenedLocal(_)
+                )
+            };
             let can_commute_a = !is_global_34(ins_a.operands[6], word_i16(&ins_a.operands, 0))
-                && !is_global_34(ins_a.operands[7], word_i16(&ins_a.operands, 2));
+                && !is_global_34(ins_a.operands[7], word_i16(&ins_a.operands, 2))
+                && !may_fail(la)
+                && !may_fail(ra);
             let can_commute_b = !is_global_34(ins_b.operands[6], word_i16(&ins_b.operands, 0))
-                && !is_global_34(ins_b.operands[7], word_i16(&ins_b.operands, 2));
+                && !is_global_34(ins_b.operands[7], word_i16(&ins_b.operands, 2))
+                && !may_fail(lb)
+                && !may_fail(rb);
             let norm_a = canonicalize_compare(
                 ins_a.operands[5],
                 la,
@@ -297,6 +332,7 @@ pub(super) fn lockstep_traced(
                             env_b: state.env_b.clone(),
                             constraints: next_constraints,
                             last_differs,
+                            scratch: [LockScratch::Expression; 2],
                         };
                         if visited.insert(next.clone()) {
                             let mut next_path = path.clone();
@@ -348,12 +384,35 @@ pub(super) fn lockstep_traced(
                     divergence: format!("{msg} at A@n{pc_a} vs B@n{pc_b}"),
                 };
             }
+            if let Some(result) = scratch_differs_at_fault(&state, ins_a, ins_b, pc_a, pc_b) {
+                return result;
+            }
             let op_a = ins_a.operands[5];
             let op_b = ins_b.operands[5];
             let lhs_scope_a = ins_a.operands[6];
             let lhs_scope_b = ins_b.operands[6];
             let lhs_idx_a = word_i16(&ins_a.operands, 0);
             let lhs_idx_b = word_i16(&ins_b.operands, 0);
+            // A destination slot past one side's frame fails there (native error 8) and
+            // is written on the other, where the frames have different sizes. The right
+            // operand is read first, so unless it surely reads on both sides the two may
+            // still fail alike.
+            if (matches!(lhs_scope_a, 9 | 25) || matches!(lhs_scope_b, 9 | 25))
+                && state.env_a.has_slot(lhs_scope_a, lhs_idx_a)
+                    != state.env_b.has_slot(lhs_scope_b, lhs_idx_b)
+            {
+                let divergence = format!(
+                    "expression destination frame-bounds divergence for scope \
+                     {lhs_scope_a}[{lhs_idx_a}] at A@n{pc_a} vs B@n{pc_b}"
+                );
+                return if rhs_cannot_fail(ins_a, &state.env_a)
+                    && rhs_cannot_fail(ins_b, &state.env_b)
+                {
+                    EquivResult::Counterexample { path, divergence }
+                } else {
+                    EquivResult::Inconclusive { reason: divergence }
+                };
+            }
             let rhs_a = state
                 .env_a
                 .read(ins_a.operands[7], word_i16(&ins_a.operands, 2));
@@ -418,6 +477,7 @@ pub(super) fn lockstep_traced(
                     env_b: next_env_b.clone(),
                     constraints: next_constraints.clone(),
                     last_differs: false,
+                    scratch: [LockScratch::Expression; 2],
                 };
                 if visited.insert(next.clone()) {
                     let mut next_path = path.clone();
@@ -459,6 +519,17 @@ pub(super) fn lockstep_traced(
                 divergence: format!(
                     "trace event divergence at A@n{pc_a} vs B@n{pc_b}: A=op {:#06x} {ops_a:?} vs B=op {:#06x} {ops_b:?}",
                     ins_a.opcode, ins_b.opcode,
+                ),
+            };
+        }
+        // A primitive or call may read the scratch pointer (`UI Effect`, a callee's
+        // Global 34), and leaves it as a function of what it was.
+        if state.scratch[0] != state.scratch[1] {
+            return EquivResult::Inconclusive {
+                reason: format!(
+                    "a silent step on one side may leave its scratch pointer different from \
+                     the other's before op {:#06x} at A@n{pc_a} vs B@n{pc_b}",
+                    ins_a.opcode
                 ),
             };
         }
@@ -667,6 +738,7 @@ pub(super) fn lockstep_traced(
                 env_b: eb,
                 constraints: base_constraints.clone(),
                 last_differs: false,
+                scratch: [LockScratch::Matched; 2],
             };
             if visited.insert(next.clone()) {
                 let mut next_path = path.clone();
@@ -762,4 +834,47 @@ pub(super) fn collect_inline_call_arg_bytes(
         buf.truncate(need);
         Some(buf)
     }
+}
+
+/// Whether an `Expression`'s right operand surely reads (`memory.rs` locate): a literal, a
+/// temp in `0..8`, a parameter inside the frame, the stack object, or a local inside the
+/// frame the tree has written (an entry local may hold an unreadable pointer half).
+fn rhs_cannot_fail(ins: &Instruction, env: &LocalEnv) -> bool {
+    let index = word_i16(&ins.operands, 2);
+    match ins.operands[7] {
+        7 => true,
+        8 => (0..8).contains(&index),
+        9 => env.has_slot(9, index),
+        10 => index == 0,
+        25 => {
+            env.has_slot(25, index)
+                && !matches!(
+                    env.read(25, index),
+                    CanonOperand::InitLocal(_) | CanonOperand::WidenedLocal(_)
+                )
+        }
+        _ => false,
+    }
+}
+
+/// An `Expression` reads its right operand before it sets the scratch pointer
+/// (`expression.rs:51`), so a right operand that may fail leaves the scratch pointer as
+/// it was at the failure. Where a silent step left the two sides' pointers different,
+/// that difference shows.
+fn scratch_differs_at_fault(
+    state: &ProductState,
+    ins_a: &Instruction,
+    ins_b: &Instruction,
+    pc_a: u8,
+    pc_b: u8,
+) -> Option<EquivResult> {
+    (state.scratch[0] != state.scratch[1]
+        && !(rhs_cannot_fail(ins_a, &state.env_a) && rhs_cannot_fail(ins_b, &state.env_b)))
+    .then(|| EquivResult::Inconclusive {
+        reason: format!(
+            "a silent step on one side may leave its scratch pointer different from the \
+             other's when the expression at A@n{pc_a} vs B@n{pc_b} fails reading its right \
+             operand"
+        ),
+    })
 }

@@ -70,7 +70,8 @@ use lock_proof::{LockProofMode, eval_expr_compare, prove_interaction_lock_safety
 use lock_slice::{LockRelevance, compute_lock_relevance};
 use lock_state::{
     LockKey, NamedTreeResolution, collect_entry_tests, collect_guard_mutexes,
-    collect_mutated_params, resolve_named_tree_local,
+    collect_mutated_params, may_depend_on_identity, resolve_functional_tree,
+    resolve_named_tree_local,
 };
 use lockstep::{collect_inline_call_arg_bytes, lockstep_traced};
 use node_consts::{
@@ -425,7 +426,7 @@ enum CanonOperand {
     Const(i16),
     /// Initial frame parameter `param[i]`.
     InitParam(u16),
-    /// Initial (possibly inherited/nonzero) frame local `local[i]`.
+    /// The frame word a local starts as (`args + i` for `local[i]`), possibly inherited.
     InitLocal(u16),
     /// Interned symbolic expression or post-event value (disjoint from widened tokens).
     Sym(u32),
@@ -500,7 +501,9 @@ impl LocalEnv {
         let mut locals = BTreeMap::new();
         for i in 0..local_count {
             // Frame locals can inherit nonzero values from prior frames (`interpreter.rs:1210`).
-            locals.insert(i as i16, CanonOperand::InitLocal(i as u16));
+            // The value is the frame word after the arguments (`frames.rs:388`), so two trees
+            // with different argument counts see different words in the same local.
+            locals.insert(i as i16, CanonOperand::InitLocal((arg_count + i) as u16));
         }
         Self {
             arg_count,
@@ -606,6 +609,23 @@ struct ProductState {
     /// Whether the two threads' last branch results may differ (only tracked with
     /// [`EquivOptions::observe_last_result`]).
     last_differs: bool,
+    /// What each side's scratch pointer holds ([`LockScratch`]).
+    scratch: [LockScratch; 2],
+}
+
+/// What one side's scratch pointer holds, as far as the lockstep walk knows. Every
+/// `Expression` that reads its right operand sets it (`expression.rs:51`), and a later
+/// read of Global 34 by the tree, a callee, the caller or a `UI Effect` observes it
+/// (`expression.rs:31`, `ui_effect.rs:371`). Matched nodes do the same to both sides, so
+/// only a silent step, which runs on one side alone, can make the sides differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LockScratch {
+    /// The state the tree was entered with.
+    Entry,
+    /// The state an `Expression` sets.
+    Expression,
+    /// Whatever the last matched primitive or call left: the same on both sides.
+    Matched,
 }
 
 /// Which node pairs a lockstep run visited.
