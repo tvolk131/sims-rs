@@ -29,7 +29,8 @@
 //!   and the walk leaves it where it ended.
 //! - `P.on(o)` on a primitive that acts on the cursor's object (its `prim_schema` row's
 //!   [`crate::prim_schema::Target`]: `PushInteraction`, `Rel::from_me()` / `Rel::to_me()`,
-//!   `GoToRelative`, `Route`, `look_towards(m)`, `notify_out_of_idle()`) names that object: the
+//!   `GoToRelative`, `Route`, `RunTreeByName`, `FindLocation`, `SpecialEffect`,
+//!   `look_towards(m)`, `notify_out_of_idle()`) names that object: the
 //!   statement holding it (an expression statement, `let _ =`, `P?;`, the whole condition of an
 //!   `if`, or a `return`'s value, `!P` too) is `stack_obj = o;` and then the statement with `P`,
 //!   and the cursor holds `o` after it.
@@ -2446,7 +2447,7 @@ const ON: &str = "on";
 /// why not, for the error.
 fn cursor_target(e: &V2Expr, moving_fns: &MovingFns) -> std::result::Result<&'static str, String> {
     use crate::prim_schema::{op, prim};
-    const NOT_A_TARGET: &str = "'.on(o)' names the object a primitive that acts on the cursor's object acts on: 'PushInteraction', 'Rel::from_me()' / 'Rel::to_me()', 'GoToRelative', 'Route', 'look_towards(0|2|3)' or 'notify_out_of_idle()'";
+    const NOT_A_TARGET: &str = "'.on(o)' names the object a primitive that acts on the cursor's object acts on: 'PushInteraction', 'Rel::from_me()' / 'Rel::to_me()', 'GoToRelative', 'Route', 'RunTreeByName', 'FindLocation', 'SpecialEffect', 'look_towards(0|2|3)' or 'notify_out_of_idle()'";
     let mut methods: Vec<(&str, &[CallArg])> = Vec::new();
     let mut cur = e;
     while let V2Expr::MethodCall {
@@ -2468,6 +2469,9 @@ fn cursor_target(e: &V2Expr, moving_fns: &MovingFns) -> std::result::Result<&'st
             [noun, _] if noun == "PushInteraction" => ("PushInteraction", op::PUSH_INTERACTION),
             [noun, _] if noun == "GoToRelative" => ("GoToRelative", op::GO_TO_RELATIVE),
             [noun, _] if noun == "Route" => ("Route", op::GO_TO_ROUTING_SLOT),
+            [noun, _] if noun == "RunTreeByName" => ("RunTreeByName", op::RUN_TREE_BY_NAME),
+            [noun, _] if noun == "FindLocation" => ("FindLocation", op::FIND_LOCATION),
+            [noun, _] if noun == "SpecialEffect" => ("SpecialEffect", op::SPECIAL_EFFECT),
             // `Rel::between(a, b)` names the cursor among its own arguments.
             [noun, ctor]
                 if noun == "Rel" && (ctor == "from_me" || ctor == "to_me") && args.is_empty() =>
@@ -2538,9 +2542,20 @@ fn cursor_target(e: &V2Expr, moving_fns: &MovingFns) -> std::result::Result<&'st
     }
 }
 
+/// The builder nouns whose primitive [`cursor_target`] may take: `.on(o)` names its object.
+const TARGET_NOUNS: &[&str] = &[
+    "PushInteraction",
+    "GoToRelative",
+    "Route",
+    "Rel",
+    "RunTreeByName",
+    "FindLocation",
+    "SpecialEffect",
+];
+
 /// Whether the chain `e` builds one of the primitives `.on(o)` may name the object of (by
 /// name alone: `PlaySound`'s `.on(o)` is an operand of its own).
-fn targets_by_name(e: &V2Expr) -> bool {
+pub(crate) fn targets_by_name(e: &V2Expr) -> bool {
     let mut cur = e;
     while let V2Expr::MethodCall { receiver, .. } = cur {
         cur = receiver;
@@ -2550,7 +2565,7 @@ fn targets_by_name(e: &V2Expr) -> bool {
     };
     match callee.as_ref() {
         V2Expr::Path(_, segs) => matches!(segs.as_slice(),
-            [noun, _] if ["PushInteraction", "GoToRelative", "Route", "Rel"].contains(&noun.as_str())),
+            [noun, _] if TARGET_NOUNS.contains(&noun.as_str())),
         V2Expr::Ident(_, n) => n == "look_towards" || n == "notify_out_of_idle",
         _ => false,
     }
@@ -2709,6 +2724,39 @@ fn take_on(e: &mut V2Expr) -> Option<(Span, Vec<CallArg>, bool)> {
     }
 }
 
+/// The first operand of the primitive chain `e` (its constructor's and modifiers' arguments)
+/// that runs code: a call, a block or a closure. A `&mut place` destination runs none, and nor
+/// does the built-in conversion `T::from_raw(v)` (of an enum or bitflags type).
+fn chain_operand_running_code(e: &V2Expr) -> Option<&V2Expr> {
+    let runs_code = |v: &V2Expr| {
+        let mut runs = false;
+        walk_expr(v, &mut |x| {
+            runs |= match x {
+                V2Expr::Call { callee, .. } => !matches!(callee.as_ref(),
+                    V2Expr::Path(_, segs) if matches!(segs.as_slice(), [_, m] if m == "from_raw")),
+                V2Expr::MethodCall { .. } | V2Expr::Block { .. } | V2Expr::Closure { .. } => true,
+                _ => false,
+            };
+        });
+        runs
+    };
+    let mut cur = e;
+    loop {
+        match cur {
+            V2Expr::MethodCall { receiver, args, .. } => {
+                if let Some(a) = args.iter().find(|a| runs_code(&a.value)) {
+                    return Some(&a.value);
+                }
+                cur = receiver;
+            }
+            V2Expr::Call { args, .. } => {
+                return args.iter().map(|a| &a.value).find(|v| runs_code(v));
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// Rewrites each statement of `list` (not of the lists nested in it) whose primitive names its
 /// object with `.on(o)` to `stack_obj = o;` and the statement without the step. `outer` names
 /// the handles bound around `list`; a handle (which reads the cursor) is no operand of such a
@@ -2746,6 +2794,16 @@ fn expand_cursor_targets(
                     arg.span,
                     format!(
                         "'.on(o)' moves the cursor to 'o' for '{name}': an 'o' that reads or moves the cursor is written as the move ('stack_obj = o;') before it"
+                    ),
+                ));
+            }
+            // A call there (a helper, a builtin such as `is_using_stack_obj()`) may read the
+            // cursor without naming it, so the operands are values.
+            if let Some(x) = chain_operand_running_code(e) {
+                return Err(Error::at(
+                    x.span(),
+                    format!(
+                        "'{name}' reads its operands after '.on(o)' moves the cursor, so they cannot call anything (which may read the cursor): bind that value first ('let x = ..;')"
                     ),
                 ));
             }

@@ -113,7 +113,12 @@ macro_rules! prims {
 // (`look_towards.rs:67..121`; any other mode traps); Relationship and Old Relationship read it
 // in every direction (`relationship.rs:113..129`), as an object unless flag 2 (the
 // neighborhood's records, flags byte 2 / byte 4) makes it a neighbor ID; Go To Relative and Go To Routing Slot go to it
-// (`go_to_slot.rs:340,455`); Notify Idle wakes it (`notify.rs:38`).
+// (`go_to_slot.rs:340,455`); Notify Idle wakes it (`notify.rs:38`). Find Location For places
+// it, or takes it off the lot, in every mode (`find_location.rs`, native error 0x15 without
+// one); Run Tree By Name, once its name resolves (no name is false before it looks), runs a
+// tree of its type, found among its file's trees, in every mode (`named_tree.rs`, native error
+// 0x15 without one); Special Effect shows its effect over it (`special_effect.rs`, native error
+// 0x17 without one).
 prims! {
     0 SLEEP ["sleep"] True Keeps Unstated None false;
     1 GENERIC_SIMS_CALL ["generic_call"] Both Keeps Unstated None false;
@@ -131,7 +136,7 @@ prims! {
     13 PUSH_INTERACTION ["push_interaction"] Both Keeps Cursor None false;
     14 FIND_BEST_OBJECT ["find_best_object"] Both Sets Unstated Reads false;
     15 BREAKPOINT ["breakpoint"] True Keeps Unstated None false;
-    16 FIND_LOCATION ["find_location"] Operands Keeps Unstated None false;
+    16 FIND_LOCATION ["find_location"] Operands Keeps Cursor None false;
     17 IDLE_FOR_INPUT ["idle_for_input"] Both Keeps Unstated None false;
     18 REMOVE_OBJECT ["remove_object"] Both Keeps Unstated Writes false;
     19 MAKE_NEW_CHARACTER ["make_new_character"] Both Sets Unstated Writes false;
@@ -143,14 +148,14 @@ prims! {
     25 ALTER_BUDGET ["alter_budget"] Both Keeps Unstated None false;
     26 RELATIONSHIP ["relationship"] Operands Operands Operands None false;
     27 GO_TO_RELATIVE ["go_to_relative"] Both Keeps Cursor None false;
-    28 RUN_TREE_BY_NAME ["run_tree_by_name"] Both Keeps Unstated None false;
+    28 RUN_TREE_BY_NAME ["run_tree_by_name"] Both Keeps Cursor None false;
     29 SET_MOTIVE_CHANGE ["set_motive_change", "clear_motive_changes"] True Keeps Unstated None false;
     30 GOSUB_FOUND_ACTION ["gosub_found_action"] Both Keeps Unstated None true;
     31 SET_TO_NEXT ["set_to_next"] Both Operands Unstated Reads false;
     32 TEST_OBJECT_TYPE ["test_object_type"] Both Keeps Unstated None false;
     33 FIND_WORST_MOTIVES ["find_worst_motives"] True Keeps Unstated None false;
     34 UI_EFFECT ["ui_effect"] True Keeps Unstated None false;
-    35 SPECIAL_EFFECT ["special_effect"] True Keeps Unstated None false;
+    35 SPECIAL_EFFECT ["special_effect"] True Keeps Cursor None false;
     36 DIALOG ["dialog"] Both Keeps Unstated None false;
     37 TEST_SIM_INTERACTING_WITH ["test_sim_interacting_with"] Both Keeps Unstated None false;
     41 SET_HEADLINE ["set_headline"] True Keeps Unstated None false;
