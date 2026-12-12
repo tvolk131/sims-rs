@@ -390,6 +390,11 @@ impl<'a> TreeLowerer<'a> {
                             )),
                         };
                     }
+                    if self.is_runner_me(bname)
+                        && let Some(cell) = my_person_cell(field)
+                    {
+                        return Ok(cell);
+                    }
                     if bname == "sim" && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
                         return Err(Error::at(
                             *bspan,
@@ -1046,9 +1051,10 @@ pub(super) fn global_word_type(idx: i16) -> ValueType {
 }
 
 /// The running Sim's person cell `my.<field>` names (`age`, `priority` and the named person
-/// words): through `me` or `my` where they are a Sim, and through `self` in a person object's
-/// own tree ([`TreeLowerer::self_is_person`]).
-fn my_person_cell(field: &str) -> Option<LValue> {
+/// words): through `me` or `my` where they are a Sim, through `self` in a person object's own
+/// tree ([`TreeLowerer::self_is_person`]), and through `me` in an object's own tree
+/// ([`TreeLowerer::is_runner_me`]).
+pub(in crate::v2::lower) fn my_person_cell(field: &str) -> Option<LValue> {
     let direct = |air: String, ty| Some(LValue::Direct { air, ty });
     match field {
         "age" => direct("my.person[58]".to_owned(), ValueType::I16),

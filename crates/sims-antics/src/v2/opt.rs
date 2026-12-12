@@ -184,7 +184,9 @@ fn drop_dead_stack_obj_stores(nodes: &mut Vec<Stmt>, keep_exit: bool) {
                     lhs: "stack_obj", ..
                 } => known = None,
                 InstKind::Let { name, .. } | InstKind::Assign { lhs: name, .. } => {
-                    if known.as_deref() == Some(name) {
+                    if known.as_deref() == Some(name)
+                        || (known.as_deref() == Some("my.id") && may_write_id_word(name))
+                    {
                         known = None;
                     }
                 }
@@ -193,6 +195,34 @@ fn drop_dead_stack_obj_stores(nodes: &mut Vec<Stmt>, keep_exit: bool) {
             i += 1;
         }
     });
+}
+
+/// Whether a store into `lhs` may change the running object's ID word (object data word 11),
+/// so that `my.id` no longer reads the value `stack_obj` was set from: `<handle>.id`, or a
+/// `<handle>.data[i]` whose index is 11 in any spelling (`11`, `0x0b`) or not a literal. The
+/// handle may be the stack object's, which may be the running object. The engine stores into
+/// the word like any other (0x452e8b); scripts swap their ID around a relationship call and
+/// put it back (v3.4 Wave 11A-2). A raw `scope(..)` cell is no [`InstKind::Assign`]: its
+/// store already forgets everything.
+fn may_write_id_word(lhs: &str) -> bool {
+    if lhs.ends_with(".id") {
+        return true;
+    }
+    let Some(index) = lhs
+        .rsplit_once(".data[")
+        .and_then(|(_, rest)| rest.strip_suffix(']'))
+    else {
+        return false;
+    };
+    let index = index.trim();
+    let literal = match index
+        .strip_prefix("0x")
+        .or_else(|| index.strip_prefix("0X"))
+    {
+        Some(hex) => i64::from_str_radix(hex, 16).ok(),
+        None => index.parse::<i64>().ok(),
+    };
+    literal.is_none_or(|i| i == 11)
 }
 
 /// What happens to the stack object after a point, scanning forward in one block.
@@ -824,6 +854,43 @@ mod tests {
         assert!(
             !optimize_tree_body(body, true, &BTreeMap::new(), true, false, false).contains("__o_1")
         );
+    }
+
+    #[test]
+    fn a_store_into_the_id_word_forgets_that_stack_obj_is_my_id() {
+        // After `my.data[11] := ..` the running object's ID is another value, so the second
+        // `stack_obj := my.id` points the cursor elsewhere and stays.
+        for store in [
+            "my.data[11] := temp[1];",
+            "stack.data[11] := temp[1];",
+            "my.data[0x0b] := temp[1];",
+            "stack.data[0X0B] := temp[1];",
+            "my.data[local[0]] := temp[1];",
+            "my.id := temp[1];",
+            "scope(4, 0) := temp[1];",
+        ] {
+            let body = format!(
+                "    stack_obj := my.id;\n    my.attr[0] := stack.attr[0];\n    {store}\n    stack_obj := my.id;\n    my.attr[1] := stack.attr[1];\n    return true;\n"
+            );
+            let out = optimize_tree_body(&body, true, &BTreeMap::new(), true, false, false);
+            assert_eq!(
+                out.matches("stack_obj := my.id;").count(),
+                2,
+                "{store}\n{out}"
+            );
+        }
+        // Any other word keeps it: the second store changes nothing and goes.
+        for store in ["my.data[10] := temp[1];", "my.data[0x0c] := temp[1];"] {
+            let body = format!(
+                "    stack_obj := my.id;\n    my.attr[0] := stack.attr[0];\n    {store}\n    stack_obj := my.id;\n    my.attr[1] := stack.attr[1];\n    return true;\n"
+            );
+            let out = optimize_tree_body(&body, true, &BTreeMap::new(), true, false, false);
+            assert_eq!(
+                out.matches("stack_obj := my.id;").count(),
+                1,
+                "{store}\n{out}"
+            );
+        }
     }
 
     #[test]

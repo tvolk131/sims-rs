@@ -81,6 +81,29 @@ impl<'a> TreeLowerer<'a> {
                     .is_bcon_table_name(&self.owner_module, name, self.in_object_scope))
     }
 
+    /// Whether `name` is the frame's `me` in an object's own tree (no Sim binding, no
+    /// `context = inherit`, no lifecycle hook), where [`Self::is_my_ident`] does not hold.
+    /// `me` there is whichever object runs the tree's frame: the object itself, or a Sim
+    /// running it as an interaction the lift writes without a `sim` binding. Its raw cells
+    /// (`me.person[N]`) are already `my.` cells, and the named person words
+    /// (`me.gender_kind`, `me.visitor_kind`, `me.effect_flags`, `me.age`, `me.priority`, ..)
+    /// name the same `my.person[N]` words (v3.4 Wave 11A-2). The capability check counts
+    /// either spelling as a person cell of the runner (`capabilities.rs` `is_person_field`), so
+    /// a tree a lifecycle hook calls is refused for either. A hook itself runs on the object,
+    /// which is no person: the names stay unknown there.
+    pub(in crate::v2::lower) fn is_runner_me(&self, name: &str) -> bool {
+        self.is_frame_me(name)
+            && !self.inherit_tree
+            && matches!(self.tree_ctx, TreeContext::ObjectSelf)
+            && !self
+                .tree_display
+                .as_deref()
+                .is_some_and(|d| d.starts_with("lifecycle hook "))
+            && !self
+                .env
+                .is_bcon_table_name(&self.owner_module, name, self.in_object_scope)
+    }
+
     /// `self` the running tree's object: [`Self::is_self_ident`], unless a local or parameter
     /// named `self` (a `for self in ..` binding) shadows it.
     pub(in crate::v2::lower) fn is_self_keyword(&self, name: &str) -> bool {
