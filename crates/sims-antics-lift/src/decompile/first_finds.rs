@@ -11,6 +11,7 @@
 //! | `let mut obj: Object = 0; if !S.step(&mut obj) { return ..; } .. obj ..` | `let Some(obj) = S.first() else { return ..; };` |
 //! | `.. if !S.step(&mut obj) { panic!(); } ..` (a tree) / `{ return None; }` (an `Option` helper) | `let obj = S.first()?;` or `S.first()?;` |
 //! | a test whose object is not read: `if`, `return`, a tail, a `let` value | `S.first().is_some()` / `.is_none()` |
+//! | `obj = 0; loop { if !S.step(&mut obj) { E } B* if T { break; } } .. obj ..` | `let Some(obj) = S.find(\|obj\| T) else { E };` (`{ B* T }` with statements) |
 //!
 //! `Some(mut obj)` (and `let mut obj = ..?`) where the handle is written or stepped in its
 //! scope. The step names its destination (`.step(&mut obj)`, the flag `0x80`) at every handle
@@ -22,6 +23,12 @@
 //!   the step moved above it, kept where the tree's proof holds.
 //! - **Both modes** then write the sites left with `#[stack_obj]`, kept where the object
 //!   builds the same bytes.
+//!
+//! The search for the first object passing a test (v3.4 Wave 10D-2, the form Wave 10D-1
+//! opened) is pinned alone: a reset handle, its step leaving through a diverging `E` that
+//! holds no raw code and no bare `break` or `continue` (it runs inside the search's loop), and
+//! the loop's statements `B*` and test `T` reading the handle but never writing it, the
+//! cursor, or leaving (`return`, `?`, `panic!()`, `break`, `continue`, raw code).
 //!
 //! A pinned site is kept only where `narrow_contexts` proposes no fewer `&` contexts (in a tree
 //! taking the cursor as a `#[stack_obj]` parameter it reads the attribute's `stack_obj` as a
@@ -550,6 +557,15 @@ fn site_at(
     if src.gap_has_comment(r0, t0) {
         return None;
     }
+    // A search loop: `S.find(|obj| T)` (pinned, nothing between the reset and the loop).
+    if let V2Stmt::While {
+        body, label: None, ..
+    } = target
+    {
+        return (spelling == Spelling::Pinned && inits.is_none() && src.is_ident(t0, "loop"))
+            .then(|| find_site(src, &stmts[j + 1..], &reset, r0, t0, body))
+            .flatten();
+    }
     if let Some((a, b)) = inits
         && (src.gap_has_comment(r0, a)
             || slice_has_comment(&src.text[src.tokens[a].1.start..src.tokens[b].1.end]))
@@ -764,6 +780,141 @@ fn site_at(
     })
 }
 
+/// Whether a token of `src` in `from..to` leaves the code it is in or reaches past it: a
+/// `return`, `?`, `panic!()`, `break`, `continue` or raw code.
+fn leaves_in(src: &Source, from: usize, to: usize) -> bool {
+    (from..to).any(|k| match src.kind(k) {
+        Some(K::RawBlock(_) | K::Question) => true,
+        Some(K::Ident(w)) => ["return", "panic", "break", "continue"].contains(&w.as_str()),
+        _ => false,
+    })
+}
+
+/// The search site whose reset (of the handle `reset` names) starts at token `r0` and whose
+/// `loop` (with statements `body`) starts at token `t0`, `after` the statements following
+/// it: `name = 0; loop { if !S.step(&mut name) { E } B* if T { break; } }` written
+/// `#[stack_obj] let Some(name) = S.find(|name| T) else { E };`, or with
+/// `|name| { B* T }` where `B*` is not empty. `Some(mut name)` where the rest of the block
+/// writes the handle.
+fn find_site(
+    src: &Source,
+    after: &[V2Stmt],
+    reset: &Reset,
+    r0: usize,
+    t0: usize,
+    body: &[V2Stmt],
+) -> Option<FirstFind> {
+    let Reset::Handle(name) = reset else {
+        return None;
+    };
+    let [
+        V2Stmt::If {
+            then_body,
+            else_body,
+            ..
+        },
+        middle @ ..,
+        last @ V2Stmt::If {
+            then_body: test_body,
+            else_body: test_else,
+            ..
+        },
+    ] = body
+    else {
+        return None;
+    };
+    if !else_body.is_empty()
+        || !diverges(then_body)
+        || !test_else.is_empty()
+        || !matches!(test_body.as_slice(), [V2Stmt::Break { label: None, .. }])
+        || middle.iter().any(|s| span_of(s).is_none())
+    {
+        return None;
+    }
+    let open = t0 + 1;
+    if src.kind(open) != Some(&K::LBrace) {
+        return None;
+    }
+    let close = *src.pairs.get(&open)?;
+    // `if !S.step(&mut name) { E }`
+    if !src.is_ident(open + 1, "if") || src.kind(open + 2) != Some(&K::Bang) {
+        return None;
+    }
+    let (dot, step_close, arg) = step_at(src, open + 3)?;
+    if arg.as_deref() != Some(name.as_str()) {
+        return None;
+    }
+    let e_open = step_close + 1;
+    if src.kind(e_open) != Some(&K::LBrace) {
+        return None;
+    }
+    let e_close = *src.pairs.get(&e_open)?;
+    // `if T { break; }`, the loop's last statement.
+    let t_if = src.at(span_of(last)?)?;
+    if !src.is_ident(t_if, "if") || src.is_ident(t_if + 1, "let") {
+        return None;
+    }
+    let t_open = block_open(src, t_if + 1)?;
+    let t_close = *src.pairs.get(&t_open)?;
+    if t_close + 1 != close
+        || !src.is_ident(t_open + 1, "break")
+        || src.kind(t_open + 2) != Some(&K::Semicolon)
+        || t_open + 3 != t_close
+    {
+        return None;
+    }
+    // `E` runs inside the search's loop, holds no raw code and reads no handle; the
+    // statements and the test neither leave, nor write the handle or the cursor.
+    if names_in(src, e_open, e_close, name)
+        || (e_open..e_close).any(|k| matches!(src.kind(k), Some(K::RawBlock(_))))
+        || (e_open..e_close).any(|k| {
+            (src.is_ident(k, "break") || src.is_ident(k, "continue"))
+                && !matches!(src.kind(k + 1), Some(K::Label(_)))
+        })
+        || leaves_in(src, e_close + 1, t_open)
+        || writes_in(src, e_close + 1, t_open, name)
+        || names_in(src, e_close + 1, t_open, CURSOR)
+        || src.gap_has_comment(r0, close)
+    {
+        return None;
+    }
+    let text = src.text;
+    let tok = |k: usize| src.tokens[k].1.clone();
+    let chain = &text[tok(open + 3).start..tok(dot).start];
+    let test = text[tok(t_if + 1).start..tok(t_open).start].trim();
+    let closure = if middle.is_empty() {
+        test.to_owned()
+    } else {
+        format!(
+            "{{\n{}\n{test}\n}}",
+            text[tok(e_close + 1).start..tok(t_if).start].trim()
+        )
+    };
+    let leave = &text[tok(e_open).start..tok(e_close).end];
+    // The rest of the block, up to a `let` that declares the handle again.
+    let rest_of_block = match after.iter().find_map(|s| redeclares(src, s, name)) {
+        Some(at) => at,
+        None => block_close(src, close + 1)?,
+    };
+    let m = if writes_in(src, close + 1, rest_of_block, name) {
+        "mut "
+    } else {
+        ""
+    };
+    let indent = line_prefix(text, tok(r0).start);
+    if !indent.chars().all(|c| c == ' ') {
+        return None;
+    }
+    Some(FirstFind {
+        edits: vec![Rewrite {
+            range: tok(r0).start..tok(close).end,
+            text: format!(
+                "#[stack_obj]\n{indent}let Some({m}{name}) = {chain}.find(|{name}| {closure}) else {leave};"
+            ),
+        }],
+    })
+}
+
 /// Each site of `text` ([`site_at`]) spelled as `spelling` asks.
 pub(super) fn first_find_sites(text: &str, spelling: Spelling) -> Vec<FirstFind> {
     let Ok(ast) = sims_antics::v2::parser::parse_v2_file(text) else {
@@ -819,7 +970,7 @@ pub(super) fn unwrap_emptied_unsafe(text: String, at: &[usize]) -> String {
         if at.iter().any(|&p| (a.start..b.end).contains(&p))
             && text
                 .get(a.start..b.end)
-                .is_some_and(|t| t.contains(".first()"))
+                .is_some_and(|t| t.contains(".first()") || t.contains(".find(|"))
         {
             edits.extend(fix.edits.into_iter().map(|e| Rewrite {
                 range: e.start..e.end,
@@ -918,10 +1069,10 @@ pub(super) fn needless_some_mut(text: &str) -> Vec<Rewrite> {
             continue;
         };
         let first = (k + 7..value_end).any(|t| {
-            src.is_ident(t, "first")
-                && src.kind(t - 1) == Some(&K::Dot)
+            src.kind(t - 1) == Some(&K::Dot)
                 && src.kind(t + 1) == Some(&K::LParen)
-                && src.kind(t + 2) == Some(&K::RParen)
+                && (src.is_ident(t, "first") && src.kind(t + 2) == Some(&K::RParen)
+                    || src.is_ident(t, "find"))
         });
         let scope_end = if if_let {
             src.pairs.get(&value_end).copied()

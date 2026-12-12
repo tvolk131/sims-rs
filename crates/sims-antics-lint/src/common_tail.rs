@@ -27,15 +27,16 @@ impl FileLinter<'_> {
     /// (the rewrite is the fix).
     ///
     /// A one-line arm `pat => { T }` (v3.3 Wave 9E-1's layout) is read as its expanded layout
-    /// is, and left `pat => {}` (v3.4 Wave 10B-1).
+    /// is, and left `pat => {}` (v3.4 Wave 10B-1); so is a brace-less arm `pat => S,` (v3.4
+    /// Wave 10D-2), whose bare exit or assignment `S` is the statement `S;` and whose
+    /// expression is the arm's value (never hoisted).
     ///
     /// Left alone: a chain that does not start its line, a `T` that shares its line (other
     /// than a one-line arm's) or has a comment on the line above it, a `T` naming a binding a
     /// branch declares (`let`, a guard, a `match` arm's name: after the chain it would name
     /// another binding or none), a `let` (or any statement opening a block), a bare `return;`
-    /// at a body's tail (a `needless_return`), a branch other than a `match` arm or the last
-    /// `else` left with nothing (`if c {}` says nothing), and a `match` arm written without
-    /// braces.
+    /// at a body's tail (a `needless_return`), and a branch other than a `match` arm or the
+    /// last `else` left with nothing (`if c {}` says nothing).
     pub(super) fn hoist_common_tail(&mut self, s: &V2Stmt, tail: bool) {
         // Nothing moves within a guard's scope (`on_drop`, `try_lock`).
         if self.in_guard > 0 {
@@ -188,6 +189,11 @@ impl FileLinter<'_> {
         if at > 0 && matches!(&self.tokens[at - 1].kind, TokenKind::Ident(w) if w == "else") {
             return;
         }
+        // Nor is the chain a brace-less arm's (`pat =>` / `match ..`): the statement hoisted
+        // after it would be a second statement in an arm that takes one.
+        if at > 0 && self.tokens[at - 1].kind == TokenKind::FatArrow {
+            return;
+        }
         let pad = " ".repeat(start - line_start);
         let close = if is_match {
             self.head_brace(at)
@@ -237,6 +243,15 @@ impl FileLinter<'_> {
                     start: from - 1,
                     end: to + 1,
                     replacement: String::new(),
+                });
+                continue;
+            }
+            // A brace-less arm (`pat => S,`): `S,` is `{}`.
+            if is_match && self.source[..from].ends_with("=> ") {
+                edits.push(TextEdit {
+                    start: from,
+                    end: to + usize::from(self.source[to..].starts_with(',')),
+                    replacement: "{}".to_owned(),
                 });
                 continue;
             }
@@ -379,6 +394,9 @@ impl FileLinter<'_> {
             .map_or(self.source.len(), |n| at + n);
         let head = &self.source[from..at];
         let rest = &self.source[at..line_to];
+        if head.ends_with("=> ") {
+            return self.braceless_arm_line(st, at, from, head, rest);
+        }
         if !head.trim_end().ends_with("=> {") || !head.ends_with("{ ") {
             return None;
         }
@@ -402,6 +420,66 @@ impl FileLinter<'_> {
             return None;
         }
         Some((at, at + text.len(), text.to_owned()))
+    }
+
+    /// [`Self::arm_line`] for a brace-less arm `pat => S,` (or the last arm's `pat => S`, its
+    /// `}` on the next line): `S`'s span, and its text as a statement (`S;`) for a bare exit or
+    /// an assignment, or `S` itself for an expression (the arm's value). `at` is `S`'s offset,
+    /// `from` its line's, `head` the line up to `S` and `rest` the line from it.
+    fn braceless_arm_line(
+        &self,
+        st: &V2Stmt,
+        at: usize,
+        from: usize,
+        head: &str,
+        rest: &str,
+    ) -> Option<(usize, usize, String)> {
+        let text = match rest.strip_suffix(',') {
+            Some(text) => text,
+            None => {
+                let next = self.source.get(at + rest.len() + 1..)?.lines().next()?;
+                if !next.trim_start().starts_with('}') {
+                    return None;
+                }
+                rest
+            }
+        };
+        // `S` ends on its line: a `,` inside an argument list that goes on to the next
+        // line is no arm's end.
+        if text.is_empty()
+            || text != text.trim()
+            || text.ends_with(';')
+            || !closes_its_delimiters(text)
+            || !one_statement(text)
+            || code_has_brace(text)
+            || has_comment(head)
+            || has_comment(rest)
+        {
+            return None;
+        }
+        let above = self.source[..from.saturating_sub(1)]
+            .rsplit('\n')
+            .next()
+            .unwrap_or("");
+        if from > 0 && (has_comment(above) || above.contains("*/")) {
+            return None;
+        }
+        // An exit is the statement only as its keyword writes it: a bare value at a body's
+        // tail (`0 => false,`) is an implicit `return`, and `false;` is no statement.
+        let keyword = |k: &str| text == k || text.starts_with(&format!("{k} "));
+        let statement = match st {
+            V2Stmt::Expr { .. } => text.to_owned(),
+            V2Stmt::Assign { .. } => format!("{text};"),
+            V2Stmt::Return { .. } if keyword("return") => format!("{text};"),
+            V2Stmt::Break { .. } if keyword("break") => format!("{text};"),
+            V2Stmt::Continue { .. } if keyword("continue") => format!("{text};"),
+            V2Stmt::ReturnError {
+                via: ErrorExit::Panic,
+                ..
+            } if text.starts_with("panic!(") => format!("{text};"),
+            _ => return None,
+        };
+        Some((at, at + text.len(), statement))
     }
 
     /// The line `from..to` statement `st` starts after its indent and ends, with its text.
@@ -590,6 +668,34 @@ fn code_has_brace(text: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// Whether every `(`, `[` and `{` of `text` (outside its string literals) closes in it, and
+/// nothing closes that it does not open.
+fn closes_its_delimiters(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += usize::from(b[i] == b'\\') + 1;
+                }
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                let Some(d) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = d;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    depth == 0
 }
 
 fn one_statement(text: &str) -> bool {
