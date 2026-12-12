@@ -363,19 +363,17 @@ fn call_with_temps_outside_unsafe_is_refused() {
 }
 
 #[test]
-fn call_with_temps_takes_one_call_and_no_argument_word() {
+fn call_with_temps_takes_one_call_and_all_or_no_argument_words() {
     for (body, needle) in [
+        // Since v3.4 Wave 10D-1 the call names either none of the words or all of them
+        // (`v3_4_wave10d1_zerocopy_temp_calls_let_else_find`).
         (
             "        unsafe { call_with_temps!(self.snap(sim, 1)); }",
-            "names no argument word of its own",
-        ),
-        (
-            "        unsafe { call_with_temps!(self.snap(sim, temp[0], temp[1])); }",
-            "names no argument word of its own",
+            "names either none of",
         ),
         (
             "        unsafe { call_with_temps!(g::two(x)); }",
-            "names no argument word of its own",
+            "names either none of",
         ),
         (
             "        unsafe { call_with_temps!(self.poke(sim, temps)); }",

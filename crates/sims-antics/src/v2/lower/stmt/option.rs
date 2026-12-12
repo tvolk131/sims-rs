@@ -936,6 +936,9 @@ impl TreeLowerer<'_> {
         if crate::v2::cursor::spawn_find(receiver) {
             return Err(Error::at(span, crate::v2::cursor::SPAWN_USES));
         }
+        if crate::v2::cursor::set_find(receiver).is_some() {
+            return Err(Error::at(span, crate::v2::cursor::FIND_USES));
+        }
         if let Some(ty) = self.option_helper_some_type(receiver)? {
             return Ok(Some(ty));
         }

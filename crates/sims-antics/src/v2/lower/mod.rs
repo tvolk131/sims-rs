@@ -70,6 +70,7 @@ use self::air_tree::{AirTree, HeaderField, TreeHead};
 use self::ast_facts::*;
 pub(crate) use self::ast_facts::{
     node_moves_cursor_implicitly, pure_const_bool_lit, raw_moves_cursor, stmts_diverge_with,
+    stmts_exit_loop, stmts_exit_loop_unlabelled,
 };
 pub use self::ast_facts::{raw_defines_label, raw_jumps_by_number, stmts_mutate_or_borrow_ident};
 pub(crate) use self::builders::anim_step_cond;

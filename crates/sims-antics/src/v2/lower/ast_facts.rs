@@ -555,11 +555,11 @@ fn loop_body_breaks_unlabelled(stmts: &[V2Stmt]) -> bool {
 
 /// Whether `stmts` may `break` or `continue` the loop they sit in (nested loops own their
 /// unlabelled jumps), or leave through a labelled jump from any depth.
-pub(super) fn stmts_exit_loop(stmts: &[V2Stmt]) -> bool {
+pub(crate) fn stmts_exit_loop(stmts: &[V2Stmt]) -> bool {
     jumps_out_by_label(stmts) || stmts_exit_loop_unlabelled(stmts)
 }
 
-fn stmts_exit_loop_unlabelled(stmts: &[V2Stmt]) -> bool {
+pub(crate) fn stmts_exit_loop_unlabelled(stmts: &[V2Stmt]) -> bool {
     let stmts_exit_loop = stmts_exit_loop_unlabelled;
     stmts.iter().any(|s| match s {
         V2Stmt::Break { label: None, .. } | V2Stmt::Continue { label: None, .. } => true,
@@ -1680,12 +1680,12 @@ impl ExplicitStackOps {
 /// Whether the node `expr` itself (not its subexpressions) may move the cursor without
 /// assigning it, as [`ExplicitStackOps`] counts for a call that is not one of the object's
 /// trees or inline helpers (a tree runs in a frame of its own): a `SetToNext` step of the
-/// cursor (or a `SetToNext::..first()`, which starts the cursor's search and steps it),
-/// `CreateObject..spawn_into_stack()` (or a `CreateObject::new(..)..spawn()`, which is it
-/// once `crate::v2::cursor` rewrites it), Find Best Object, Find Best Interaction and
+/// cursor (or a `SetToNext::..first()` or `..find(..)`, which starts the cursor's search and
+/// steps it), `CreateObject..spawn_into_stack()` (or a `CreateObject::new(..)..spawn()`,
+/// which is it once `crate::v2::cursor` rewrites it), Find Best Object, Find Best Interaction and
 /// Make New Character. For cursor handles (`crate::v2::cursor`).
 pub(crate) fn node_moves_cursor_implicitly(expr: &V2Expr) -> bool {
-    if crate::v2::cursor::object_option(expr) {
+    if crate::v2::cursor::object_option(expr) || crate::v2::cursor::set_find(expr).is_some() {
         return true;
     }
     if let Some(chain) = extract_builder_chain(expr) {

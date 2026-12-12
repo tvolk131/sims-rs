@@ -342,7 +342,8 @@ impl Parser {
     }
 
     /// Under `#[stack_obj]` ([`Self::parse_stack_obj_first`]), spells `expr`, a method call
-    /// just read, [`crate::v2::cursor::FIRST_STACK_OBJ`] when it is `SetToNext::..first()`.
+    /// just read, [`crate::v2::cursor::FIRST_STACK_OBJ`] when it is `SetToNext::..first()`, and
+    /// [`crate::v2::cursor::FIND_STACK_OBJ`] when it is `SetToNext::..find(..)`.
     pub(super) fn pin_first_destination(&mut self, expr: &mut V2Expr) {
         let Some(count) = self.stack_obj_first.as_mut() else {
             return;
@@ -351,6 +352,11 @@ impl Parser {
             && let V2Expr::MethodCall { method, .. } = expr
         {
             crate::v2::cursor::FIRST_STACK_OBJ.clone_into(method);
+            *count += 1;
+        } else if crate::v2::cursor::set_find(expr).is_some_and(|(_, dest, _)| !dest)
+            && let V2Expr::MethodCall { method, .. } = expr
+        {
+            crate::v2::cursor::FIND_STACK_OBJ.clone_into(method);
             *count += 1;
         }
     }
