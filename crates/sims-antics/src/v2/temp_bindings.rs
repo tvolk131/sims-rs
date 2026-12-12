@@ -1055,6 +1055,23 @@ impl Effect {
             V2Expr::MethodCall {
                 span,
                 receiver,
+                method,
+                args,
+                type_args,
+            } if method == "on"
+                && type_args.is_empty()
+                && args.len() == 1
+                && crate::v2::cursor::targets_by_name(receiver) =>
+            {
+                // `P.on(o)` is `stack_obj = o;` before the statement holding `P`
+                // (`v2::cursor`): `o` is read before any call of it runs.
+                self.clobber = self.clobber.or(Some(*span));
+                self.expr(&args[0].value, name, late);
+                self.expr(receiver, name, late);
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
                 args,
                 ..
             } => {
