@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::footsteps::FootstepFloors;
+use sims_content::FloorCategories;
 
 /// Architecture surface prices (`Build.iff` + pattern catalogs) needed by
 /// `0x47b006` (`architecture_value`).
@@ -21,6 +22,32 @@ pub(crate) struct LotPrices {
 
 impl LotPrices {
     pub(crate) fn load(install: &Install, surfaces: &Surfaces) -> Self {
+        Self::read(install, surfaces, || {
+            FootstepFloors::load(install, &surfaces.floors)
+        })
+    }
+
+    /// [`LotPrices::load`] with the plug-in floor patterns' categories from
+    /// the scan that built `surfaces`
+    /// ([`sims_content::Surfaces::build_with_floor_categories_and_pool`]),
+    /// so they are not scanned again.
+    pub(crate) fn with_floor_plug_ins(
+        install: &Install,
+        surfaces: &Surfaces,
+        plug_ins: FloorCategories,
+    ) -> Self {
+        Self::read(install, surfaces, || {
+            FootstepFloors::with_plug_ins(install, plug_ins)
+        })
+    }
+
+    /// Reads `Build.iff`'s tables, then the floor categories
+    /// (`floor_categories`), in that order.
+    fn read(
+        install: &Install,
+        surfaces: &Surfaces,
+        floor_categories: impl FnOnce() -> FootstepFloors,
+    ) -> Self {
         let tables: BTreeMap<u16, StringTable> = install
             .file("GameData/Build.iff")
             .ok()
@@ -87,7 +114,7 @@ impl LotPrices {
             pool,
             floors,
             walls,
-            floor_categories: FootstepFloors::load(install, &surfaces.floors),
+            floor_categories: floor_categories(),
         }
     }
 

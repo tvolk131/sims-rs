@@ -208,7 +208,9 @@ pub struct PreloadedBoot<'a> {
     pub icon_frames: crate::Result<Option<BTreeMap<u16, i32>>>,
     pub wardrobe: sims_content::Wardrobe,
     pub ordered_wardrobe: Result<sims_content::ImportWardrobe, String>,
-    pub surfaces: sims_content::Result<Surfaces>,
+    /// The surface catalogs, with each listed floor pattern's category from
+    /// the same scan ([`Surfaces::build_with_floor_categories_and_pool`]).
+    pub surfaces: sims_content::Result<(Surfaces, sims_content::FloorCategories)>,
     pub default_character_name: String,
     pub view_centre: Option<[i8; 2]>,
 }

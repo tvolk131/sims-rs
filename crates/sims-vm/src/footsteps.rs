@@ -24,7 +24,9 @@
 use crate::fault::Trap;
 use crate::placement::{Cursor, off_lot};
 use crate::sounds::SoundEvent;
-use sims_content::{Install, SurfaceCatalog};
+#[cfg(doc)]
+use sims_content::Surfaces;
+use sims_content::{FloorCategories, Install, SurfaceCatalog};
 use sims_core::{Ext, F32};
 use sims_formats::iff::Iff;
 use sims_sim::World;
@@ -106,10 +108,23 @@ impl FootstepFloors {
         let builtin = builtin_floor_categories(install);
         let plug_ins = SurfaceCatalog::floors_with_categories(install)
             .ok()
-            .filter(|(scanned, _)| scanned == floors);
+            .filter(|(scanned, _)| scanned == floors)
+            .map(|(_, plug_ins)| plug_ins);
+        Self::from_parts(builtin, plug_ins)
+    }
+
+    /// [`FootstepFloors::load`] with the plug-in files' categories taken
+    /// from the scan that built the lot's floor catalog
+    /// ([`Surfaces::build_with_floor_categories_and_pool`]) instead of a
+    /// second scan. They are as the files were at that scan.
+    pub fn with_plug_ins(install: &Install, plug_ins: FloorCategories) -> Self {
+        Self::from_parts(builtin_floor_categories(install), Some(plug_ins))
+    }
+
+    fn from_parts(builtin: Option<FloorCategories>, plug_ins: Option<FloorCategories>) -> Self {
         let complete = builtin.is_some() && plug_ins.is_some();
         let mut categories = builtin.unwrap_or_default();
-        if let Some((_, plug_ins)) = plug_ins {
+        if let Some(plug_ins) = plug_ins {
             categories.extend(plug_ins);
         }
         Self {

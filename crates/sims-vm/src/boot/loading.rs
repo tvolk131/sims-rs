@@ -394,7 +394,7 @@ impl Lot {
             &pool,
         );
         let animations_res = Animations::load_with_pool(&install, &index, &pool);
-        let surfaces_res = Surfaces::build_with_pool(&install, &pool);
+        let surfaces_res = Surfaces::build_with_floor_categories_and_pool(&install, &pool);
 
         // The pack's own person types, resolved as a full boot resolves
         // them: a pack that stages a clean-room skeleton (and names it in
@@ -511,7 +511,8 @@ impl Lot {
                 },
             );
             let reg_handle = scope.spawn(|| AvatarRegistry::load_with_pool(&install, &pool));
-            let surf_handle = scope.spawn(|| Surfaces::build_with_pool(&install, &pool));
+            let surf_handle =
+                scope.spawn(|| Surfaces::build_with_floor_categories_and_pool(&install, &pool));
             let ward_handle = scope.spawn(|| match sims_content::Assets::scan(&install.root) {
                 Ok(assets) => sims_content::Wardrobe::load_with_pool(&assets, &pool),
                 Err(error) => sims_content::Wardrobe::unread(error),
@@ -675,6 +676,7 @@ impl Lot {
         world.crt_rng = crt;
         let mut load = LoadReport::default();
         let surfaces;
+        let floor_plug_ins;
         {
             let interpreter = Interpreter {
                 view_rotation,
@@ -781,7 +783,7 @@ impl Lot {
                 .version()
                 .ok_or("the house file has no HOUS 1 chunk, which holds its version")?;
             world.read_arrays(&file.arrays, version)?;
-            surfaces = surfaces_res?;
+            (surfaces, floor_plug_ins) = surfaces_res?;
             load.renumbered = world.renumber_surfaces(
                 file.floor_map.as_deref(),
                 file.wall_map.as_deref(),
@@ -954,7 +956,8 @@ impl Lot {
         };
         let (lot_name, lot_description) = read_lot_info(house, load.house, zoning);
         let fast = crate::program::ProgramFast::build(&program, &catalog);
-        let architecture_prices = crate::lifecycle::LotPrices::load(install, &surfaces);
+        let architecture_prices =
+            crate::lifecycle::LotPrices::with_floor_plug_ins(install, &surfaces, floor_plug_ins);
         Ok(Self {
             program,
             removed: Vec::new(),

@@ -16,8 +16,8 @@ use super::*;
 /// The cache holds what it read when it was loaded (the install's detected
 /// expansions, archives, index, catalog and linked base program), plus
 /// what it reads once when first needed (the ordered wardrobe, and the lot
-/// prices and floor categories from `GameData/Build.iff` and the floor
-/// files). Cached calls use those, and the `*_with_cache` travel
+/// prices and built-in floor categories from `GameData/Build.iff` and
+/// `GameData/floors.iff`). Cached calls use those, and the `*_with_cache` travel
 /// transitions check expansions against them. Other files a call reads,
 /// such as a destination's description, still come from disk at the time.
 /// Load the cache again after the install changes.
@@ -41,8 +41,11 @@ pub(super) struct VmInstallCacheInner {
     pub(super) icon_frames: Option<BTreeMap<u16, i32>>,
     pub(super) wardrobe: sims_content::Wardrobe,
     pub(super) surfaces: Surfaces,
-    /// [`LotPrices::load`] of `install` and `surfaces`, read at the first
-    /// lot entry ([`VmInstallCacheInner::prices`]).
+    /// Each plug-in floor pattern's category, from the scan that built
+    /// `surfaces`.
+    floor_plug_ins: sims_content::FloorCategories,
+    /// The lot prices of `install` and `surfaces`, read at the first lot
+    /// entry ([`VmInstallCacheInner::prices`]).
     prices: std::sync::OnceLock<LotPrices>,
     pub(super) tuning: Option<NeighborhoodTuning>,
     pub(super) default_character_name: String,
@@ -87,7 +90,10 @@ impl VmInstallCacheInner {
     /// lot entry and kept.
     pub(super) fn prices(&self) -> LotPrices {
         self.prices
-            .get_or_init(|| LotPrices::load(&self.install, &self.surfaces))
+            .get_or_init(|| {
+                let plug_ins = self.floor_plug_ins.clone();
+                LotPrices::with_floor_plug_ins(&self.install, &self.surfaces, plug_ins)
+            })
             .clone()
     }
 }
@@ -138,7 +144,8 @@ impl VmInstallCache {
             let animations_handle =
                 scope.spawn(|| Animations::load_with_pool(&install, &base_index, &pool));
             let registry_handle = scope.spawn(|| AvatarRegistry::load_with_pool(&install, &pool));
-            let surfaces_handle = scope.spawn(|| Surfaces::build_with_pool(&install, &pool));
+            let surfaces_handle =
+                scope.spawn(|| Surfaces::build_with_floor_categories_and_pool(&install, &pool));
             let icon_frames_handle = scope.spawn(|| crate::program::icon_frames(&install));
             let wardrobe_handle = scope.spawn(|| match sims_content::Assets::scan(&install.root) {
                 Ok(assets) => sims_content::Wardrobe::load_with_pool(&assets, &pool),
@@ -179,7 +186,8 @@ impl VmInstallCache {
         let base_program = program_res.ok();
         let animations = animations_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
         let avatar_registry = registry_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
-        let surfaces = surfaces_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        let (surfaces, floor_plug_ins) =
+            surfaces_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
         let icon_frames = icon_frames_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
 
         let base_person_types = base_catalog
@@ -212,6 +220,7 @@ impl VmInstallCache {
                 icon_frames,
                 wardrobe,
                 surfaces,
+                floor_plug_ins,
                 prices: std::sync::OnceLock::new(),
                 tuning,
                 default_character_name,
