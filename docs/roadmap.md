@@ -8091,7 +8091,8 @@ through their public interfaces only; the simulation never depends on it.
     - the day's `FAMh` record (#692);
     - the host's pause during the travel splash and exits' `StopAll`
       (#686, #688);
-    - `thumbnail.rs` (2,692 lines) and `expand.rs` (2,336).
+    - `thumbnail.rs` (2,692 lines) and `expand.rs` (2,336; Batch 79,
+      #983 split it).
 - **Done (Batch 56 — `sims-ui` `thumbnail.rs` Split, Visual Parity Pass 6, 1.91 VM & Game Cross-Crate / `sims-sim` & Audio / `sims-vm` Sweep Batches 1–3 / Game & Viewer / `sims-ui` Final / Host / Render, Sim & Core / Content & People / Formats & Render Parity Residuals, `.antics` v2.23 & v2.24, and Rustdoc Clean-Sweep Batches 1–3b, #700, #702–#719):**
   - **`sims-ui`'s `thumbnail.rs` split (#702, `6cd7d6cfa`,
     `docs/decisions/20261202-modularize-sims-ui-thumbnail.md`):** code
@@ -8331,7 +8332,8 @@ through their public interfaces only; the simulation never depends on it.
     refused, a type ID repeated with another GUID stays refused and a GUID
     repeated with another type ID is now refused.
   - **Follow-ups:** see Next and the ADRs' residuals. Among others:
-    - `shop.rs` (2,136 lines) and `expand.rs` (2,336);
+    - `shop.rs` (2,136 lines) and `expand.rs` (2,336; Batch 79, #983
+      split it);
     - the motive read's rounding and new objects' footprints, which would
       move the strict pins (#711);
     - the redraw-region history and the pointed object, for the ratchet
@@ -8345,7 +8347,8 @@ through their public interfaces only; the simulation never depends on it.
     - **Workspace modularization is complete** (#722). `crates/` holds
       815,838 lines of `.rs` across the 14 crates. The only file of 2,000
       lines or more is `sims-antics`' `v2/lower/object/expand.rs` (2,336,
-      the one function `lower_object_with`), which stays by decision. The
+      the one function `lower_object_with`), which stays by decision
+      (Batch 79, #983 split it). The
       next largest is `sims-game/src/neighborhood/mod.rs` (1,993).
     - **The 1.91 `unverified` sweep is complete** (#723). `sims-vm/src`
       holds no such marker. `grep -rni unverified crates/*/src` finds 7
@@ -14516,7 +14519,8 @@ through their public interfaces only; the simulation never depends on it.
       602 `#[ret(..)]` attributes); `extern` declarations keep one line.
       `format_v2_source_expanded` (one internal flag) keeps the old
       layout for the lift's six between-pass formatting calls; output
-      still leaves `ladder.rs` in the canonical layout.
+      still leaves `ladder.rs` in the canonical layout (Batch 79, #986
+      retires it from the lift, 10 calls → 0).
     - Lint: `cursor_handle`'s `line_insert` binds a read inside a
       one-line block; `common_tail`'s `own_line` reads a three-line
       one-statement `unsafe` block as the one-line form, so
@@ -14551,7 +14555,7 @@ through their public interfaces only; the simulation never depends on it.
       line, so on a one-line arm it loses its fix (it cannot empty `0 =>
       { return true; }`) and reports nothing when every arm is one line.
       No corpus or open-pack file hits it, since the lift reads the
-      expanded layout.
+      expanded layout (Batch 79: #986's lift reads the canonical one).
   - **Perf: boot reuses the surfaces scan's floor categories; pan and
     boot experiments recorded (#973, `8d6234c21`,
     `docs/decisions/20261211-pan-steady-and-boot-allocs-perf.md`):**
@@ -14905,8 +14909,202 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
     and the open-pack save slot key `open-pack:v8:` are unchanged across
     the batch.
+- **Done (Batch 79 — Roadmap Batch 78, `sims-antics` Split into Submodules, a Verifier Soundness Audit and a `sims-vm` Differential Fuzzer, and `.antics` v3.4 Waves 11A-2 and 11B-1: `me`'s Person Words in an Object's Own Tree, the Lift on the Canonical Layout, Captioned Effects and the Held-Back Words by Name, #982–#986):**
+  - **Roadmap Batch 78 (#982, `1c527195f`; no ADR):** the Batch 78 entry
+    above.
+  - **Batch-wide bounds:** the compiler waves (#983, #985) build
+    `v115-10d2` `beh` and `strict` and the open pack byte-identical to
+    their `main` (`.air`, IFF, WAV, `format_v2_source` and
+    `format_v2_source_expanded` hashes and the pack archive: 0 of 38,038
+    dump lines differ, each), and the verifier wave (#984) changes no
+    corpus file (both relifted trees byte-identical to `v115-10d2`, no
+    pin moved). The lift wave (#986) relifts all 1,191 objects
+    `v115-10d2` → `v116-11b1`, keeping behavioral at 26,206 / 26,206
+    proven (2,394 identical, 23,812 equivalent; 0 inconclusive, omitted
+    or different) and strict at 24,278 identical, 1,917 equivalent, 10
+    inconclusive, 1 omitted and 0 different; 0 behavioral
+    per-file idiom floor regressions and 1 accepted strict exception
+    (#986 §3.3, below); `check-corpus` on `beh`, `strict` and the open
+    pack at 0 failures, 0 unformatted files, 0 lint errors and 0 `lint
+    --fix` changes; and the open pack byte-identical, its 604 specs
+    passing, with 0 `verify` violations. `check-corpus` warnings on
+    `v115-10d2` are 6,935 behavioral and 8,353 strict (#984; #986 does
+    not report them). Lines: behavioral 779,410 → 779,243, strict
+    917,798 → 917,683. None of the five adds Rust `unsafe`.
+  - **`sims-antics` split into submodules (v3.4 Wave 11A-1, #983,
+    `e773b6bf0`,
+    `docs/decisions/20261212-antics-v3-4-wave11a1-modularize-sims-antics.md`):**
+    - A pure refactor of `crates/sims-antics/src/`: the 20 largest files
+      each become a root module plus children named after their job
+      (`v2/cursor.rs` 5,024 → 576 in 11 children,
+      `v2/lower/object/expand.rs` 2,602 → 221 in 13, `house.rs` 2,513 →
+      124, and 17 more). The root re-exports every moved item at its old
+      path, so every `pub` / `pub(crate)` path still resolves (among them
+      `SIM_PERSON_WORDS_UNLIFTED`, `WORLD_GLOBALS_UNLIFTED` and
+      `format_v2_source_expanded`); no field visibility is widened, and
+      moved `super::` paths name the old parent absolutely.
+    - Beyond moves: `lower_object_with` is a driver of about 180 lines
+      calling 13 phase helpers under `object/expand/` (its member-merge
+      and tree-id closures become `Merged::apply_members` and
+      `TreeIdAllocator::alloc_tree_id`; the order of checks, map inserts
+      and id allocation is unchanged); the `while`, `for`, assignment
+      and `return` arms of `lower_stmt_at` become `lower_*_stmt` methods;
+      `definite_init`'s nested fn items move to module level (they
+      capture nothing); and one `#[allow(clippy::too_many_arguments)]`
+      on a 7-argument function is removed (every other allowance was
+      checked with `#[expect]` and is still needed).
+    - Sizes: 170 → 244 files, 117,211 → 118,657 lines (module docs,
+      `use` lists, re-exports and split `impl` headers), largest file
+      5,024 → 1,502, files over 1,200 lines 26 → 6.
+      `v2/lower/mod.rs` (1,502) stays: it holds the lowering structs
+      whose private fields every lowering module reads.
+    - Checked: every original item found again token for token, every
+      string literal unchanged, 0 of 38,038 parity dump lines different.
+      One Sol review: 8 crate-internal paths restored by keeping their
+      items in the roots, 1 field made private again.
+    - **Reopens when** a file in the crate grows past about 1,600 lines.
+  - **`sims-antics-verify`: soundness audit against `sims-vm`; a
+    differential `sims-vm` fuzzer (v3.4 Wave 11C-1, #984, `92b3ec0ec`,
+    `docs/decisions/20261212-verify-soundness-audit-and-vm-diff-fuzzer.md`):**
+    - **Lockstep checker, 5 fixes:** a per-side scratch pointer
+      (`LockScratch`: entry, after an `Expression`, after a matched
+      primitive or call), so a silent step before an exit, primitive or
+      call is inconclusive; the same check at a matched `Expression`
+      whose right operand may fail (`scratch_differs_at_fault`, unless
+      both are sure reads: a literal, `temp[0..8]`, an in-frame parameter,
+      the stack object or a written in-frame local); no commuting or
+      folding of a comparison over an unwritten local; an assignment's
+      destination inside one frame only is a counterexample when both
+      right operands are sure reads, else inconclusive; and a local's
+      entry word is frame word `args + i`, as the VM lays it out.
+    - **Interaction lock prover, 7 fixes:** a failure model per
+      primitive (`primitive_may_trap_in_lock_prover` no longer ends in
+      `_ => false`; native failures decided by operands and state are
+      modelled, port `unsupported` / `invalid` paths are not, and Burn
+      and Find Location may always fail); Run Functional Tree resolves
+      its callback through the function table or the definition's own
+      words (`resolve_functional_tree`), a literal stack object may name
+      no object, and both edges are foreign code with temps forgotten;
+      Run Tree By Name mode 1 is inconclusive when the callee may write
+      its own attributes or depend on who runs it, and the lock-word scan
+      marks it dynamic; a foreign or global call forgets every temp; and
+      a private callee gets exactly `bhav_param_limit(callee)`
+      parameters. The lock-word scan and the sliced exploration follow
+      the same calls. 17 regression tests (`soundness_audit.rs`), each
+      failing with its fix turned off.
+    - **Fuzzer** (`tests/integration/vm_diff_fuzz`): seeded tree pairs
+      (one to three meant-to-keep rewrites, three times in five one
+      change that may not keep behavior) whose `Equivalent` verdicts run
+      through `sims-vm` from 12 starts, synchronously and as a thread over
+      6 turns; 200 seeds in about 0.7 s under `cargo test`
+      (`SIMS_VERIFY_FUZZ_SEEDS` / `SIMS_VERIFY_FUZZ_START` for sweeps).
+      Release sweeps: 146 false lockstep `Equivalent`s in seeds
+      0–29,999 before the fixes; 0 false verdicts and 0 one-sided runs
+      across all five checkers in 0–59,999 after (390 lockstep proofs
+      withdrawn in the first 30,000, 146 of them false). It does not
+      cover primitives other than Expression, Sleep and Random Number,
+      calls, differing argument counts, BCON, motive, person, slot and
+      neighbor operands, or event streams; the lock prover is unit-tested
+      only.
+    - Corpus unchanged (`v115-10d2`): every verdict and file as before,
+      so no corpus proof relied on the removed behavior (inferred from
+      the results, not counted per site).
+    - **Left:** the assumptions in §3.6 (foreign code neither fails nor
+      writes this object's lock words; a non-literal functional stack
+      object exists; Animate Sim's clip object and Go To Routing Slot's
+      slot taken as valid) and five rules known to be broader than
+      needed; the port gap of §5 (`sims-vm` refuses comparing half a
+      pointer in an unwritten local except against a literal zero, so the
+      behavioral checkers' `local[3] == 0` ≡ `local[3] == temp[0]` is not
+      counted false); and §6, the compiler's primitive table classing
+      Find Location as writing only its runner while the VM moves the
+      stack object (for a compiler wave).
+  - **`.antics` v3.4 Wave 11A-2: `me`'s person words in an object's own
+    tree; the ID word, `facing` and two compiler footguns (#985,
+    `d50726786`,
+    `docs/decisions/20261212-antics-v3-4-wave11a2-me-words-facing-id-footguns.md`):**
+    - Kept: in an object's own tree (no Sim binding, no `context =
+      inherit`, no lifecycle hook), `me.<person word>` (`visitor_kind`,
+      `gender_kind`, `effect_flags`, `age` and every other named word)
+      builds the same `my.person[N]` cell as `me.person[N]`, and a
+      comparison reads it in place. One site at a time: 156 behavioral
+      and 85 strict sites byte-identical, 0 other bytes; the other 17 per
+      mode are refused (16 in lifecycle hooks, where `self.<word>` is
+      the spelling and 6 behavioral hook sites build byte-identical that
+      way; 1 bit edit on the strict `PersonKind`). A tree a hook calls is
+      refused for either spelling, and a hook's own `me` keeps no person
+      names. `check-corpus` on the 528 files holding a `me.person[N]`
+      reports as on `main`; the lift does not write the names yet.
+    - Fixed: `drop_dead_stack_obj_stores` no longer drops `stack_obj :=
+      my.id` after a store that may change object data word 11 (`.id`,
+      or a `data[i]` index of `11`, `0x0b` or a non-literal); scripts
+      swap their ID around a relationship call. Byte-neutral.
+    - Fixed: `pack_locals` in a frame with no parameters moves no slot
+      live across a node that may yield into `local[0]` (Create New
+      Object Instance seeds it in a `Main` frame), keeps slot 0 in place
+      when it is so live, and keeps at least one frame word in a
+      yielding tree. Byte-neutral (nothing is packed); expression-only
+      trees pack as before.
+    - **Measured duds:** a writable `id` (the port's VM traps a store
+      that changes data word 11, as for `container`, so `id` stays
+      read-only and the raw `data[11]` store stays the spelling);
+      integer `facing` patterns (all 115 behavioral and 54 strict `match
+      <handle>.data[1]` sites already build byte-identical with
+      `Direction` patterns, so it is lift work; the `/= 2; *= 2` and
+      `+= K; %= 8` arithmetic passes through non-`Direction` values,
+      and typed turn or snap helpers are a possible follow-up); and
+      `RunTreeByName` mode 1 with `.args([..])` as a compile error (one
+      corpus file per mode uses it, faithful to the original, and the
+      explicit `temp[0]` spelling builds other bytes; a lint warning is
+      left to a lint wave). One independent review's findings fixed with
+      tests.
+  - **`.antics` v3.4 Wave 11B-1: the lift reads the canonical layout,
+    captioned effects keep their locals, held-back words by name (#986,
+    `518ae4668`,
+    `docs/decisions/20261212-antics-v3-4-wave11b1-lift-cleanup-captions-words.md`):**
+    - `format_v2_source_expanded` retired from the lift (10 calls → 0):
+      every pass after the first gated fixes reads the canonical layout,
+      and the line finders read both (`attributes_only`,
+      `unsafe_block`, `unsafe_pairs`, `sprite_runs`, tail, label-block,
+      mutex, unpin, let-scope and sprite-index finders). The per-file
+      floors found two more shapes: `guard_joins_after_first` retries a
+      run of three or more guards from its second guard (byte-checked,
+      behavioral proof), and a strict label-block guard whose test does
+      not negate stays while the guards before it are rewritten.
+    - Captions: `stmt_frame_locals` treats a captioned Special Effect as
+      reading any local, as the compiler and verifier already did
+      (#980), with a regression test.
+    - Held-back words written and proposed by the lint (the lift and
+      lint chain `SIM_PERSON_WORDS_UNLIFTED` and
+      `WORLD_GLOBALS_UNLIFTED`): `.effect_flags` 0 → 62 behavioral / 57
+      strict (typed `PersonEffects`; `person[74]` 64 → 2 / 64 → 7),
+      `world.tutorial` 0 → 14 / 7 (`global[26]` 14 → 0 / 14 → 7) and
+      `neighborhood.tutorial_house` 0 → 26 / 26 (`neighborhood.data[2]`
+      → 0); every site left sits in `raw { }`. A final byte-checked
+      `flag_methods` pass gives `.set` / `.clear` to flag words a late
+      pass names (2 files); 4 strict `#[pad4(..)]` statements keep
+      `.set_bit(..)`.
+    - `S.first().is_none()` drops the cursor-handle declaration it leaves
+      unused (one line, no comment, every mention in the site, no
+      overlap): 151 → 162 behavioral, 181 → 185 strict; `Object =
+      unsafe { stack_obj };` declarations 1,839 → 1,796 (−43) and 1,180
+      → 1,153 (−27). `unsafe {` 25,315 → 25,209 / 31,158 → 31,103.
+    - Accepted strict floor exception (§3.3): one file's `unsafe {`
+      count goes 34 → 35, as two raw blocks of about 17 lines become
+      three one-line `local[0]` stores (about 34 lines inside `unsafe` →
+      3).
+    - Lift source 56,414 → 56,899 lines outside `tests/`. One Sol
+      round's 8 findings fixed with tests (one, `let_sinks` reading only
+      the expanded layout, left: its sinks are byte-checked).
+    - **Left:** no new `let Some(x) = S.first() else` sites (no
+      byte-identical site reads the handle after the step); splitting
+      `polish.rs` / `late_forms.rs` (no lines saved).
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
+    and the open-pack save slot key `open-pack:v8:` are unchanged across
+    the batch.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–78):**
+  - **Closed parity waves (Batches 46–79):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -15288,6 +15486,23 @@ through their public interfaces only; the simulation never depends on it.
       finds), relifting all 1,191 objects v113-9d2 → v115-10d2
       (behavioral 782,909 → 779,410 lines) with behavioral parity held
       at 26,206 / 26,206 proven: all landed.
+    - **Batch 79:** `sims-antics`' 20 largest files split into
+      submodules, `lower_object_with` into a driver and 13 phase helpers
+      (#983: largest file 5,024 → 1,502 lines, 0 of 38,038 parity lines
+      different); the verifier audited 1-for-1 against `sims-vm`, with 5
+      lockstep and 7 lock-prover soundness bugs fixed and a seeded
+      differential `sims-vm` fuzzer (#984: 0 false verdicts in 60,000
+      seeds across all five checkers); and `.antics` v3.4's next waves:
+      `me.<person word>` in an object's own tree, an ID-word optimiser
+      fix and `pack_locals` keeping Create's `local[0]` seed free, with a
+      writable `id`, integer `facing` patterns and a mode-1 `.args`
+      error measured and dropped (#985: 156 behavioral and 85 strict
+      sites byte-identical), and the lift on the canonical layout
+      (`format_v2_source_expanded` 10 calls → 0), captioned Special
+      Effects keeping their locals and #980's three held-back words
+      written (#986), relifting all 1,191 objects v115-10d2 → v116-11b1
+      (behavioral 779,410 → 779,243 lines) with behavioral parity held
+      at 26,206 / 26,206 proven: all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -15489,11 +15704,14 @@ through their public interfaces only; the simulation never depends on it.
         and write the temps; partial stagings, #928); names for person
         words 9, 4 and 74 (advertisement scales and a mixed bit field,
         #927; Batch 78, #980, named only word 74's four engine-tested
-        bits, as `effect_flags`, held back from the lift); new `i16` names
+        bits, as `effect_flags`, held back from the lift; Batch 79, #986
+        writes it); new `i16` names
         for the raw arithmetic and bit-test sites of object `data[1]`
         (`facing`) and person `[65]` (`gender_kind`), whose strict enums
         refuse them by design (#927; #981 asks instead for integer
-        patterns on `facing` and `me.gender_kind` in the compiler);
+        patterns on `facing` and `me.gender_kind` in the compiler; Batch
+        79, #985: `me.gender_kind` builds, and integer `facing` patterns
+        are lift work, the typed patterns already building every site);
         names for dead
         operand bytes (Find Location's local without flag bit 0, written
         since Batch 74 as the unnamed `.pad(1, v)`, #945, #950; Create
@@ -15741,9 +15959,10 @@ through their public interfaces only; the simulation never depends on it.
         names for person words 9, 28, 35, 59, 66 and 74 and `global[31]`
         (#961; Batch 78, #978's audit found word 74's fixed bits worth a
         name, and #980 names them `effect_flags`, held back from the
-        lift); callee cursor-effect signatures (a call never moves its
-        caller's cursor) and an event-sink Animate for the trees with no
-        arguments (no parameter 0; it would need a dead-byte pad, #963);
+        lift; Batch 79, #986 writes it); callee cursor-effect signatures
+        (a call never moves its caller's cursor) and an event-sink
+        Animate for the trees with no arguments (no parameter 0; it would
+        need a dead-byte pad, #963);
         building every directory's table eagerly, a lazy table that is
         not kept, and decoding animations on a parallel map (#962).
       - **Compiler:** `.on(o)` in a `while` test (28 head-break loops per
@@ -15780,7 +15999,9 @@ through their public interfaces only; the simulation never depends on it.
         (#961; Batch 78, #981: a neighbor's `gender_kind` and
         `visitor_kind` are written, 54 behavioral and 53 strict sites;
         `facing` and `me.gender_kind` need compiler forms, and the
-        neighbor's word 58 is not its `age`, so it keeps its number).
+        neighbor's word 58 is not its `age`, so it keeps its number;
+        Batch 79, #985: `me.gender_kind` builds, and `facing` needs no
+        compiler form for its patterns, only lift work).
       - **Lint and floors:** `unused_label`'s fix on a labelled
         `while let` (#963; Batch 77, #969, closed); whether an or-pattern
         arm counts as the logic test it replaces, for the 4 `x == a || x
@@ -15884,21 +16105,37 @@ through their public interfaces only; the simulation never depends on it.
         (`SIM_PERSON_WORDS_UNLIFTED`'s `effect_flags`,
         `WORLD_GLOBALS_UNLIFTED`'s `tutorial`, and
         `neighborhood.tutorial_house`) into the main tables, write them,
-        relift and check the measured sites round-trip (#980 §3.1);
+        relift and check the measured sites round-trip (#980 §3.1; Batch
+        79, #986, closed for the lift and lint, which chain the held-back
+        tables: 62 / 57, 14 / 7 and 26 / 26 sites written byte-identical,
+        every one left in `raw { }`; moving the tables themselves is
+        queued below);
         `stmt_frame_locals` listing a captioned Special Effect as reading
-        any local, as it does Dialog and Action String (#980 §3.4); the
+        any local, as it does Dialog and Action String (#980 §3.4; Batch
+        79, #986, closed); the
         18 behavioral and 4 strict `let Some(x) = S.first() else` sites,
         which need a pass that also drops the unused handle declaration
-        (#981 §3.2); the opt-in zero-copy spelling for #977's
-        register-form calls, if zero-copy is to become the default
-        (#979 §3.1).
+        (#981 §3.2; Batch 79, #986, settled: no byte-identical site reads
+        the handle after the step, so the pass writes
+        `S.first().is_none()` and drops the declaration, 151 → 162 /
+        181 → 185, and no `let`-`else` site is added); the opt-in
+        zero-copy spelling for #977's register-form calls, if zero-copy
+        is to become the default (#979 §3.1).
       - **Compiler:** `me.visitor_kind` and `me.gender_kind`, a writable
         `id`, and integer patterns and arithmetic on `facing`, so #978's
         already-named words can be written (#981 §3.3: 15 / 6, 41 / 39,
-        41 / 38 and 280 / 197 sites); a named person word on `me` in the
-        trees that take none (24 behavioral `me.person[74]` sites, #980
-        §2.1); `pack_locals` modelling Create's `local[0]` seed of a
-        `Main` frame (no file uses `packed`, #980 §3.2); declared
+        41 / 38 and 280 / 197 sites; Batch 79, #985: the two `me` words
+        closed, a writable `id` settled as a dud because the port's VM
+        traps a store that changes word 11, and integer `facing`
+        patterns settled as lift work, the typed `Direction` patterns
+        already building byte-identical, with the arithmetic passing
+        through non-`Direction` values); a named person word on `me` in
+        the trees that take none (24 behavioral `me.person[74]` sites,
+        #980 §2.1; Batch 79, #985, closed: 156 behavioral and 85 strict
+        `me.<word>` sites build byte-identical outside lifecycle hooks);
+        `pack_locals` modelling Create's `local[0]` seed of a `Main`
+        frame (no file uses `packed`, #980 §3.2; Batch 79, #985,
+        closed); declared
         parameters on the `extern` globals that read their callers' temps
         (#977 §3.1).
       - **Compiler and lift (Track A):** `FindLocation`'s
@@ -15906,7 +16143,47 @@ through their public interfaces only; the simulation never depends on it.
         object; changing it moves the lift's receiver inference), and Run
         Tree By Name's mode 1, whose named tree reads the stack object's
         own temps, so `.args([..])` does not reach it (#976 §6; both
-        predate the wave).
+        predate the wave; Batch 79: #984 §6 confirms the Find Location
+        table gap from the verifier side, and #985 §3.3 keeps the mode-1
+        `.args` spelling, faithful to the original in one file per mode,
+        leaving a lint warning).
+    - **Queued from Batch 79's ADRs and PRs:**
+      - **Not to re-attempt (measured, unsound or not worth it):** a
+        writable `id` (the port's VM traps a store that changes object
+        data word 11, #985 §3.1); integer `match` patterns on `facing`
+        in the compiler (typed `Direction` patterns already build every
+        site, and relaxing the strict enum breaks the lint's trial fixes,
+        #985 §3.2); a compile error for Run Tree By Name mode 1 with
+        `.args([..])` (one faithful corpus file per mode, #985 §3.3);
+        treating every unlisted, movement or animation primitive as able
+        to fail in the lock prover (it broke real lock proofs across
+        Animate and Go To Routing Slot, #984 §3.1); splitting the lift's
+        `polish.rs` / `late_forms.rs` (no lines saved, #986 §3.2).
+      - **Lift:** write #985's `me.<person word>` names (156 behavioral
+        and 85 strict sites build byte-identical; the lift does not write
+        them yet, #985 §2.1) and the typed `Direction` patterns for the
+        115 behavioral and 54 strict `match <handle>.data[1]` sites
+        (#985 §3.2); typed helpers for `facing` arithmetic (a turn by
+        eighths, a cardinal snap), if wanted (#985 §3.2); `let_sinks`
+        reading one-line blocks (byte-checked, so it costs a sink, never
+        correctness, #986 §5).
+      - **Compiler:** move `SIM_PERSON_WORDS_UNLIFTED` and
+        `WORLD_GLOBALS_UNLIFTED` into the main tables now that the lift
+        and lint write their words (#986 chains them), and retire
+        `format_v2_source_expanded`, which no caller outside
+        `sims-antics`' own tests uses since #986; `FindLocation`'s
+        `prim_self_effect` (the verifier's §6 finding, #984).
+      - **Lint:** a warning for Run Tree By Name mode 1 with
+        `.args([..])`, whose staged temps the named tree does not see
+        when the stack object is another object (#985 §3.3).
+      - **Verifier:** the port gap at a literal-zero pointer compare
+        (`sims-vm` refuses comparing half a pointer in an unwritten local
+        except against a literal zero, so the behavioral checkers' call
+        on such pairs is not counted false, #984 §5); the five rules
+        known to be broader than needed and the assumptions written down
+        in #984 §3.6; and fuzzing beyond Expression, Sleep and Random
+        Number (calls, differing argument counts, BCON, motive, person,
+        slot and neighbor operands, the lock prover; #984 §4).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
@@ -15920,17 +16197,20 @@ through their public interfaces only; the simulation never depends on it.
       1,557 to 2,692 lines, and #702 split it (Batch 56). #708 then took
       `sims-ui`'s `shop.rs` from 1,906 to 2,136 lines, and #722 split it
       (Batch 57). With that the workspace modularization is complete: the
-      one file of 2,000 lines or more is `expand.rs`, a single function
-      (see the next item).
+      one file of 2,000 lines or more was `expand.rs`, a single function
+      (see the next item; Batch 79, #983 split it, and no `sims-antics`
+      file is over 1,502 lines).
     - **`sims-antics` modularization** (complete, Batches 54–55):
       `decompile.rs` (#675), `verify` (#676), the test runner and tests
       (#679), and the binary, `structure_lift`, `parser` and `lower` (#680)
       in Batch 54; the `v2` integration tests (#693), `v2/lint.rs` (#695),
       the five largest `v2/lower` files (#696), and `v2/parser.rs` and
       `v2/zero_temp.rs` (#697) in Batch 55. `v2/lower/object/expand.rs`
-      (2,336 lines) stays over 2,000: it holds the one function
-      `lower_object_with`, and splitting it is a code change with its own
-      review.
+      (2,336 lines then) stayed over 2,000 as the one function
+      `lower_object_with` until Batch 79's #983 split it (2,602 → 221,
+      with a driver of about 180 lines and 13 phase helpers) along with
+      the crate's 19 other largest files: the largest is now
+      `v2/lower/mod.rs` (1,502), and 6 files are over 1,200 lines.
     - **Live mode residuals (#645; parked by the 2026-12-07 triage):**
       Batch 54 closed Tab, Escape, Space
       and Shift (#669), pinned the tree-ID and primitive-ID check closures
