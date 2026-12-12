@@ -63,6 +63,10 @@ impl Slots {
         self
     }
 
+    fn join(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
+
     fn meet(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
     }
@@ -731,6 +735,11 @@ pub fn candidates(
 /// either layout (the engine does not clear a new frame), and such a slot keeps its
 /// number; what the packed tree leaves in the words it shares is frame storage, which the
 /// behavioral relation does not observe, as for any local numbering the compiler picks.
+/// In a frame with no parameters the tree may be an object's `Main`, whose word 0 Create New
+/// Object Instance writes while it waits at its first yield, and packing runs without the
+/// context that would tell: no slot live across a node that may yield ([`may_yield`]) moves
+/// into `local[0]`, slot 0 keeps it when so live, and a frame with a local keeps one when the
+/// tree may yield (v3.4 Wave 11A-2).
 pub(crate) fn pack_locals(
     bhav: &BhavChunk,
     packable: &[usize],
@@ -809,10 +818,33 @@ pub(crate) fn pack_locals(
             }
         }
     }
+    // With no parameters the tree may be an object's `Main`, whose `local[0]` Create New
+    // Object Instance (flags 0x02, 0x10) writes while the tree waits at a yield: a slot live
+    // across a node that may yield does not move into word 0, and slot 0 itself, when so
+    // live, keeps it (it may read what Create wrote).
+    let seeded = dims.0 == 0;
+    let mut yields = false;
+    let mut across_yield = Slots::NONE;
+    for (node, ins) in bhav.instructions.iter().enumerate() {
+        if seeded && may_yield(ins.opcode, &ins.operands) {
+            yields = true;
+            across_yield = across_yield.join(live_in[node]);
+            for (next, _) in edges(node) {
+                if let Some(next) = next {
+                    across_yield = across_yield.join(live_in[next]);
+                }
+            }
+        }
+    }
     let movable: Vec<usize> = packable
         .iter()
         .copied()
-        .filter(|&s| s < locals && !usage.fixed[s] && !random_dst.contains(&s))
+        .filter(|&s| {
+            s < locals
+                && !usage.fixed[s]
+                && !random_dst.contains(&s)
+                && !(s == 0 && across_yield.has(0))
+        })
         .collect();
     // A movable slot may take any word no other slot names: its own, another movable one's,
     // or a gap below the fixed words (no node reads or writes it, so the tree sees none of it).
@@ -829,6 +861,7 @@ pub(crate) fn pack_locals(
         let to = candidates
             .iter()
             .copied()
+            .filter(|&c| c != 0 || !across_yield.has(s))
             .find(|&c| placed.iter().all(|&o| map[o] != c || !interferes[s][o]))
             .unwrap_or(s);
         map[s] = to;
@@ -840,7 +873,10 @@ pub(crate) fn pack_locals(
         .map(|&s| map[s] + 1)
         .max()
         .unwrap_or(0)
-        .max(floor);
+        .max(floor)
+        // Create's seed needs the word: with neither a parameter nor a local it faults
+        // (`create.rs`), so a frame that had one keeps it.
+        .max(usize::from(yields && dims.1 > 0));
     let needed = u16::try_from(needed).map_err(|_| "too many locals")?;
     if map.iter().enumerate().all(|(i, &m)| i == m) {
         // Nothing moves; the frame may still shrink to the words a node names.
@@ -853,4 +889,16 @@ pub(crate) fn pack_locals(
         renamed(bhav, &map).ok_or("a primitive names a local the packing cannot follow")?;
     out.locals = needed;
     Ok(Some(out))
+}
+
+/// Whether built-in primitive or call `opcode` with `ops` may yield, ending the tree's turn: a
+/// call may, and so may every primitive but Expression and those the verifier lists as
+/// returning their result directly (`sims-antics-verify` `scratch_effect`).
+fn may_yield(opcode: u16, ops: &[u8; 8]) -> bool {
+    match opcode {
+        2 | 6 | 7 | 8 | 10 | 11 | 15 | 21 | 23 | 24 | 25 | 29 | 31 | 32 | 33 | 37 | 41 | 48
+        | 49 | 50 => false,
+        12 => u16::from_le_bytes([ops[2], ops[3]]) > 255,
+        _ => true,
+    }
 }

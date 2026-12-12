@@ -432,15 +432,15 @@ impl Board {{
         }
     }
 
-    /// In an object's own tree `me` is the object, which has no person words: the names
-    /// stay unknown there, and `me.person[N]` is the spelling.
+    /// In an object's own tree `me` is whichever object runs the frame, as `me.person[N]`
+    /// already says: since v3.4 Wave 11A-2 the names build the same `my.person[N]` words
+    /// there, and the capability check refuses either spelling a lifecycle hook reaches.
     #[test]
-    fn an_object_has_no_person_names() {
-        expect_err(
+    fn an_object_tree_s_me_names_its_runner_s_person_words() {
+        same(
             &actor_tree("&self", "if me.interest_travel == 3 { return; }"),
-            "unknown field 'me.interest_travel'",
+            &actor_tree("&self", "if me.person[46] == 3 { return; }"),
         );
-        assert!(try_compile(&actor_tree("&self", "if me.person[46] == 3 { return; }")).is_ok());
     }
 }
 

@@ -61,10 +61,12 @@ impl<'a> TreeLowerer<'a> {
                 {
                     self.definition_cell_in_place(bname)
                 }
-                // `stack_obj.<field>` is the stack object's own cell (no switch).
+                // `stack_obj.<field>` is the stack object's own cell (no switch), and a person
+                // word of an object tree's `me` its runner's `my.` cell.
                 V2Expr::Ident(_, bname) => {
                     (self.is_self_ident(bname) && self.self_stack_target() == "stack_obj")
                         || self.is_my_ident(bname)
+                        || (self.is_runner_me(bname) && lvalue::my_person_cell(field).is_some())
                         || self.is_bcon_table_ref(bname)
                         || bname == "stack_obj"
                 }
