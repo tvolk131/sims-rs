@@ -235,6 +235,15 @@ fn route_to_difference_on_an_infeasible_path_is_not_reported() {
 // Behavioral local renaming
 // ----------------------------------------------------------------------------
 
+/// Behavioral options for a tree known not to be an object's `Main`: Create New Object
+/// Instance may write `Main`'s `local[0]` at its first yield.
+fn not_main() -> LiveOptions {
+    LiveOptions {
+        allow_locals_from_zero: true,
+        ..behavioral()
+    }
+}
+
 /// Animate Sim (opcode 44) with flag 0x20: the event goes to `local[slot]`.
 fn animate(slot: u8) -> [u8; 8] {
     [1, 0, slot, 0, 0, 0x20, 0, 0]
@@ -259,7 +268,8 @@ fn animate_event_tree(slot: u8, locals: u16) -> BhavChunk {
 fn animate_event_local_in_another_slot_is_renamed_behaviorally() {
     let a = animate_event_tree(0, 4);
     let b = animate_event_tree(3, 4);
-    assert_equivalent(&live_with(&a, &b, &behavioral()));
+    // Not `Main`: Create may write Main's local[0] at its first yield.
+    assert_equivalent(&live_with(&a, &b, &not_main()));
     assert!(!matches!(live(&a, &b), EquivResult::Equivalent { .. }));
 }
 
@@ -281,7 +291,8 @@ fn write_before_read_locals_are_renamed_behaviorally() {
             ],
         )
     };
-    assert_equivalent(&live_with(&body(0, 1), &body(2, 0), &behavioral()));
+    // Not `Main`: Create may write Main's local[0] at its first yield.
+    assert_equivalent(&live_with(&body(0, 1), &body(2, 0), &not_main()));
 }
 
 /// A local read before anything writes it holds what an earlier frame (or Create New

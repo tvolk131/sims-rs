@@ -473,6 +473,10 @@ fn event_difference(
             (FrameVal::WholeFrame(..), FrameVal::WholeFrame(..)) => Difference::Possible(format!(
                 "{at}: an unmodeled primitive may read the frame and frame state differs"
             )),
+            (FrameVal::Locals(x), FrameVal::Locals(y)) => Difference::Possible(format!(
+                "{at} {}: the primitive's operands name locals differently (A {x:?} vs B {y:?})",
+                describe_kind(&a.kind, interner)
+            )),
             (FrameVal::CallArgs(x), FrameVal::CallArgs(y)) => Difference::Possible(format!(
                 "{at} {}: call arguments may differ (A {} vs B {})",
                 describe_kind(&a.kind, interner),

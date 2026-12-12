@@ -26,7 +26,13 @@ pub fn check_bhav_live_equivalent(
     // same values under different slot numbers may be renamed first (`super::rename`).
     // Only a proof counts: a renaming that does not prove the trees equivalent says
     // nothing about them.
-    if !opts.behavioral || !matches!(result, EquivResult::Inconclusive { .. }) {
+    // A tree with a node that reads or writes locals its operands do not name
+    // (`reads_unlisted_locals`) keeps its numbering.
+    if !opts.behavioral
+        || !matches!(result, EquivResult::Inconclusive { .. })
+        || reads_unlisted_locals(a, opts)
+        || reads_unlisted_locals(b, opts)
+    {
         return result;
     }
     for (renamed_a, renamed_b) in super::rename::candidates(a, ctx_a, b, ctx_b) {
@@ -112,6 +118,20 @@ fn check_as_written(
                 a.instructions.len(),
                 b.instructions.len()
             ),
+        };
+    }
+    // An object's `Main` sits at node 0 before it first runs, while its Init and other
+    // objects run, and Notify Stack Object out of Idle looks at that node: at a Sleep or
+    // Idle for Input it writes `param[0]`, or faults without one (`notify.rs`). So a tree
+    // that may be `Main` must agree on whether node 0 waits.
+    if may_be_main(opts)
+        && waits_for_notify(&a.instructions[0]) != waits_for_notify(&b.instructions[0])
+    {
+        return EquivResult::Inconclusive {
+            reason: "only one tree starts at a Sleep or Idle for Input, which Notify Stack \
+                     Object out of Idle may find before the tree first runs, if it is an \
+                     object's Main"
+                .into(),
         };
     }
     // Kind-4 trees can be entered at any node; the VM clamps the entry to the last

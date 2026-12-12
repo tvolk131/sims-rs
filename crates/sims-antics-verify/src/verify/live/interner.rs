@@ -105,6 +105,33 @@ pub(super) enum FrameVal {
     /// not indexed, the VM reads nothing else of them (`interpreter.rs:1539`,
     /// `entry_node`).
     CallArgs(Vec<Option<Val>>),
+    /// The locals a built-in primitive's renamable operands name, under the behavioral
+    /// relation (`Explorer::local_names`), in operand order. The event's operand bytes
+    /// for them are 0.
+    Locals(Vec<LocalName>),
+}
+
+/// What a primitive event records for a local one of its renamable operands names
+/// ([`FrameVal::Locals`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LocalName {
+    /// A local in the frame the primitive only reads; its frame reads show it
+    /// [`BY_VALUE`].
+    Read,
+    /// A local in the frame the primitive may write, first named by operand `k`; its
+    /// frame uses show it [`BY_VALUE`], and its new value is keyed by
+    /// [`renamed_write`]`(k)`.
+    Written(u8),
+    /// This local number, as written: outside the frame, or where an operand the
+    /// renaming does not follow may name it too.
+    Exact(i16),
+}
+
+/// The slot number a [`SymKey::FrameMaybe`] records for a local first named by
+/// renamable operand `k` ([`LocalName::Written`]). In-frame slot numbers are never
+/// negative, so it is never one of them.
+pub(super) fn renamed_write(k: u8) -> i16 {
+    i16::MIN + 1 + i16::from(k)
 }
 
 /// The local number a [`FrameVal::Read`] shows for a local a primitive acts on by value

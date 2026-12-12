@@ -75,6 +75,19 @@ pub(super) fn lockstep_traced(
     let mut pc_pair_visits: BTreeMap<(u8, u8), usize> = BTreeMap::new();
     let mut queue: VecDeque<(ProductState, Vec<TraceStep>)> = VecDeque::new();
 
+    // Notify Stack Object out of Idle may look at an object's `Main` at node 0 before it
+    // first runs (`live::check`'s matching rule).
+    if let (Some(first_a), Some(first_b)) = (a.instructions.first(), b.instructions.first())
+        && super::live::waits_for_notify(first_a) != super::live::waits_for_notify(first_b)
+    {
+        return EquivResult::Inconclusive {
+            reason: "only one tree starts at a Sleep or Idle for Input, which Notify Stack \
+                     Object out of Idle may find before the tree first runs, if it is an \
+                     object's Main"
+                .into(),
+        };
+    }
+    let mut word_0_may_join = false;
     let entry_count = if a.kind == 4 { a.instructions.len() } else { 1 };
     for entry_pc in 0..entry_count {
         let init = ProductState {
@@ -556,6 +569,34 @@ pub(super) fn lockstep_traced(
         let mut env_true_b = state.env_b.clone();
         let mut env_false_a = state.env_a.clone();
         let mut env_false_b = state.env_b.clone();
+        // While a node that may yield waits, others may write word 0 of the frame, before
+        // the node's own stores: Create New Object Instance into an object's `Main` after
+        // its first turn (`create.rs`, `factory.rs`), and Notify Stack Object out of Idle
+        // or a wake into `param[0]` at a Sleep or Idle for Input (`notify.rs`, `memory.rs`).
+        // The checker does not know which trees are `Main`, or whether the write happens.
+        // Where both sides hold the same value, both get the same unknown one. Where they
+        // differ, they keep their values, which is one run that may happen, so a
+        // counterexample still stands; but no proof does (`word_0_may_join`).
+        if super::live::may_yield(ins_a.opcode, &ins_a.operands) {
+            let word = |env: &LocalEnv| if env.arg_count > 0 { (9, 0) } else { (25, 0) };
+            let (wa, wb) = (word(&state.env_a), word(&state.env_b));
+            let same = wa == wb
+                && state.env_a.has_slot(wa.0, 0)
+                && state.env_a.read(wa.0, 0) == state.env_b.read(wb.0, 0);
+            if same {
+                let sym = interner.fresh_event();
+                for env in [
+                    &mut env_true_a,
+                    &mut env_true_b,
+                    &mut env_false_a,
+                    &mut env_false_b,
+                ] {
+                    env.write(wa.0, 0, sym);
+                }
+            } else if state.env_a.has_slot(wa.0, 0) || state.env_b.has_slot(wb.0, 0) {
+                word_0_may_join = true;
+            }
+        }
         match ins_a.opcode {
             0 => {
                 let p = word_i16(&ins_a.operands, 0);
@@ -618,7 +659,6 @@ pub(super) fn lockstep_traced(
             }
             _ => {}
         }
-
         let mut enqueue = |na: u8, nb: u8, ea: LocalEnv, eb: LocalEnv, branch: Option<bool>| {
             let next = ProductState {
                 pc_a: na,
@@ -662,6 +702,14 @@ pub(super) fn lockstep_traced(
         }
     }
 
+    if word_0_may_join {
+        return EquivResult::Inconclusive {
+            reason: "a node that may yield leaves word 0 of the frame different on the two \
+                     sides, and something else may write the same value into both while it \
+                     waits"
+                .into(),
+        };
+    }
     EquivResult::Equivalent {
         states_checked,
         paths_verified,
