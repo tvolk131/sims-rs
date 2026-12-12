@@ -54,12 +54,14 @@ impl<'a> Explorer<'a> {
     /// does not also write ([`primitive_frame_uses`]' destinations,
     /// [`primitive_frame_writes`]). The relation does not observe frame storage, and a
     /// primitive acts on such a local's value only, which nothing but the running tree
-    /// writes, also across a yield (Notify Out of Idle writes only parameters). So the
-    /// event records each one's value under [`BY_VALUE`], and its operand bytes as 0.
+    /// writes, also across a yield, except `local[0]` of a tree that may be an object's
+    /// `Main` ([`Self::yield_word`]), which is left out at a primitive that may yield. So
+    /// the event records each one's value under [`BY_VALUE`], and its operand bytes as 0.
     pub(super) fn value_read_locals(&self, opcode: u16, ops: &[u8; 8]) -> BTreeSet<i16> {
         if !self.opts.behavioral || opcode >= 256 {
             return BTreeSet::new();
         }
+        let volatile_local_0 = self.local_0_may_change_at(opcode, ops);
         let mut written: BTreeSet<i16> = primitive_frame_writes(opcode, ops)
             .into_iter()
             .filter(|&(scope, _)| scope == 25)
@@ -79,8 +81,166 @@ impl<'a> Explorer<'a> {
             .into_iter()
             .filter(|&(_, writes)| !writes)
             .map(|(pos, _)| pos.get(ops))
-            .filter(|idx| !written.contains(idx))
+            .filter(|idx| !written.contains(idx) && !(volatile_local_0 && *idx == 0))
             .collect()
+    }
+
+    /// How the event of built-in primitive `opcode` with `ops` shows the locals its
+    /// renamable operands name ([`local_operands`], and Animate's event local with flag
+    /// 0x20), under the behavioral relation, with the operands it covers; `None` when it
+    /// names none, or may read every local. `by_value` is [`Self::value_read_locals`];
+    /// operands spelled by `value_bytes` are generic operands the event already records by
+    /// value whatever scope spells them ([`Self::value_operands`]), so they are left out.
+    ///
+    /// The relation does not observe frame storage, and a built-in primitive acts on an
+    /// in-frame local only through its slot: what it reads there, and what it may store
+    /// there. So when no other operand names one of those slots (two renamings of the
+    /// operands must move every scope-25 frame use and write that names them, as
+    /// [`rename::renamed`] checks for a whole tree), the event need not record their
+    /// numbers, only:
+    ///
+    /// - each one's value before the primitive runs, in the frame reads, [`BY_VALUE`];
+    /// - which operands name the same slot as one the primitive may write
+    ///   ([`LocalName::Written`]), since then one may see the other's store; two reads of
+    ///   one slot see the same value as reads of two slots with that value;
+    /// - for a slot the primitive may write, its old value, which the new value's symbol
+    ///   records with the operand that first names it ([`renamed_write`]) instead of the
+    ///   slot.
+    ///
+    /// A local outside the frame keeps its number ([`LocalName::Exact`]): the VM traps or
+    /// reaches past the frame by an amount the number decides.
+    pub(super) fn local_names(
+        &self,
+        opcode: u16,
+        ops: &[u8; 8],
+        by_value: &BTreeSet<i16>,
+        value_bytes: &BTreeSet<usize>,
+    ) -> Option<(Vec<Pos>, Vec<LocalName>)> {
+        if !self.opts.behavioral || opcode >= 256 {
+            return None;
+        }
+        let positions: Vec<Pos> = renamable_local_positions(opcode, ops)
+            .into_iter()
+            .filter(|&pos| {
+                let (Pos::Word(at) | Pos::Byte(at) | Pos::SignedByte(at)) = pos;
+                !value_bytes.contains(&at)
+            })
+            .collect();
+        if positions.is_empty() {
+            return None;
+        }
+        let uses = primitive_frame_uses(opcode, ops);
+        if caption_reads_locals(opcode, ops)
+            || uses
+                .iter()
+                .any(|u| matches!(u, FrameUse::AllLocals(_) | FrameUse::WholeFrame))
+        {
+            return None;
+        }
+        let writes = primitive_frame_writes(opcode, ops);
+        let slots: Vec<i16> = positions.iter().map(|p| p.get(ops)).collect();
+        let in_frame = |idx: i16| idx >= 0 && (idx as usize) < self.locals;
+        let renamed: Vec<i16> = slots
+            .iter()
+            .copied()
+            .filter(|&idx| in_frame(idx))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        // Set To Next's word-0 read names `local[0]` by number in a frame with no
+        // parameters (`set_to_next_word0_local`).
+        let only_named_by_operands = !(self.set_to_next_word0_local(opcode, ops)
+            && renamed.contains(&0))
+            && [100, 110].into_iter().all(|base| {
+                only_renamable_operands_name(
+                    opcode, ops, &positions, &renamed, base, &uses, &writes,
+                )
+            });
+        let written: BTreeSet<i16> = uses
+            .iter()
+            .filter_map(|u| match *u {
+                FrameUse::Dst(25, idx, _) => Some(idx),
+                _ => None,
+            })
+            .chain(
+                writes
+                    .iter()
+                    .filter(|&&(scope, _)| scope == 25)
+                    .map(|&(_, idx)| idx),
+            )
+            .collect();
+        let volatile_local_0 = self.local_0_may_change_at(opcode, ops);
+        let names = slots
+            .iter()
+            .map(|&idx| {
+                if by_value.contains(&idx) {
+                    LocalName::Read
+                } else if !only_named_by_operands
+                    || !in_frame(idx)
+                    || (volatile_local_0 && idx == 0)
+                {
+                    LocalName::Exact(idx)
+                } else if written.contains(&idx) {
+                    let first = slots.iter().position(|&s| s == idx).expect("named");
+                    LocalName::Written(first as u8)
+                } else {
+                    LocalName::Read
+                }
+            })
+            .collect();
+        Some((positions, names))
+    }
+
+    /// Whether primitive `opcode` with `ops` is Set To Next mode 6 in a frame with no
+    /// parameters. Mode 6 compares against word 0 of frame storage, parameters followed by
+    /// locals (`set_to_next.rs`): `param[0]`, which [`primitive_frame_uses`] lists, or
+    /// with no parameters `local[0]`, which it does not.
+    pub(super) fn set_to_next_word0_local(&self, opcode: u16, ops: &[u8; 8]) -> bool {
+        opcode == 31 && ops[4] & 0x7F == 6 && self.args == 0
+    }
+
+    /// The frame word Create New Object Instance may write while this tree waits at a
+    /// yield, when the tree may be an object's `Main` ([`may_be_main`]): flags 0x02 and 0x10 write word 0 of the new object's bottom frame,
+    /// `param[0]` or with no parameters `local[0]`, after its first turn
+    /// (`factory.rs`, `create.rs`). A turn ends only at a yield or when `Main` returns,
+    /// since running out of budget faults. Its value depends on the creator, which both
+    /// runs share, so the word is havocked like any other frame write.
+    pub(super) fn yield_word(&self) -> Option<(u8, i16)> {
+        if !may_be_main(self.opts) {
+            None
+        } else if self.args > 0 {
+            Some((9, 0))
+        } else if self.locals > 0 {
+            Some((25, 0))
+        } else {
+            None
+        }
+    }
+
+    /// The frame words others may write while primitive or call `opcode` with `ops` runs,
+    /// which [`primitive_frame_writes`] does not list:
+    /// - Sleep and Idle for Input (0, 17): Notify Stack Object out of Idle clears the
+    ///   waiting frame's `param[0]` (`notify.rs`), and waking a sleeping object stores
+    ///   the time it had left there (`memory.rs`, `wake`), whichever parameter the
+    ///   operand names;
+    /// - anything that may yield ([`may_yield`]), in a tree that may be `Main`:
+    ///   [`Self::yield_word`].
+    pub(super) fn unlisted_frame_writes(&self, opcode: u16, ops: &[u8; 8]) -> Vec<(u8, i16)> {
+        let mut writes = Vec::new();
+        if matches!(opcode, 0 | 17) && self.args > 0 {
+            writes.push((9, 0));
+        }
+        if may_yield(opcode, ops) {
+            writes.extend(self.yield_word());
+        }
+        writes
+    }
+
+    /// Whether `local[0]` may change while primitive or call `opcode` with `ops` runs
+    /// ([`Self::yield_word`]): then a value it reads there after yielding may not be the
+    /// one it found, and the event keeps the slot's number.
+    pub(super) fn local_0_may_change_at(&self, opcode: u16, ops: &[u8; 8]) -> bool {
+        may_yield(opcode, ops) && self.yield_word() == Some((25, 0))
     }
 
     /// Whether `(scope, idx)` is one of the running object's person data words the
@@ -620,5 +780,169 @@ impl<'a> Explorer<'a> {
                 out.push(go(f, false));
             }
         }
+    }
+}
+
+/// Whether built-in primitive `opcode` with `ops` is Special Effect naming a caption
+/// (`ops[5]`, 1-based; 0 is none): the VM formats the caption's text when it shows the
+/// effect (`special_effect.rs`, `caption`), and the text's `$Local` tokens may read any
+/// local, which [`primitive_frame_uses`] does not list.
+pub(super) fn caption_reads_locals(opcode: u16, ops: &[u8; 8]) -> bool {
+    opcode == 35 && ops[5] != 0
+}
+
+/// Whether a tree checked with `opts` may be an object's `Main`: unless the behavioral
+/// relation's caller ruled it out (`allow_locals_from_zero`, which strict mode ignores).
+pub(super) fn may_be_main(opts: &LiveOptions) -> bool {
+    !(opts.behavioral && opts.allow_locals_from_zero)
+}
+
+/// Whether instruction `ins` waits where Notify Stack Object out of Idle or a wake looks
+/// for one (`notify.rs`, `memory.rs`): Sleep or Idle for Input, with the opcode's flag
+/// bit masked as they mask it.
+pub(crate) fn waits_for_notify(ins: &Instruction) -> bool {
+    matches!(ins.opcode & 0x7FFF, 0 | 17)
+}
+
+/// Whether primitive or call `opcode` with `ops` may yield. A call may; so may every
+/// built-in primitive but those that return their result directly ([`scratch_effect`]
+/// lists them).
+pub(crate) fn may_yield(opcode: u16, ops: &[u8; 8]) -> bool {
+    opcode >= 256 || scratch_effect(opcode, ops).is_none()
+}
+
+/// Whether some node of `bhav` reads or writes locals by number where
+/// [`primitive_frame_uses`] and [`primitive_frame_writes`] do not list them:
+/// - a Special Effect naming a caption ([`caption_reads_locals`]);
+/// - with no parameters, a Set To Next mode 6 (`Explorer::set_to_next_word0_local`);
+/// - with no parameters, in a tree that may be `Main` (`opts`), anything that may yield,
+///   while Create New Object Instance may write `local[0]` (`Explorer::yield_word`).
+///
+/// Renaming the whole tree's locals (`super::rename`) follows the operands that list,
+/// so it would move what those nodes read and write.
+pub(super) fn reads_unlisted_locals(bhav: &BhavChunk, opts: &LiveOptions) -> bool {
+    let (args, locals) = frame_dims(bhav);
+    let no_params = args == 0;
+    let local_0_written = no_params && locals > 0 && may_be_main(opts);
+    bhav.instructions.iter().any(|ins| {
+        let ops = &ins.operands;
+        caption_reads_locals(ins.opcode, ops)
+            || (no_params && ins.opcode == 31 && ops[4] & 0x7F == 6)
+            || (local_0_written && may_yield(ins.opcode, ops))
+    })
+}
+
+/// The operands of built-in primitive `opcode` with `ops` that hold a local's number
+/// the renaming follows: [`local_operands`], and Animate's event local with flag 0x20
+/// (`animate.rs:269`).
+pub(super) fn renamable_local_positions(opcode: u16, ops: &[u8; 8]) -> Vec<Pos> {
+    let mut positions: Vec<Pos> = local_operands(opcode, ops)
+        .into_iter()
+        .map(|(pos, _)| pos)
+        .collect();
+    if opcode == 44 && ops[5] & 0x20 != 0 {
+        positions.push(Pos::Byte(2));
+    }
+    positions
+}
+
+/// Whether moving the in-frame locals `renamed` to `base`, `base + 1`, ... at
+/// `positions` moves exactly the scope-25 frame uses and writes of the primitive that
+/// name them: then no other operand names one of them.
+fn only_renamable_operands_name(
+    opcode: u16,
+    ops: &[u8; 8],
+    positions: &[Pos],
+    renamed: &[i16],
+    base: i16,
+    uses: &[FrameUse],
+    writes: &[(u8, i16)],
+) -> bool {
+    let map = |idx: i16| {
+        renamed
+            .iter()
+            .position(|&s| s == idx)
+            .map_or(idx, |k| base + k as i16)
+    };
+    let mut moved = *ops;
+    for pos in positions {
+        let idx = pos.get(ops);
+        if renamed.contains(&idx) && pos.set(&mut moved, map(idx)).is_none() {
+            return false;
+        }
+    }
+    let expected: Vec<FrameUse> = uses
+        .iter()
+        .map(|&u| match u {
+            FrameUse::Read(25, idx, w) => FrameUse::Read(25, map(idx), w),
+            FrameUse::Dst(25, idx, w) => FrameUse::Dst(25, map(idx), w),
+            other => other,
+        })
+        .collect();
+    let expected_writes: Vec<(u8, i16)> = writes
+        .iter()
+        .map(|&(scope, idx)| {
+            if scope == 25 {
+                (scope, map(idx))
+            } else {
+                (scope, idx)
+            }
+        })
+        .collect();
+    primitive_frame_uses(opcode, &moved) == expected
+        && primitive_frame_writes(opcode, &moved) == expected_writes
+        && renamable_local_positions(opcode, &moved) == renamable_local_positions(opcode, ops)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Relationship (26) reading its object from `local[0]` (operand byte 3) and storing
+    /// into `local[0]` (operand word 6): both renamable operands name the slot.
+    const RELATIONSHIP: [u8; 8] = [0, 2, 0, 0, 25, 0, 0, 0];
+
+    #[test]
+    fn a_slot_only_renamable_operands_name_passes_the_check() {
+        let ops = RELATIONSHIP;
+        let positions = renamable_local_positions(26, &ops);
+        assert_eq!(positions.len(), 2);
+        let (uses, writes) = (
+            primitive_frame_uses(26, &ops),
+            primitive_frame_writes(26, &ops),
+        );
+        for base in [100, 110] {
+            assert!(only_renamable_operands_name(
+                26,
+                &ops,
+                &positions,
+                &[0],
+                base,
+                &uses,
+                &writes
+            ));
+        }
+    }
+
+    /// Guard against the operand tables drifting apart: when an operand the renaming
+    /// does not move (here, the destination left out of `positions`) names a renamed
+    /// slot, the slot keeps its number.
+    #[test]
+    fn a_slot_another_operand_names_fails_the_check() {
+        let ops = RELATIONSHIP;
+        let positions = &renamable_local_positions(26, &ops)[..1];
+        let (uses, writes) = (
+            primitive_frame_uses(26, &ops),
+            primitive_frame_writes(26, &ops),
+        );
+        assert!(!only_renamable_operands_name(
+            26,
+            &ops,
+            positions,
+            &[0],
+            100,
+            &uses,
+            &writes
+        ));
     }
 }

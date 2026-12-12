@@ -142,6 +142,34 @@ impl<'a> Explorer<'a> {
         if let Some(value_ops) = &value_ops {
             frame.extend(value_ops.iter().map(|v| FrameVal::Value(v.val)));
         }
+        // The locals renamable operands name, and which of them the event shows by value
+        // and keys writes to by operand instead of slot (`local_names`).
+        let value_bytes: BTreeSet<usize> = value_ops
+            .iter()
+            .flatten()
+            .flat_map(|v| v.bytes.iter().copied())
+            .collect();
+        let (renamable, local_names) =
+            match self.local_names(ins.opcode, ops, &by_value, &value_bytes) {
+                Some((positions, names)) => (positions, Some(names)),
+                None => (Vec::new(), None),
+            };
+        let mut shown_by_value = by_value.clone();
+        let mut renamed_writes: BTreeMap<i16, u8> = BTreeMap::new();
+        if let Some(names) = &local_names {
+            for (&pos, name) in renamable.iter().zip(names) {
+                match *name {
+                    LocalName::Read => {
+                        shown_by_value.insert(pos.get(ops));
+                    }
+                    LocalName::Written(k) => {
+                        shown_by_value.insert(pos.get(ops));
+                        renamed_writes.insert(pos.get(ops), k);
+                    }
+                    LocalName::Exact(_) => {}
+                }
+            }
+        }
         for frame_use in primitive_frame_uses(ins.opcode, ops) {
             match frame_use {
                 FrameUse::Read(scope, idx, _)
@@ -153,7 +181,7 @@ impl<'a> Explorer<'a> {
                     if matches!(scope, 9 | 25) {
                         let val = fit(scope, idx).map(|()| slot_val(&state, scope, idx));
                         let unwritten = val.is_ok() && scope == 25 && state.unwritten[idx as usize];
-                        let shown = if scope == 25 && by_value.contains(&idx) {
+                        let shown = if scope == 25 && shown_by_value.contains(&idx) {
                             BY_VALUE
                         } else {
                             idx
@@ -163,7 +191,12 @@ impl<'a> Explorer<'a> {
                 }
                 FrameUse::Dst(scope, idx, _) => {
                     if matches!(scope, 9 | 25) {
-                        frame.push(FrameVal::Dst(scope, idx, fit(scope, idx)));
+                        let shown = if scope == 25 && renamed_writes.contains_key(&idx) {
+                            BY_VALUE
+                        } else {
+                            idx
+                        };
+                        frame.push(FrameVal::Dst(scope, shown, fit(scope, idx)));
                         written.insert((scope, idx));
                     }
                 }
@@ -193,8 +226,27 @@ impl<'a> Explorer<'a> {
                 }
             }
         }
+        // With no parameters, Set To Next mode 6 reads `local[0]` where the frame-use
+        // table lists `param[0]` (`set_to_next_word0_local`): its value, by number.
+        if self.set_to_next_word0_local(ins.opcode, ops) {
+            let val = fit(25, 0).map(|()| slot_val(&state, 25, 0));
+            let unwritten = val.is_ok() && state.unwritten[0];
+            frame.push(FrameVal::Read(25, 0, val, unwritten));
+        }
+        // Special Effect naming a caption formats its text, which may read any local
+        // (`caption_reads_locals`); the frame-use table lists only the duration.
+        if caption_reads_locals(ins.opcode, ops) {
+            frame.push(FrameVal::AllLocals(
+                state.locals.clone(),
+                state.unwritten.clone(),
+            ));
+        }
         written.extend(primitive_frame_writes(ins.opcode, ops));
+        written.extend(self.unlisted_frame_writes(ins.opcode, ops));
         written.retain(|&(scope, idx)| in_frame(scope, idx));
+        if let Some(names) = local_names {
+            frame.push(FrameVal::Locals(names));
+        }
 
         // A primitive that cannot observe the scratch-pointer state does not record it
         // (`scratch_effect`); one that sets it first leaves its value at a fault too.
@@ -237,6 +289,7 @@ impl<'a> Explorer<'a> {
             (0xFF, 0xFF)
         };
 
+        let frame_has_locals = frame.iter().any(|f| matches!(f, FrameVal::Locals(_)));
         let prefix = self.record_with_temps(
             &state,
             EventKind::Primitive {
@@ -263,6 +316,12 @@ impl<'a> Explorer<'a> {
                             if by_value.contains(&pos.get(ops)) {
                                 let _ = pos.set(&mut operands, 0);
                             }
+                        }
+                    }
+                    // Reached through `FrameVal::Locals` instead (`local_names`).
+                    if frame_has_locals {
+                        for pos in &renamable {
+                            let _ = pos.set(&mut operands, 0);
                         }
                     }
                     operands
@@ -355,7 +414,13 @@ impl<'a> Explorer<'a> {
                     continue;
                 }
                 let old = slot_val(&s, scope, idx);
-                let new = interner.sym(SymKey::FrameMaybe(s.prefix, scope, idx, old));
+                // A local the event shows by value is keyed by the operand that first
+                // names it (`local_names`).
+                let key = match renamed_writes.get(&idx) {
+                    Some(&k) if scope == 25 => renamed_write(k),
+                    _ => idx,
+                };
+                let new = interner.sym(SymKey::FrameMaybe(s.prefix, scope, key, old));
                 match scope {
                     9 => s.params[idx as usize] = new,
                     _ => s.locals[idx as usize] = new,

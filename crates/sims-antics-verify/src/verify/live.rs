@@ -58,7 +58,7 @@
 //! The checker never reports `Equivalent` for trees it cannot fully explore within its
 //! bounds.
 
-use super::rename::local_operands;
+use super::rename::{Pos, local_operands};
 use super::replay::{self, Witness};
 use super::{
     EquivResult, FrameUse, TraceStep, canonicalize_primitive_operands,
@@ -103,12 +103,14 @@ use describe::{
     is_read_kind, same_shape, trace_steps,
 };
 use difference::first_difference;
-use interner::{BY_VALUE, EventKind, FrameVal, PrefixNode};
+use interner::{BY_VALUE, EventKind, FrameVal, LocalName, PrefixNode, renamed_write};
 pub use options::LiveOptions;
 use paths::{Exit, Loc, Step};
 use primitives::mk_op;
 use routes::{Difference, can_differ, decisive_difference};
 pub(super) use sims_antics::analysis::frames::{frame_dims, primitive_frame_writes};
+use state::{caption_reads_locals, may_be_main, reads_unlisted_locals};
+pub(super) use state::{may_yield, waits_for_notify};
 pub use values::params_written_first;
 use values::{
     Cell, DistanceFrom, RandomRange, Scratch, SymKey, Val, epoch_key, scope_reads_stack_obj,
