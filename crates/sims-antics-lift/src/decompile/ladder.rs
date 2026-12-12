@@ -858,7 +858,7 @@ pub(super) fn finish_finalize_lift(
         let text = model.final_gated_fixes(text, &recompiled);
         let text = model.late_lint_fixes(text, &recompiled);
         let text = model.allow_kept_negations(text);
-        model.drop_stale_negation_allows(text)
+        model.drop_stale_negation_allows(text, &recompiled)
     };
     // Each search for the first object of a kind (`let mut obj: Object = 0;` and the step
     // after it) as `SetToNext::X(..).first()` (v3.3 Wave 7G-2): after every pass that writes
@@ -925,7 +925,11 @@ pub(super) fn finish_finalize_lift(
             (text, recompiled, checks)
         };
         let text = model.allow_kept_negations(text);
-        (model.drop_stale_negation_allows(text), recompiled, checks)
+        (
+            model.drop_stale_negation_allows(text, &recompiled),
+            recompiled,
+            checks,
+        )
     };
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
