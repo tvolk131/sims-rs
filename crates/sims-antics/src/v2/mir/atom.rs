@@ -310,10 +310,10 @@ impl Opnd {
         }
     }
 
-    /// A raw operand's spelling runs a text-formatting primitive ([`super::formats_text`]); no
-    /// typed spelling does.
-    fn formats_text(&self) -> bool {
-        matches!(self, Opnd::Raw(text) if super::formats_text(text))
+    /// A raw operand's spelling runs a text-formatting primitive ([`super::formats_text`]),
+    /// counting a Special Effect caption only when `captions`; no typed spelling does.
+    fn formats_text_with(&self, captions: bool) -> bool {
+        matches!(self, Opnd::Raw(text) if super::formats_text_with(text, captions))
     }
 }
 
@@ -703,11 +703,49 @@ impl Call {
         changed.then_some(call)
     }
 
-    /// It is a text-formatting primitive (`dialog`, `action_string`), or a raw argument runs
-    /// one.
-    fn formats_text(&self) -> bool {
+    /// It is a text-formatting primitive (`dialog`, `action_string`, and when `captions` a
+    /// `special_effect` showing a caption), or a raw argument runs one.
+    fn formats_text_with(&self, captions: bool) -> bool {
         matches!(&*self.name, "dialog" | "action_string")
-            || self.operands().any(|(_, arg)| arg.formats_text())
+            || (captions && self.shows_caption())
+            || self
+                .operands()
+                .any(|(_, arg)| arg.formats_text_with(captions))
+    }
+
+    /// It is a `special_effect` whose `str_index` (or `string`) is not literally 0: the VM
+    /// formats that caption's text when it shows the effect (`special_effect.rs`, `caption`),
+    /// and its `$Local` tokens may read any local. With no `str_index` the effect shows none.
+    fn shows_caption(&self) -> bool {
+        &*self.name == "special_effect"
+            && self
+                .keyed
+                .iter()
+                .find(|(k, _)| matches!(&**k, "str_index" | "string"))
+                .is_some_and(|(_, v)| v.literal() != Some(0))
+    }
+
+    /// Whether the `special_effect(..)` call starting `text` (its arguments ending at the
+    /// matching `)`) shows a caption ([`Call::shows_caption`]); a spelling that does not read as
+    /// a call may.
+    pub(crate) fn special_effect_shows_caption(text: &str) -> bool {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (at, c) in text.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(at + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        end.and_then(|end| Self::read_loose(&text[..end]))
+            .is_none_or(|call| call.shows_caption())
     }
 
     /// The call `text` spells however it is spaced (`random(x,5)`, `flags:4`), as `.air` lexes
@@ -1030,12 +1068,21 @@ impl Inst {
 
     /// It runs a primitive that formats text ([`super::formats_text`] of its spelling).
     pub(crate) fn formats_text(&self) -> bool {
+        self.formats_text_with(true)
+    }
+
+    /// [`Inst::formats_text`], counting a Special Effect caption only when `captions`.
+    pub(crate) fn formats_text_with(&self, captions: bool) -> bool {
         match &self.0.form {
-            InstForm::Let { init, .. } => init.as_ref().is_some_and(Opnd::formats_text),
-            InstForm::Assign { lhs, rhs, .. } => lhs.formats_text() || rhs.formats_text(),
+            InstForm::Let { init, .. } => {
+                init.as_ref().is_some_and(|o| o.formats_text_with(captions))
+            }
+            InstForm::Assign { lhs, rhs, .. } => {
+                lhs.formats_text_with(captions) || rhs.formats_text_with(captions)
+            }
             InstForm::Return(_) | InstForm::Break(_) | InstForm::Continue(_) => false,
-            InstForm::Call(call) => call.formats_text(),
-            InstForm::Text(t) => super::formats_text(t.text()),
+            InstForm::Call(call) => call.formats_text_with(captions),
+            InstForm::Text(t) => super::formats_text_with(t.text(), captions),
         }
     }
 
@@ -1334,10 +1381,17 @@ impl Cond {
 
     /// It runs a primitive that formats text, as [`Inst::formats_text`] asks.
     pub(crate) fn formats_text(&self) -> bool {
+        self.formats_text_with(true)
+    }
+
+    /// [`Cond::formats_text`], counting a Special Effect caption only when `captions`.
+    pub(crate) fn formats_text_with(&self, captions: bool) -> bool {
         match &self.0.form {
-            CondForm::Compare { lhs, rhs, .. } => lhs.formats_text() || rhs.formats_text(),
-            CondForm::Call { call, .. } => call.formats_text(),
-            CondForm::Text(t) => super::formats_text(t.text()),
+            CondForm::Compare { lhs, rhs, .. } => {
+                lhs.formats_text_with(captions) || rhs.formats_text_with(captions)
+            }
+            CondForm::Call { call, .. } => call.formats_text_with(captions),
+            CondForm::Text(t) => super::formats_text_with(t.text(), captions),
         }
     }
 

@@ -145,6 +145,27 @@ pub enum Expansions {
     Magic = 8,
 }
 
+// Person data word 74 (`sim.effect_flags`): how the person is drawn and heard. Only the bits
+// the engine tests are named. Writing the word at all, any bit, releases the cached portraits
+// of the running object's definition when that definition has portraits (`sims-vm`
+// `memory.rs`, 0x4538fd): the runner's, not the written person's.
+#[bitflags]
+pub enum PersonEffects {
+    // The pale tint over the model and the bob over the head (`sims-people` `tint.rs`, flag
+    // `b`). It also hides the date and star markers over the head (`bob.rs` `drawn_over`).
+    // With `GreenTint`, a new person of the type rebuilds its portrait (`sims-vm`
+    // `primitives/create.rs`, 0x44e6b6).
+    PaleTint = 1,
+    // The green tint over the model and the bob (`tint.rs`, flag `c`).
+    GreenTint = 2,
+    // The sound query's voice field reads 1000, not the person's kind (`sims-audio`
+    // `sources.rs`, field 0 of 0x570e61).
+    OtherVoice = 3,
+    // No footsteps (`sims-vm` `footsteps.rs` `SILENCED`, 0x5916f7); the voice field reads 1000
+    // too, as for `OtherVoice`.
+    SilentFootsteps = 4,
+}
+
 // Person data word 37 (`sim.route_side`): the side of an object or seat a route chose
 // (clockwise eighths of a turn relative to the object's facing; `sims-vm` `routing/slot.rs`,
 // `primitives/go_to_slot.rs`).

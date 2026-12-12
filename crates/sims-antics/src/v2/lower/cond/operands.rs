@@ -50,6 +50,8 @@ impl<'a> TreeLowerer<'a> {
                     false
                 }
             }
+            // `neighborhood.tutorial_house` is `neighborhood.data[N]`'s one operand.
+            V2Expr::Field { .. } if self.neighborhood_named_word(expr).is_some() => true,
             V2Expr::Field { base, field, .. } => match base.as_ref() {
                 // A definition cell is read in place only on the stack object.
                 V2Expr::Ident(_, bname)

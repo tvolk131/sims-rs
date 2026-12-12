@@ -13,13 +13,17 @@ pub enum FrameUse {
     Read(u8, i16, &'static str),
     /// Writes (or bounds-checks as a destination) `(scope, idx)`; scope 22 reads `param[idx]`.
     Dst(u8, i16, &'static str),
-    /// Text formatting may read any frame local (`Dialog` / `ActionString` `$Local` tokens).
+    /// Text formatting may read any frame local (`Dialog` / `ActionString` `$Local` tokens, and
+    /// a `SpecialEffect` caption's).
     AllLocals(&'static str),
     /// Unmodeled primitive: every frame-private slot may be read.
     WholeFrame,
 }
 
-/// Lists the frame-private operands primitive `opcode` reads or writes.
+/// Lists the frame-private operands primitive `opcode` reads or writes, whatever the frame.
+///
+/// Set To Next mode 6 reads frame word 0: `param[0]`, or `local[0]` in a frame with no
+/// parameters. Both are listed; [`primitive_frame_uses_in`] drops the one the frame rules out.
 pub fn primitive_frame_uses(opcode: u16, ops: &[u8; 8]) -> Vec<FrameUse> {
     let mut uses = Vec::new();
     match opcode {
@@ -204,6 +208,7 @@ pub fn primitive_frame_uses(opcode: u16, ops: &[u8; 8]) -> Vec<FrameUse> {
             let base = ops[4] & 0x7F;
             if base == 6 {
                 uses.push(FrameUse::Read(9, 0, "SetToNext param[0]"));
+                uses.push(FrameUse::Read(25, 0, SET_TO_NEXT_WORD0_LOCAL));
             } else if base == 9 {
                 uses.push(FrameUse::Read(25, i16::from(ops[6]), "SetToNext local"));
             }
@@ -225,6 +230,12 @@ pub fn primitive_frame_uses(opcode: u16, ops: &[u8; 8]) -> Vec<FrameUse> {
                     word_i16(ops, 0),
                     "SpecialEffect duration local",
                 ));
+            }
+            // A caption (entry `ops[5]` of the tree's captions, 1-based; 0 is none) is formatted
+            // when the effect shows, after the duration is read (`special_effect.rs`,
+            // `caption`), and its text's `$Local` tokens may read any local.
+            if ops[5] != 0 {
+                uses.push(FrameUse::AllLocals("SpecialEffect caption"));
             }
         }
         36 | 50 => {
@@ -308,6 +319,24 @@ pub fn primitive_frame_uses(opcode: u16, ops: &[u8; 8]) -> Vec<FrameUse> {
         id if id >= 256 => {}
         // Conservative soundness guard for any unmodeled primitive opcode.
         _ => uses.push(FrameUse::WholeFrame),
+    }
+    uses
+}
+
+/// What [`primitive_frame_uses`] calls Set To Next mode 6's read of `local[0]`: frame word 0 in a
+/// frame with no parameters. The slot is fixed by the frame, not by an operand.
+pub const SET_TO_NEXT_WORD0_LOCAL: &str = "SetToNext word 0 local[0]";
+
+/// [`primitive_frame_uses`] in a frame with `args` parameters. Mode 6 of Set To Next compares
+/// against word 0 of frame storage, parameters followed by locals (`set_to_next.rs`): with a
+/// parameter that word is `param[0]`, and its `local[0]` read
+/// ([`SET_TO_NEXT_WORD0_LOCAL`]) is dropped. With none it is `local[0]`; the `param[0]` read
+/// stays listed, outside such a frame, as the table's reads of parameters a frame does not
+/// have always are.
+pub fn primitive_frame_uses_in(opcode: u16, ops: &[u8; 8], args: usize) -> Vec<FrameUse> {
+    let mut uses = primitive_frame_uses(opcode, ops);
+    if args > 0 {
+        uses.retain(|u| *u != FrameUse::Read(25, 0, SET_TO_NEXT_WORD0_LOCAL));
     }
     uses
 }

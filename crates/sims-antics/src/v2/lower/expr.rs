@@ -777,6 +777,11 @@ impl<'a> TreeLowerer<'a> {
                 })?;
                 self.read_lvalue(&lval)
             }
+            // `neighborhood.tutorial_house`: a named word of the neighborhood's data, read as
+            // `neighborhood.data[N]` is.
+            V2Expr::Field { .. } if let Some(n) = self.neighborhood_named_word(expr) => {
+                Ok((format!("scope(34, {n})"), ValueType::I16))
+            }
             V2Expr::Field { span, base, field } => {
                 if let Some(r) = self.bcon_field_ref(expr) {
                     return Ok((r?.0, ValueType::I16));

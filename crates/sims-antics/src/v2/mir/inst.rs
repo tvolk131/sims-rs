@@ -279,28 +279,43 @@ pub(crate) fn plain_store(line: &str) -> Option<(&str, &str, bool)> {
 // Liveness and coalescing
 // ---------------------------------------------------------------------------
 
-/// Whether a tree body runs a primitive that formats text (see [`formats_text`]).
-pub(crate) fn events_format_text(events: &[Event]) -> bool {
+/// Whether a tree body runs a primitive that formats text (see [`formats_text`]), counting a
+/// Special Effect caption only when `captions`: when the object's caption table may name a frame
+/// word.
+pub(crate) fn events_format_text(events: &[Event], captions: bool) -> bool {
     events.iter().any(|e| match e {
-        Event::Inst(l) => l.formats_text(),
-        Event::If(c) | Event::ElseIf(c) | Event::While { cond: Some(c), .. } => c.formats_text(),
-        Event::Raw(region) => region.lines().any(formats_text),
+        Event::Inst(l) => l.formats_text_with(captions),
+        Event::If(c) | Event::ElseIf(c) | Event::While { cond: Some(c), .. } => {
+            c.formats_text_with(captions)
+        }
+        Event::Raw(region) => region.lines().any(|l| formats_text_with(l, captions)),
         Event::Else | Event::End | Event::While { cond: None, .. } | Event::Block(_) => false,
     })
 }
 
-/// Whether `text` runs a primitive that formats text (Dialog, Action String), which reads frame
-/// locals by number through `$Local:N`, `$TimeLocal:N` and similar tokens.
+/// Whether `text` runs a primitive that formats text (Dialog, Action String, a Special Effect
+/// showing a caption), which reads frame locals by number through `$Local:N`, `$TimeLocal:N`
+/// and similar tokens.
 pub(crate) fn formats_text(text: &str) -> bool {
+    formats_text_with(text, true)
+}
+
+/// [`formats_text`], counting a Special Effect caption only when `captions`.
+pub(crate) fn formats_text_with(text: &str, captions: bool) -> bool {
     let stripped = strip_strings(text);
-    ["dialog(", "action_string("].iter().any(|prim| {
-        stripped.match_indices(prim).any(|(at, _)| {
-            !stripped[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    ["dialog(", "action_string(", "special_effect("]
+        .iter()
+        .any(|prim| {
+            stripped.match_indices(prim).any(|(at, _)| {
+                !stripped[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+                    && (*prim != "special_effect("
+                        || (captions
+                            && super::atom::Call::special_effect_shows_caption(&stripped[at..])))
+            })
         })
-    })
 }
 
 pub(crate) fn nodes_format_text(nodes: &[Stmt]) -> bool {
