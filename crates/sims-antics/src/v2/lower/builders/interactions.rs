@@ -22,6 +22,10 @@ impl<'a> TreeLowerer<'a> {
                 crate::v2::cursor::FIRST_USES,
             ));
         }
+        let find = |m: &str| m == crate::v2::cursor::FIND || m == crate::v2::cursor::FIND_STACK_OBJ;
+        if find(chain.terminal) || chain.modifiers.iter().any(|(m, ..)| find(m)) {
+            return Err(Error::at(chain.terminal_span, crate::v2::cursor::FIND_USES));
+        }
         if chain.terminal != "step" {
             return Err(Error::at(
                 chain.terminal_span,

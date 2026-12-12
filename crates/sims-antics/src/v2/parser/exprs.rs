@@ -318,6 +318,7 @@ impl Parser {
                                 type_args: Vec::new(),
                                 args,
                             };
+                            self.take_find_test_tail(&expr)?;
                             self.pin_first_destination(&mut expr);
                         }
                     } else if matches!(&expr, V2Expr::Ident(_, w) if w == "world") {
@@ -480,6 +481,33 @@ impl Parser {
         Ok(args)
     }
 
+    /// `SetToNext::..find(|o| { ..; test })`: the closure's block ends in its test, a tail
+    /// expression the block's value (v3.4 Wave 10D-1, [`crate::v2::cursor::FIND`]), which is
+    /// then no tail a function body must take.
+    fn take_find_test_tail(&mut self, expr: &V2Expr) -> Result<()> {
+        let Some((_, _, [arg])) = crate::v2::cursor::set_find(expr) else {
+            return Ok(());
+        };
+        let V2Expr::Closure { span, body, .. } = &arg.value else {
+            return Ok(());
+        };
+        if !self.block_closures.contains(span) {
+            return Ok(());
+        }
+        match body.last() {
+            Some(V2Stmt::Expr { span, .. })
+                if self.tails.contains(span) && !self.nonfinal_tails.contains(span) =>
+            {
+                self.tails.retain(|t| t != span);
+                Ok(())
+            }
+            _ => Err(Error::at(
+                *span,
+                "the closure of 'SetToNext::..find(..)' ends in the test each object must pass, written without ';' ('|o| { let r = o.room; r == 2 }'; an 'if' or 'match' test goes in parentheses: '|o| { (if o.room == 2 { true } else { false }) }')",
+            )),
+        }
+    }
+
     /// `bare_closure`: whether a closure with no parameter (`|| value`) may be passed, as
     /// `.unwrap_or_else(..)`'s default only.
     fn parse_call_args(&mut self, bare_closure: bool) -> Result<Vec<CallArg>> {
@@ -540,6 +568,7 @@ impl Parser {
                     self.expect(&TokenKind::Pipe, "'|'")?;
                     // `|p| test`: an iterator combinator's test, the closure's one expression.
                     let body = if self.peek().kind == TokenKind::LBrace {
+                        self.block_closures.push(aspan);
                         self.parse_block()?
                     } else {
                         let espan = self.span();

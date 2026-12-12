@@ -181,6 +181,7 @@ fn slice_parser(tokens: Vec<Token>) -> Parser {
         tails: Vec::new(),
         arm_tails: Vec::new(),
         nonfinal_tails: Vec::new(),
+        block_closures: Vec::new(),
         std_module: false,
         erase_unsafe_exprs: true,
         unsafe_depth: 0,
@@ -292,6 +293,7 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         tails: Vec::new(),
         arm_tails: Vec::new(),
         nonfinal_tails: Vec::new(),
+        block_closures: Vec::new(),
         std_module,
         erase_unsafe_exprs,
         unsafe_depth: 0,
@@ -336,6 +338,9 @@ struct Parser {
     /// `const`, or in the lowering parse an `unsafe { }` block that declares nothing and is
     /// empty): none ends the block once those items are spelled away, so none is a value.
     nonfinal_tails: Vec<Span>,
+    /// The closures whose body is a block (`|o| { .. }`), by span: a `SetToNext::..find(..)`
+    /// test written so ends in its value, a tail ([`Parser::take_find_test_tail`]).
+    block_closures: Vec<Span>,
     /// Parsing a built-in `std` module (`parse_v2_std_file`).
     std_module: bool,
     erase_unsafe_exprs: bool,

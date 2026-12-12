@@ -604,16 +604,22 @@ fn stack_obj_param(params: &[crate::v2::ast::AbiParam]) -> Option<usize> {
 }
 
 /// The index among `args` of a call's `#[stack_obj]` argument, for the callee's `slot`: right
-/// before a trailing `temps(..)` (or `call_with_temps!(..)` marker), which stages the words
-/// its other parameters read, else counted back from the end; `None` when the call passes
-/// too few arguments to have one.
+/// before a trailing `temps(..)` (or `call_with_temps!(..)` marker naming none of the callee's
+/// words), which stages the words its other parameters read, else counted back from the end;
+/// `None` when the call passes too few arguments to have one.
 ///
 /// A call passing fewer arguments than its Sim, contexts and value parameters leaves the object
 /// out (`zap(me, lot, 1)` for `zap(me: &Actor, lot: &Lot, #[stack_obj] o: Object, n: i16)`),
 /// and has none: counted from the end, the slot would fall on a context.
 fn stack_obj_arg(args: &[CallArg], slot: &StackObjSlot) -> Option<usize> {
     let given = args.len() - usize::from(staged_tail(args));
-    if staged_tail(args) {
+    // `call_with_temps!(f(..))` naming every argument word (v3.4 Wave 10D-1) places the
+    // object as a call with its arguments does.
+    let all_words = args
+        .last()
+        .is_some_and(|a| crate::v2::temp_args::is_with_temps_marker(&a.value))
+        && given == slot.lead + slot.count;
+    if staged_tail(args) && !all_words {
         given.checked_sub(1).filter(|&k| k >= slot.lead)
     } else {
         (given >= slot.count)
@@ -2356,6 +2362,281 @@ fn expand_first_finds(list: &mut Vec<V2Stmt>, try_exit: TryExit<'_>) -> Result<(
     Ok(())
 }
 
+/// `SetToNext::X(..).find(|o| test)`: the first object from the start of the lot that passes
+/// `test`, as an `Option<Object>` (v3.4 Wave 10D-1). Only `let Some(x) = ..find(|o| ..) else {
+/// .. };` binds it ([`expand_find_lets`]): the search is a loop, and `x` names the object the
+/// cursor holds after it, for the rest of the block.
+pub(crate) const FIND: &str = "find";
+
+/// `.find(..)` in a statement under `#[stack_obj]`: its step names its destination
+/// (`.step(&mut stack_obj)`), as [`FIRST_STACK_OBJ`]'s does. The parser spells it so; no source
+/// can, as it starts with a digit.
+pub(crate) const FIND_STACK_OBJ: &str = "0find_stack_obj";
+
+/// The `SetToNext::X(..)` chain of `e` (without its `.find(..)`), whether its step names its
+/// destination, and the method's arguments, when `e` is `SetToNext::X(..).find(..)` ([`FIND`]).
+pub(crate) fn set_find(e: &V2Expr) -> Option<(&V2Expr, bool, &[CallArg])> {
+    let V2Expr::MethodCall {
+        receiver,
+        method,
+        args,
+        ..
+    } = e
+    else {
+        return None;
+    };
+    let dest = match method.as_str() {
+        FIND => false,
+        FIND_STACK_OBJ => true,
+        _ => return None,
+    };
+    let chain = crate::v2::lower::extract_builder_chain(e)?;
+    (chain.noun == "SetToNext").then_some((receiver.as_ref(), dest, args.as_slice()))
+}
+
+/// What `SetToNext::..find(..)` takes, for the message refusing another use of it.
+pub(crate) const FIND_USES: &str = "'SetToNext::..find(|o| test)' is an 'Option<Object>' that only a 'let .. else' binds: 'let Some(o) = SetToNext::..find(|o| test) else { .. };' (its else-block diverges, and 'o' names the object found for the rest of the block)";
+
+/// Rewrites each `let Some(x) = S.find(|o| T) else { E };` of `list` (not of the lists nested
+/// in it), `S` a `SetToNext::X(..)` chain ([`set_find`]), to the search it stands for: the
+/// statement that starts it (`stack_obj = 0;`, as [`first_step`]'s), then
+///
+/// ```text
+/// loop {
+///     if !S.step() { E }
+///     let o: Object = stack_obj;
+///     <T's statements>
+///     if <T's value> { break; }
+/// }
+/// let x: Object = stack_obj;
+/// ```
+///
+/// with `.step(&mut stack_obj)` under `#[stack_obj]` ([`FIND_STACK_OBJ`]) and `let mut x` for
+/// `Some(mut x)`. `o` and `x` name the cursor, so the handles cost nothing: the nodes are the
+/// step loop's. `E` must diverge, and it runs inside the search's loop, so a `break` or
+/// `continue` of its own (one no loop inside `E` owns) is refused: it would leave the search,
+/// where Rust's `let .. else` leaves the loop around it. `T` is the closure's one value, or a
+/// block ending in one; it may not leave the search (`return`, `?`, `break`, `continue`).
+fn expand_find_lets(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Result<()> {
+    let finds = |s: &V2Stmt| matches!(s, V2Stmt::LetSome { init, .. } | V2Stmt::IfLetSome { init, .. } if set_find(init).is_some());
+    if !list.iter().any(finds) {
+        return Ok(());
+    }
+    let mut out = Vec::with_capacity(list.len() + 2);
+    for s in std::mem::take(list) {
+        if !finds(&s) {
+            out.push(s);
+            continue;
+        }
+        if let V2Stmt::IfLetSome { span, .. } = s {
+            return Err(Error::at(span, FIND_USES));
+        }
+        let V2Stmt::LetSome {
+            span,
+            name,
+            tuple,
+            ty,
+            init,
+            else_body,
+        } = s
+        else {
+            unreachable!("finds matched a 'let Some' or 'if let Some'");
+        };
+        let Some((chain, dest, args)) = set_find(&init) else {
+            unreachable!("finds matched a SetToNext::..find(..)");
+        };
+        if let V2Expr::MethodCall { type_args, .. } = &init
+            && !type_args.is_empty()
+        {
+            return Err(Error::at(
+                init.span(),
+                "'SetToNext::..find(..)' takes no type arguments: it finds an 'Object'",
+            ));
+        }
+        let is_mut = match (&tuple, &ty) {
+            (None, None | Some(V2Type::Object)) => false,
+            (None, Some(V2Type::MutRef(inner))) if **inner == V2Type::Object => true,
+            _ => {
+                return Err(Error::at(
+                    span,
+                    "'SetToNext::..find(..)' finds an 'Object', which names the object the cursor holds: bind it as 'Some(o)' or 'Some(mut o)' (or 'Some(o: Object)'), and read a value from it ('let id = o.id;')",
+                ));
+            }
+        };
+        let (param, body) = match args {
+            [
+                CallArg {
+                    value: V2Expr::Closure { param, body, .. },
+                    ..
+                },
+            ] if !param.is_empty() => (param.clone(), body.clone()),
+            _ => {
+                return Err(Error::at(
+                    init.span(),
+                    "'SetToNext::..find(..)' takes one closure, the test each object the step finds must pass: '.find(|o| o.attr[2] == 1)'",
+                ));
+            }
+        };
+        let wildcard = |_: &V2Expr, arms: &[crate::v2::ast::MatchArm]| {
+            arms.iter()
+                .any(|a| matches!(a.pattern, crate::v2::ast::MatchPattern::Wildcard(_)))
+        };
+        if !crate::v2::lower::stmts_diverge_with(&else_body, &wildcard) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'let Some({name}) = ..find(..) else {{ ... }}' else-block must diverge (end with return, break, or continue)"
+                ),
+            ));
+        }
+        // The divergence check reads no raw code, whose jumps could leave the else-block
+        // (`loop { raw { break; } }`) and run the code after the search with nothing found.
+        if let Some(at) = first_raw(&else_body) {
+            return Err(Error::at(
+                at,
+                format!(
+                    "'let Some({name}) = ..find(..) else {{ ... }}' else-block holds raw code, which the check that it diverges cannot read: write the exit in '.antics'"
+                ),
+            ));
+        }
+        if crate::v2::lower::stmts_exit_loop_unlabelled(&else_body) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'let Some({name}) = ..find(..) else {{ ... }}' runs its else-block inside the search's loop, so a 'break' or 'continue' there would leave the search, not the loop around it: label that loop and name it ('break 'outer;')"
+                ),
+            ));
+        }
+        let Some((V2Stmt::Expr { expr: test, .. }, lead)) = body.split_last() else {
+            return Err(Error::at(
+                init.span(),
+                "the closure of 'SetToNext::..find(..)' ends in the test each object must pass: '|o| o.attr[2] == 1', or '|o| { let r = o.room; r == 2 }'",
+            ));
+        };
+        if let Some(at) = leaves_find_test(&body) {
+            return Err(Error::at(
+                at,
+                "the closure of 'SetToNext::..find(..)' tests one object: it cannot leave the search ('return', '?', 'break', 'continue' or raw code that jumps)",
+            ));
+        }
+        // The object under test is the search's place: the closure may not move the cursor
+        // off it, or the search would return, or resume from, another object.
+        if let Some(at) = lead
+            .iter()
+            .find(|s| moves_cursor(s, moving_fns))
+            .map(stmt_span)
+            .or_else(|| moves_cursor_expr(test, moving_fns).then(|| test.span()))
+        {
+            return Err(Error::at(
+                at,
+                "the closure of 'SetToNext::..find(..)' tests the object the search holds in the cursor, so it cannot move the cursor (a handle to another object, a step, a walk, or a call that moves it)",
+            ));
+        }
+        let at = init.span();
+        let first = V2Expr::MethodCall {
+            span: at,
+            receiver: Box::new(chain.clone()),
+            method: if dest { FIRST_STACK_OBJ } else { FIRST }.to_owned(),
+            type_args: Vec::new(),
+            args: Vec::new(),
+        };
+        let (start, step) = first_step(&first)?;
+        let handle = |name: String, is_mut: bool| V2Stmt::Let {
+            span,
+            name,
+            tuple: None,
+            ty: Some(V2Type::Object),
+            init: V2Expr::Ident(span, CURSOR.to_owned()),
+            slot: None,
+            temp: None,
+            is_mut,
+        };
+        let mut loop_body = vec![V2Stmt::If {
+            span,
+            cond: V2Expr::Unary {
+                span,
+                op: crate::v2::ast::V2UnaryOp::Not,
+                inner: Box::new(step),
+            },
+            then_body: else_body,
+            else_body: Vec::new(),
+        }];
+        // `|_| ..` binds no handle.
+        if param != "_" {
+            loop_body.push(handle(param, false));
+        }
+        loop_body.extend(lead.iter().cloned());
+        loop_body.push(V2Stmt::If {
+            span: test.span(),
+            cond: test.clone(),
+            then_body: vec![V2Stmt::Break {
+                span: test.span(),
+                label: None,
+            }],
+            else_body: Vec::new(),
+        });
+        out.push(start);
+        out.push(V2Stmt::While {
+            span,
+            cond: V2Expr::Bool(span, true),
+            cancel_on_abort: false,
+            body: loop_body,
+            label: None,
+        });
+        // `Some(_)` binds no handle.
+        if name != "_" {
+            out.push(handle(name, is_mut));
+        }
+    }
+    *list = out;
+    Ok(())
+}
+
+/// Where a `find` closure's body `body` may leave the search: a `return`, a `panic!()` (or
+/// any other error exit), a `?` (a `try_lock()?` guard's too), a `break` / `continue` no loop
+/// or block inside `body` owns, or raw code (whose jumps are not read).
+fn leaves_find_test(body: &[V2Stmt]) -> Option<Span> {
+    if crate::v2::lower::stmts_exit_loop(body) {
+        return Some(stmt_span(&body[0]));
+    }
+    let mut at = first_raw(body);
+    walk_stmts(body, &mut |s| {
+        if let V2Stmt::Return { span, .. }
+        | V2Stmt::ReturnError { span, .. }
+        | V2Stmt::Guard {
+            span,
+            init:
+                crate::v2::ast::GuardInit::TryLock {
+                    on_locked: crate::v2::ast::OnLocked::Try,
+                    ..
+                },
+            ..
+        } = s
+        {
+            at = at.or(Some(*span));
+        }
+        for e in stmt_exprs(s) {
+            walk_expr(e, &mut |x| {
+                if let V2Expr::Try { span, .. } = x {
+                    at = at.or(Some(*span));
+                }
+            });
+        }
+    });
+    at
+}
+
+/// The first raw block in `body`, nested ones included.
+fn first_raw(body: &[V2Stmt]) -> Option<Span> {
+    let mut at = None;
+    walk_stmts(body, &mut |s| {
+        if let V2Stmt::RawAir { span, .. } = s {
+            at = at.or(Some(*span));
+        }
+    });
+    at
+}
+
 /// Rewrites each `Some(o: Object)` pattern of `list` (not of the lists nested in it) to the
 /// condition and handle it stands for:
 /// - `let Some(o: Object) = P else { E };` is `if !P { E } let o: Object = stack_obj;`, `E`
@@ -3378,6 +3659,8 @@ fn desugar_block(
     after: Observers,
 ) -> Result<()> {
     expand_staged_while_heads(list, moving_fns);
+    // A `find`'s test becomes statements of its loop, where its `#[temp(N)]` bindings live.
+    expand_find_lets(list, moving_fns)?;
     crate::v2::temp_bindings::expand_temp_bindings(list)?;
     crate::v2::temp_args::expand_staged_temps(list)?;
     expand_first_finds(list, callees.try_exit)?;

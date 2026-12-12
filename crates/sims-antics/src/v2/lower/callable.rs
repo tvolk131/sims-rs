@@ -426,26 +426,32 @@ impl<'a> TreeLowerer<'a> {
 
         // `call_with_temps!(f(..))` (see `crate::v2::temp_args::CALL_WITH_TEMPS`): the call
         // names its Sim, contexts and `#[stack_obj]` cursor (the cursor desugar took that one
-        // out) and no argument word; its pass-through is `f(temps)`'s, checks and node alike.
+        // out) and either no argument word or every one of them; its pass-through is
+        // `f(temps)`'s, checks and node alike. A named word already in its own temp (`temp[i]`,
+        // or a `#[temp(i)]` binding) stores nothing; any other is stored to its temp, in
+        // parameter order, before the call (v3.4 Wave 10D-1).
         if let Some(last) = args.last()
             && is_with_temps(&last.value)
         {
-            if let Some(extra) = args.iter().find(|a| !is_with_temps(&a.value)) {
-                if is_staged(&extra.value) || self.names_temps_word(&extra.value) {
-                    return Err(Error::at(
-                        extra.span,
-                        "'call_with_temps!(..)' already passes the caller's temps: drop the call's 'temps' argument",
-                    ));
-                }
+            let words = &args[..args.len() - 1];
+            if let Some(extra) = words.iter().find(|a| {
+                is_with_temps(&a.value) || is_staged(&a.value) || self.names_temps_word(&a.value)
+            }) {
                 return Err(Error::at(
                     extra.span,
-                    format!(
-                        "'call_with_temps!(..)' passes the caller's temps as {}'s arguments, so the call names no argument word of its own (only its Sim, context and '#[stack_obj]' arguments): stage the word in its temp first ('temp[N] = ..;') or call it with its arguments",
-                        sig.display
-                    ),
+                    "'call_with_temps!(..)' already passes the caller's temps: drop the call's 'temps' argument",
                 ));
             }
-            check_temps_pass_through(sig, self.env, span, "'call_with_temps!(..)'")?;
+            if words.is_empty() {
+                check_temps_pass_through(sig, self.env, span, "'call_with_temps!(..)'")?;
+            } else {
+                // Each named word is checked against its parameter, as a call's argument is.
+                // Another declaration of the tree may read more words, which the call leaves as
+                // the caller's temps: those must take any word, as for the argless form.
+                self.stage_with_temps_words(sig, words, span)?;
+                check_temps_width(sig, self.env, span, "'call_with_temps!(..)'")?;
+                check_other_declarations(sig, self.env, span, "'call_with_temps!(..)'")?;
+            }
             return Ok(format!("call {}(temps)", sig.id));
         }
 
@@ -911,6 +917,83 @@ impl<'a> TreeLowerer<'a> {
             || matches!(self.try_eval_any_const_bitflag(arg), Ok(Some(_)))
             || self.try_const_bool_arg(arg).is_some()
             || matches!(self.try_const_i16_air_operand(arg), Ok(Some((air, _))) if air.parse::<i16>().is_ok())
+    }
+
+    /// Stores the argument words of `call_with_temps!(f(w0, ..))` (`words`, one per parameter
+    /// of `sig`) to the temps the callee reads them from. A word that is already its own temp
+    /// (`temp[i]` for the parameter read from `temp[i]`) stores nothing: the caller's temps pass
+    /// through as they are. Any other word is stored, in parameter order, as the `temp[N] = ..;`
+    /// statements it replaces would store it, so it must neither read a temp (an earlier store
+    /// could have overwritten it) nor run code (a call between two stores could overwrite the
+    /// first): a literal, a `const` or `extern bcon` constant, a local or a parameter.
+    fn stage_with_temps_words(
+        &mut self,
+        sig: &CallableSig,
+        words: &[CallArg],
+        span: Span,
+    ) -> Result<()> {
+        let n = sig.params.len();
+        if words.len() != n {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'call_with_temps!(..)' names either none of {}'s argument words or all {n} of them, and this call names {}",
+                    sig.display,
+                    words.len()
+                ),
+            ));
+        }
+        let mut positional = 0usize;
+        for (p, word) in sig.params.iter().zip(words) {
+            let dst = match p.slot {
+                AbiParamSlot::Temp(t) => usize::from(t),
+                AbiParamSlot::Positional => {
+                    positional += 1;
+                    positional - 1
+                }
+                AbiParamSlot::StackObj => {
+                    unreachable!("cursor::desugar_file removes '#[stack_obj]' parameters")
+                }
+            };
+            let expr = &word.value;
+            let own = matches!(
+                expr,
+                V2Expr::Index { base, index, .. }
+                    if matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "temp" && self.lookup_var(b).is_none())
+                        && matches!(index.as_ref(), V2Expr::Int(_, k) if usize::try_from(*k) == Ok(dst))
+            );
+            let (air, ty) = self.lower_value_expr(expr)?;
+            if !types_compatible_for_assign(&p.ty, &ty) {
+                return Err(Error::at(
+                    expr.span(),
+                    format!(
+                        "argument '{}' of {} expects '{}', found '{}'",
+                        p.name,
+                        sig.display,
+                        self.env.display_value_type(&p.ty),
+                        self.env.display_value_type(&ty)
+                    ),
+                ));
+            }
+            if own {
+                continue;
+            }
+            let constant = air.starts_with("bcon[")
+                || matches!(self.try_const_i16_air_operand(expr), Ok(Some(_)));
+            if reads_temps(&air)
+                || !(constant || self.stages_in_place(expr) || self.is_pure_single_operand(expr))
+            {
+                return Err(Error::at(
+                    expr.span(),
+                    format!(
+                        "'call_with_temps!(..)' passes argument '{}' of {} in 'temp[{dst}]': name 'temp[{dst}]' itself, or a literal, constant, local or parameter, which is stored there before the call (stage anything else first: 'temp[{dst}] = ..;')",
+                        p.name, sig.display
+                    ),
+                ));
+            }
+            self.emit_store(mir::Opnd::temp(dst), ":=", &air);
+        }
+        Ok(())
     }
 
     /// Stores call operands into their temps, each `(dst, src)` as `temp[dst] := src`, in
@@ -1612,6 +1695,21 @@ fn is_staged(e: &V2Expr) -> bool {
     matches!(e, V2Expr::Ident(_, n) if n == crate::v2::temp_args::STAGED)
 }
 
+/// Refuses a pass-through of the 8 temps to a callee whose frame reads more argument words.
+fn check_temps_width(sig: &CallableSig, env: &ObjectEnv, span: Span, form: &str) -> Result<()> {
+    let width = sig.frame_args.max(env.widest_declared_frame(sig.id));
+    if let Some(n) = width.filter(|&n| n > 8) {
+        return Err(Error::at(
+            span,
+            format!(
+                "{form} passes the 8 temps, and {} reads {n} argument words",
+                sig.display
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses `f(temps)` where the callee could not take whatever the temps hold: a frame that
 /// reads past the 8 temps (native fault), or a parameter whose type does not take every word
 /// ([`takes_any_word`]), by this declaration or any other of the same tree. Declarations are
@@ -1623,16 +1721,7 @@ fn check_temps_pass_through(
     span: Span,
     form: &str,
 ) -> Result<()> {
-    let width = sig.frame_args.max(env.widest_declared_frame(sig.id));
-    if let Some(n) = width.filter(|&n| n > 8) {
-        return Err(Error::at(
-            span,
-            format!(
-                "{form} passes the 8 temps, and {} reads {n} argument words",
-                sig.display
-            ),
-        ));
-    }
+    check_temps_width(sig, env, span, form)?;
     for p in &sig.params {
         if !takes_any_word(&p.ty) {
             return Err(Error::at(
@@ -1646,6 +1735,17 @@ fn check_temps_pass_through(
             ));
         }
     }
+    check_other_declarations(sig, env, span, form)
+}
+
+/// Refuses a pass-through of the temps to a tree another declaration of which gives a
+/// parameter a type not every word is: the call leaves that word as the caller's temp.
+fn check_other_declarations(
+    sig: &CallableSig,
+    env: &ObjectEnv,
+    span: Span,
+    form: &str,
+) -> Result<()> {
     if let Some((other, param, ty)) = env.other_declaration_refusing_any_word(sig) {
         return Err(Error::at(
             span,
