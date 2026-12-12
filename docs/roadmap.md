@@ -14625,8 +14625,288 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
     and the open-pack save slot key `open-pack:v8:` are unchanged across
     the batch.
+- **Done (Batch 78 — Roadmap Batch 77, Slot-Agnostic Local Operands and an Engine-Word Audit, and `.antics` v3.4 Waves 10A-1, 10B-1, 10D-1, 10E-1 and 10D-2: `.on(o)` on Three More Primitives, Typed Calls Past `stack_obj`, Named `call_with_temps!` Words, `let Some(x) = S.find(..) else`, Three Engine Words and Brace-less `match` Arms, #975–#981):**
+  - **Roadmap Batch 77 (#975, `d81c38c20`; no ADR):** the Batch 77 entry
+    above.
+  - **Batch-wide bounds:** the compiler waves (#976, #979, #980) build
+    `v113-9d2` or `v114-10b1` `beh` and `strict` and the open pack
+    byte-identical to their `main` (every `.air` and IFF; #976 and #980
+    also every WAV hash and the pack archive, #980 over 33,208 lines, 0
+    differing), and the verifier
+    wave (#978) rewrites no corpus file of its own (its relift against
+    `main` changes 31 behavioral files, 0 strict). The lift waves relift
+    all 1,191 objects v113-9d2 → v114-10b1 (#977) → v115-base (`main` at
+    `5f7584afa`, relifted) → v115-10d2 (#981), keeping behavioral at
+    26,206 / 26,206 proven (2,401 identical and 23,805 equivalent on
+    v113-9d2, 2,394 and 23,812 from v114-10b1 on; 0 inconclusive,
+    omitted or different) and strict at 24,278 identical, 1,917
+    equivalent, 10 inconclusive, 1 omitted and 0 different at every
+    step; 0 per-file idiom floor regressions against each wave's base
+    (#981's floors against v114-10b1 were already raised by `main`'s
+    relift: 65 behavioral and 57 strict files on v115-base, 57 and 48
+    after the wave); `check-corpus` on `beh`, `strict` and the open pack
+    at 0 failures, 0 unformatted files, 0 lint errors and 0 `lint --fix`
+    changes after each relift; and the open pack byte-identical, its 604
+    specs passing, with 0 `verify` violations. `check-corpus` warnings
+    stay at 6,937 behavioral and 8,387 strict through #977 (#981 does
+    not report them). Lines (on #974's count; #977's ADR counts one more
+    a file, 784,100 → 783,935 and 921,168 → 921,163): behavioral 782,909
+    (v113-9d2) → 782,744 (v114-10b1) → 782,115 (v115-base) → 779,410
+    (v115-10d2), strict 919,977 → 919,972 → 919,576 → 917,798. The
+    10 inconclusive and 1 omitted strict trees are all in one file and
+    are settled lift gaps, not proof failures (#978 §4.3). None of the
+    seven adds Rust `unsafe`.
+  - **`.antics` v3.4 Wave 10A-1: `.on(o)` on three more primitives;
+    direct `||` exit guards measured and left; brace-less `match` arms
+    pinned (#976, `7bbedf701`,
+    `docs/decisions/20261211-antics-v3-4-wave10a1-shortcircuit-targets-braceless.md`):**
+    - Kept: `.on(o)` on `RunTreeByName`, `FindLocation` and
+      `SpecialEffect` (`prim_schema` target `Cursor`; `sims-vm` shows
+      each acts on the stack object in every mode, Run Tree By Name once
+      its name resolves). All 162 behavioral and 124 strict `unsafe {
+      stack_obj = X; }` + call sites rewritten to `.on(X)` build the same
+      bytes; `main` refused every one. From review: every `.on(o)` now
+      refuses a chain operand that runs code (a call, a method, a block
+      or a closure, which could read the cursor after the move; `&mut`
+      destinations and `T::from_raw(v)` stay allowed), and a `#[temp]`
+      binding may be the target. The lint's `cursor_target` folds only a
+      plain `stack_obj = o;`, so no corpus finding appears.
+    - Brace-less arms already parse and build: `pat => stmt,` in a
+      statement `match` and `pat => expr,` in a value `match` (a last arm
+      without a comma too) build the braced bytes, and the formatter
+      keeps both spellings. 6,202 corpus arms (4,903 behavioral in 449
+      files, 1,299 strict in 183) rewritten bare build the same bytes,
+      `fmt --check` clean; new tests pin it (the wave adds 10).
+    - `if a || b { return v; }` was already free (274 / 274 behavioral,
+      235 / 235 strict pairs byte-identical).
+    - **Measured and reverted:** direct jumps for every `||` `break` /
+      `continue` guard. 1,206 more behavioral pairs built the same bytes
+      (1,073 `break`, 133 `continue`), but the trial broke the
+      readability-guards VM tests: a negated test before a last-result
+      reader, a call as the first test and a fallible operand each leave
+      a different last result than the `__cond` local, and excluding
+      them leaves only the cases the direct path already takes. New
+      tests pin both sides of that boundary. #974's temp-read refusal is
+      the source temp-binding rule, which refuses the read with the
+      guards apart too (inherent, not the join).
+    - **Measured and left:** `action_label` with an explicit object
+      (Action String reads the cursor as a menu argument and acts on
+      nothing; 139 / 130 sites), typed temp arguments for
+      `run_functional_with_icon` (slots differ by function and the writes
+      outlive the call) and for `job_field` (no site writes its temps
+      next to the read).
+    - **Left from review (predate the wave):** Run Tree By Name's mode 1
+      reads the stack object's own temps, so `.args([..])` does not reach
+      the named tree; Find Location's builder declares it mutates `me`
+      while the VM moves the stack object (its `prim_self_effect` is
+      `MutatesMe`; changing it moves the lift's receiver inference).
+  - **`.antics` v3.4 Wave 10B-1: typed calls past `stack_obj`, walks
+    from declared and parted resets, one-line arm tails (#977,
+    `e270af1cf`,
+    `docs/decisions/20261211-antics-v3-4-wave10b1-call-temps-settonext-lint.md`):**
+    - Lift typed calls: a store run may be the trailing statements of
+      its `unsafe { }` block (taken where nothing before it names a
+      temp; 9 of one global's 25 calls, by proof only), a callee's
+      `#[stack_obj]` parameter takes its place among the words (two such
+      parameters stay), and behavioral mode adds the register form
+      `unsafe { f(c, temp[k]) }` for pass-throughs whose callee declares
+      words (other bytes, kept only by proof). Each kind is tried in its
+      own step (bytes, then proofs, then the register form), and copies
+      of one call in one `fn` are one proof candidate (the first relift
+      regressed 7 floors in 5 files through a shared budget and split
+      copies; fixed). `call_with_temps!` 5,498 → 4,768 behavioral
+      (strict 2,234 unchanged: no wider call built the same bytes),
+      `temp[k] =` 10,118 → 9,950, `unsafe {` 25,605 → 25,524.
+    - Walks: `let mut x: Object = 0;` starts a `for mut` walk where
+      nothing after the loop in the block names `x` (byte-checked), and
+      behavioral `commuted_walks` moves one pure statement (a typed
+      non-`Object` `let` or `x = v;` / `+=` / `-=` with an integer
+      literal, naming neither handle nor cursor) from between a reset
+      and its loop to before the reset, trying `for` then `for mut`;
+      moving past a call (7 sites) or a `library_consts` read (23) did
+      not prove. `for` walks 1,409 → 1,433 / 1,014 → 1,019, `while
+      SetToNext::..step(..)` 640 → 616 behavioral; 185 behavioral and 5
+      strict files change.
+    - Lint: `hoist_common_tail` reads a one-line `pat => { T }` arm as
+      its expanded layout (closing #972 §5), except where the arm's line
+      or the line above it has a comment or `T` holds a block. One Sol
+      round's six findings fixed with tests.
+    - **Measured and left:** 4,768 behavioral and 2,234 strict
+      `call_with_temps!` the compiler could not type yet (3,252
+      behavioral to private callees with no store before the call: the
+      register form proves inconclusive through its `temp[0] :=
+      temp[0]` node; constant and BCON words; globals that read their
+      temps without declaring parameters; bindings read after a call);
+      `.first()` for a reset and one step (342 behavioral `if` sites,
+      already tried by 7G-2, refused where the handle is read after the
+      `if`); 1,039 behavioral find loops (437 with a reset) that keep
+      the handle live after the loop, which no `for` walk can write
+      (asked of the compiler as a find form); and the last 95 sprite-flag
+      sites (18 nested raw blocks: 4 blocks of 14 sites would need an
+      `unsafe { }` per `local[1]` use, raising the floor; 14 blocks of 81
+      sites stay raw as a whole; no code written).
+  - **`sims-antics-verify`: slot-agnostic local operands; numeric
+    engine-word audit (#978, `26f6347db`,
+    `docs/decisions/20261211-verify-local-alpha-equiv-and-word-audit.md`):**
+    - **Refused, unsound:** renaming locals across unknown `$Local`
+      text. Every `$Local` stop in a 40-object sample (120 of 501
+      inconclusive trial checks) is a Dialog or Action String with
+      unknown strings, and `sims-vm` substitutes player-typed names
+      before the `$Local` pass, so a typed `$Local:N` can read any local;
+      locals also start with what an earlier frame left, so the slot
+      number is observable. `AllLocals` keeps comparing every local by
+      number.
+    - **Kept:** a behavioral primitive event records the locals its
+      renamable operands name by value (`FrameVal::Locals`: `Read`,
+      `Written(k)` sharing patterns, or `Exact(n)` outside the frame),
+      and a primitive's write is keyed by the operand that first names
+      the slot (`renamed_write`), only where no other operand names
+      those slots (checked by moving the slots twice and requiring the
+      frame-use tables to move exactly those uses) and never for
+      `AllLocals`, `WholeFrame` or a captioned Special Effect. A
+      `Locals` mismatch is only `Possible`; starting values stay keyed
+      by slot. Strict mode still tells slots apart.
+    - **Fixed, five frame reads and writes the frame-use table does not
+      list** (8 false proofs predate the change, a ninth came with the
+      first draft; each has a counterexample test): Set To Next mode 6
+      reads `local[0]` in a frame with no parameters; a Special Effect
+      caption may read any local; Notify and wake write a waiting
+      frame's `param[0]` whichever parameter the Sleep names; Create
+      New Object Instance writes word 0 of a new object's `Main` at its
+      first yield; and Notify may see a `Main` tree at node 0 before it
+      runs. The live checker, whole-tree renaming (refused on such
+      nodes) and the lockstep checker (word 0 may change after any
+      yield) honour them. Two coordinator-approved `sims-antics-lift`
+      pilot tests now pass `allow_locals_from_zero` (the lift's code
+      does not change).
+    - Relift against `main`: behavioral still 26,206 proven, strict
+      byte-identical; 11 behavioral files gain idiom (15 `#[slot(N)]`
+      pins dropped, 7 more `= if`, 2 typed calls, 1 counted `for`) and
+      20 lose idiom where an unsound proof is withdrawn (7 captioned
+      Special Effect files, 13 with a possibly-`Main` `local[0]` across a
+      yield): `#[slot(` 3,301 → 3,310, `= if` 1,168 → 1,175, lines
+      782,909 → 782,899. Runtime neutral.
+    - **Audit (read-only, §5):** 3 words worth naming (person word 74's
+      fixed bits, the neighborhood record's word 2 and `global[26]`), 9
+      already named but not emitted by the lift (`gender_kind`, `age`,
+      `visitor_kind`, `facing`, `id`, `room`, `in_use`,
+      `wall_adjacency`, `selected_family`) and 11 not to name (person
+      words 28, 59, 35, 66, 9, 76, 75 and 19, borderline; globals 31, 15
+      and 34).
+  - **`.antics` v3.4 Wave 10D-1: `call_with_temps!` names its words;
+    let-else `SetToNext` find (#979, `5f7584afa`,
+    `docs/decisions/20261211-antics-v3-4-wave10d1-zerocopy-temp-calls-let-else-find.md`):**
+    - Opt-in `call_with_temps!(f(c, w0, ..))` names all of a callee's
+      words (or none), in parameter order: a word already in its own
+      temp (`temp[i]` or the `#[temp(i)]` binding) stores nothing; a
+      literal, constant (enum and `extern bcon` values too), local or
+      parameter is stored to its temp; a word that reads a temp or runs
+      code is refused. The call is always the pass-through `call
+      ID(temps)`, words are type-checked, and it stays inside `unsafe {
+      }`. Probe on `v114-10b1`: 512 of 646 behavioral and 255 of 319
+      strict staged sites byte-identical; 268 of the first 300
+      behavioral store-free calls.
+    - `let Some(x) = SetToNext::..find(|x| test) else { .. };` desugars to
+      the reset and the step loop, with `x` in scope after it
+      (`#[stack_obj]`, `Some(mut x)` and block closures ending in the
+      test). The closure may not leave the search (`return`, `?`,
+      `panic!()`, `break`, `continue`, raw code) or move the cursor; the
+      else block must diverge, with no bare `break` / `continue` or raw
+      code; every other use of `find` and `find::<T>` is refused. Census:
+      130 of 136 behavioral and 173 of 175 strict reset-loop sites
+      byte-identical. One review's seven findings fixed with tests.
+    - **Measured and left:** zero-copy as the default lowering (changes
+      264 behavioral files, #977's register-form calls, for only 7 more
+      identical trees; making it the default needs the lift to write the
+      opt-in or relift those calls in the same change); `let Some(x) =
+      S.first() else` already compiles (7G-1): 18 + 21 of 102 behavioral
+      and 9 of 39 strict sites byte-identical, most others reading the
+      handle outside the `if`; find loops with no reset (a `find` starts
+      from the start of the lot).
+  - **`.antics` v3.4 Wave 10E-1: three engine words checked against the
+    VM; frame-use table synced with the verifier (#980, `e7ffbb7df`,
+    `docs/decisions/20261211-antics-v3-4-wave10e1-engine-words-and-frame-uses.md`):**
+    - `sim.effect_flags` (person word 74), typed
+      `std::flags::PersonEffects` with only the four bits the engine
+      tests (`PaleTint`, `GreenTint`, `OtherVoice`, `SilentFootsteps`;
+      raw `i16` uses keep working): 38 behavioral sites (33 typed) and
+      34 strict byte-identical (two strict files keep raw spellings).
+      `me.person[74]` (24 behavioral) is not spelled: `me` takes no
+      named person word in those trees, a limit that predates the wave.
+    - `world.tutorial` (`global[26]`): 14 / 14 behavioral, 7 strict
+      byte-identical (the other 7 sit in raw `.air` blocks); it does
+      not clash with the `tutorial(mode)` primitive.
+    - `neighborhood.tutorial_house` (read-only neighborhood word 2):
+      26 / 26 sites in both modes; a binding or BCON entry named
+      `neighborhood` keeps its own fields.
+    - The names sit in held-back tables only lowering reads
+      (`SIM_PERSON_WORDS_UNLIFTED`, `WORLD_GLOBALS_UNLIFTED`,
+      `NEIGHBORHOOD_WORDS`), so lift and lint output does not change.
+    - Frame-use table synced with #978 §3.4: a captioned Special Effect
+      lists `AllLocals`; Set To Next mode 6 lists its `local[0]` read
+      (the new `primitive_frame_uses_in` drops it in a frame with
+      parameters). Renaming keeps every local of a captioned tree and
+      mode 6's `local[0]`; `#[bhav(packed)]` refuses a captioned tree;
+      MIR liveness treats a caption as text reading locals when the
+      object holds a caption table naming a word (a first version that
+      counted every caption changed one behavioral file). 0 changes on
+      the corpus and open pack.
+    - **Left:** moving the names into the main tables (a lift wave);
+      `pack_locals` does not model Create's `local[0]` seed of a `Main`
+      (no file uses `packed`); a source defining its own
+      `PersonEffects` next to a `std::flags::*` glob now collides; and
+      the lift's `stmt_frame_locals` caption list (§3.4).
+  - **`.antics` v3.4 Wave 10D-2: the lift writes brace-less arms, named
+    `call_with_temps!` words, find searches and neighbor words (#981,
+    `a9e63e687`,
+    `docs/decisions/20261211-antics-v3-4-wave10d2-harvest-compiler-unlocks.md`):**
+    - Brace-less one-line `match` arms (`pat => S,`, at most 100
+      columns, one plain statement, no comment; a final `braceless_arms`
+      pass with a joint-then-halves byte check): one-line braced arms
+      4,927 → 24 behavioral and 1,324 → 25 strict, every one left a `let
+      _ = f(..);`. `hoist_common_tail` reads a brace-less arm as its
+      braced layout (a bare exit or assignment is the statement; a value
+      is never hoisted), so `lint --fix` changes 0 files.
+    - `call_with_temps!` names its staged words where the callee's
+      parameters are known, every staged word is pure (no `temp`,
+      `param`, `local` or binding-register read, no call) and no more
+      raw `temp[k]` reads appear than stores dropped (a call that stages
+      nothing stays bare): 0 → 713 of 4,766 behavioral and 354 of 2,234
+      strict calls; `temp[k] =` 9,951 → 8,663 / 11,405 → 10,924 (−1,288
+      / −481).
+    - `#[stack_obj] let Some(x) = S.find(|x| test) else { E };` for
+      reset loops of the shape `if !S.step(&mut x) { E } B* if T {
+      break; }` (read-only `B*` and `T`, diverging `E`): 0 → 219 / 212;
+      `loop {` 7,959 → 7,740 / 6,416 → 6,202.
+    - A neighbor's person words by name: `person[65]` as `gender_kind`
+      (49 behavioral / 48 strict written, per the PR body; the ADR's
+      probe found 50 / 48 byte-identical sites) and `person[32]` as
+      `visitor_kind` (5 / 5; `neighbor.person[N]` 136 → 70 / 128 → 63),
+      kept only where the register quarantine writes no more `unsafe {
+      }` blocks (`quarantined_blocks`, after the first relift split one
+      file's block).
+    - `unsafe {` 25,448 → 25,315 / 31,263 → 31,158. One Sol round's four
+      findings fixed with tests (three lint arm-reading cases, the
+      stale test spellings).
+    - **Measured and left:** `.on(o)` on the three new primitives is
+      already written on v115-base (505 / 126 / 63 behavioral and 467 /
+      72 / 61 strict); 115 strict stores before them cannot take it (109
+      with a cursor read between, 6 adjacent whose condition or operand
+      reads the cursor); `let Some(x) = S.first() else` (18 behavioral
+      and 4 strict byte-identical sites leave the handle declaration
+      unused, raising `unused_variable`); and the other audited words:
+      `data[11]` (`id`, 41 / 38, all stores to a read-only word),
+      `data[1]` (`facing`, 280 / 197, integer patterns and arithmetic
+      the enum refuses), `me.person[32]` and `me.person[65]` (15 / 6 and
+      41 / 39, no such field on `me`), neighbor `person[58]` (69 / 63,
+      the neighbor's `age` is another word) and `data[29]` / `data[25]`
+      / `data[5]` / `global[9]` (no source sites outside raw code).
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
+    and the open-pack save slot key `open-pack:v8:` are unchanged across
+    the batch.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–77):**
+  - **Closed parity waves (Batches 46–78):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -14991,6 +15271,23 @@ through their public interfaces only; the simulation never depends on it.
       `= if` 382 → 1,168), relifting all 1,191 objects v109-8d →
       v113-9d2 with behavioral parity held at 26,206 / 26,206 proven:
       all landed.
+    - **Batch 78:** the verifier records a primitive's renamable local
+      operands by value instead of by slot, refuses renaming across
+      unknown `$Local` text as unsound, and closes five frame reads and
+      writes the frame-use table missed (#978: 8 earlier false proofs
+      withdrawn), with the compiler's table synced (#980); and `.antics`
+      v3.4's first waves: `.on(o)` on Run Tree By Name, Find Location and
+      Special Effect, with direct `||` exit guards measured and reverted
+      (#976), typed calls past `stack_obj`, walks from declared and
+      parted resets and one-line arm tails (#977: `call_with_temps!`
+      5,498 → 4,768 behavioral), `call_with_temps!` naming its words and
+      `let Some(x) = S.find(..) else` in the compiler (#979), three
+      audited engine words held back from the lift (#980), and the lift
+      writing brace-less arms, named words, find searches and neighbor
+      words (#981: 4,903 behavioral brace-less arms, 713 named calls, 219
+      finds), relifting all 1,191 objects v113-9d2 → v115-10d2
+      (behavioral 782,909 → 779,410 lines) with behavioral parity held
+      at 26,206 / 26,206 proven: all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -15191,9 +15488,13 @@ through their public interfaces only; the simulation never depends on it.
         `generic_call(GenericRoutine::..)` staging (routines that read
         and write the temps; partial stagings, #928); names for person
         words 9, 4 and 74 (advertisement scales and a mixed bit field,
-        #927); new `i16` names for the raw arithmetic and bit-test sites
-        of object `data[1]` (`facing`) and person `[65]` (`gender_kind`),
-        whose strict enums refuse them by design (#927); names for dead
+        #927; Batch 78, #980, named only word 74's four engine-tested
+        bits, as `effect_flags`, held back from the lift); new `i16` names
+        for the raw arithmetic and bit-test sites of object `data[1]`
+        (`facing`) and person `[65]` (`gender_kind`), whose strict enums
+        refuse them by design (#927; #981 asks instead for integer
+        patterns on `facing` and `me.gender_kind` in the compiler);
+        names for dead
         operand bytes (Find Location's local without flag bit 0, written
         since Batch 74 as the unnamed `.pad(1, v)`, #945, #950; Create
         Object's `0xff` filler, Animate Sim's event local without flag
@@ -15228,7 +15529,10 @@ through their public interfaces only; the simulation never depends on it.
       - **Compiler + lift:** `call_with_temps!` removal needs the callees'
         frames and arguments changed, and every caller's call mode with
         them (5,588 behavioral sites, 823 for the top callee; the staged
-        inputs are dead on entry in every sampled callee, #931).
+        inputs are dead on entry in every sampled callee, #931; Batch 78,
+        #979, lets `call_with_temps!` name its words and #981 writes 713
+        behavioral and 354 strict such calls, `temp[k] =` −1,288 / −481;
+        the macro and its pass-through stay).
       - **Compiler:** reader-side precision for frame residue (which tree
         formats which string, and a definite-assignment pass for
         kept-layout trees) before `copy_staging` can be per tree;
@@ -15250,7 +15554,9 @@ through their public interfaces only; the simulation never depends on it.
       - **Lift:** the 12 behavioral `let x = if` sites that build other
         bytes in both forms, and bare nested arms (#926); the pins the
         checker refuses (verifier limits: `$Local` tokens, frame moves,
-        #929).
+        #929; Batch 78, #978: every `$Local` stop is unknown text, which
+        no renaming may cross, while a primitive's local operands now
+        compare by value in any slot).
     - **Queued from Batch 73's ADRs and PRs:**
       - **Not to re-attempt (measured, unsound or not Rust-like):** a
         `V2Stmt::IfLetChain` node or a flag local for a chain's shared
@@ -15285,7 +15591,10 @@ through their public interfaces only; the simulation never depends on it.
         whose object is read after the `if` or in its `else`,
         `!S.step(&mut obj) || ..` tests, a call or field read between
         reset and step, and a step that is not the first operand
-        (#941); `#[stack_obj]` at the 74 behavioral sites the proof
+        (#941; Batch 78, #977 starts `for mut` walks from declared handles
+        and #981 writes 219 behavioral and 212 strict reset loops as
+        `let Some(x) = S.find(..) else`); `#[stack_obj]` at the 74
+        behavioral sites the proof
         refuses and every strict handle site (an attribute-free strict
         spelling needs the front end to infer the destination, #941);
         the needless `mut` of a `#[stack_obj] mut obj: Object` parameter
@@ -15430,7 +15739,9 @@ through their public interfaces only; the simulation never depends on it.
         operation reads), in-place `if` values for every direct place
         (stores to the stack object, the Sim and motives can trap), and
         names for person words 9, 28, 35, 59, 66 and 74 and `global[31]`
-        (#961); callee cursor-effect signatures (a call never moves its
+        (#961; Batch 78, #978's audit found word 74's fixed bits worth a
+        name, and #980 names them `effect_flags`, held back from the
+        lift); callee cursor-effect signatures (a call never moves its
         caller's cursor) and an event-sink Animate for the trees with no
         arguments (no parameter 0; it would need a dead-byte pad, #963);
         building every directory's table eagerly, a lazy table that is
@@ -15466,7 +15777,10 @@ through their public interfaces only; the simulation never depends on it.
         `let` + `op=` enum cast form (Batch 77, #969, closed: an `as i16`
         fold, 18 behavioral), and typed reads of `gender_kind`
         and `facing` in arithmetic and of a neighbor's person word 58
-        (#961).
+        (#961; Batch 78, #981: a neighbor's `gender_kind` and
+        `visitor_kind` are written, 54 behavioral and 53 strict sites;
+        `facing` and `me.gender_kind` need compiler forms, and the
+        neighbor's word 58 is not its `age`, so it keeps its number).
       - **Lint and floors:** `unused_label`'s fix on a labelled
         `while let` (#963; Batch 77, #969, closed); whether an or-pattern
         arm counts as the logic test it replaces, for the 4 `x == a || x
@@ -15496,8 +15810,9 @@ through their public interfaces only; the simulation never depends on it.
         `let` (2 / 6 sites; `let_branch_inits` folds what proves) and
         tuple returns `-> Option<(A, B)>` (0 behavioral and 4 strict call
         sites read both temps, below the 10–15 bar, #974); brace-less
-        `pat => stmt,` arms as a formatter rule (a token change, #972);
-        and from #973's pan and boot pass: one flat `copy_within` per
+        `pat => stmt,` arms as a formatter rule (a token change, #972;
+        the lift writes them since Batch 78, #981); and from #973's pan
+        and boot pass: one flat `copy_within` per
         buffer in `scroll_pixels` (+4.1% slower interleaved), reusing
         scratch `Vec`s across frames, a two-thread canvas restore,
         rewriting the wall row pass, `mem::forget` of `Game` at headless
@@ -15506,7 +15821,10 @@ through their public interfaces only; the simulation never depends on it.
       - **Lift:** the other 95 behavioral `scope(27, 0)` sites, in 18
         blocks that also hold a raw-only primitive (needs
         `restore_idioms` to restore statements inside nested raw blocks,
-        not only top-level ones, #969); strict boolean tails that build
+        not only top-level ones, #969; Batch 78, #977 §3.4, settled and
+        left: 14 sites would need an `unsafe { }` per `local[1]` use,
+        raising the floor, and the other 81 sit in blocks that stay raw
+        as a whole); strict boolean tails that build
         other bytes (strict compares nodes, #969); the 38 behavioral and
         28 strict draws `random(n) ± c` leaves (a pinned temp, a second
         operator, an offset reading the binding, #970); the dead-temp
@@ -15515,15 +15833,25 @@ through their public interfaces only; the simulation never depends on it.
         pairs #974 left (1,283 behavioral, 1,485 strict adjacent
         same-exit pairs: `$Local`-token proofs come back inconclusive,
         temp reads between calls refuse the build, or the join is
-        larger); brace-less one-statement arms, if wanted, as a lift or
-        lint-fix spelling (#972); the 13 behavioral `>=` / `<=` clamps
+        larger; Batch 78, settled: #978 found every `$Local` stop is
+        unknown text, which no renaming may cross, #976 measured direct
+        `||` jumps and reverted them because they change the last result
+        a reader sees, and the temp-read refusal is the source
+        temp-binding rule, which refuses the guards apart too);
+        brace-less one-statement arms, if wanted, as a lift or lint-fix
+        spelling (#972; Batch 78, closed: #976 pinned them in the
+        compiler, 6,202 corpus arms building the same bytes, and #981's
+        lift writes 4,903 behavioral and 1,299 strict, leaving only
+        `let _ = f(..);` arms braced); the 13 behavioral `>=` / `<=` clamps
         (`min` only for bounds shifted by one, #967); and the strict
         find loops `while let` did not take (147 left, #969).
       - **Lint:** `common_tail::own_line` and its arm edit reading a
         one-line `pat => { stmt; }` arm, as #971 did for `unsafe { S }`:
         `hoist_common_tail` loses its fix on such an arm and reports
         nothing when every arm is one line (no corpus or open-pack file
-        hits it yet, #972 §5).
+        hits it yet, #972 §5; Batch 78, closed: #977 reads a one-line
+        `pat => { T }` arm as its expanded layout, and #981 extends it to
+        brace-less `pat => S,` arms).
       - **Verifier:** the disclosed assumption that a queued action's
         tree is one its file's `TTAB` names (a save made against an
         edited table, or a `pick` caller supplying its own action, is
@@ -15534,6 +15862,51 @@ through their public interfaces only; the simulation never depends on it.
         files by reference, or a frame budget where the cached canvas's
         memmove (about 15% of a scrolled pan frame) matters, which needs
         the frame and the cache to stop being separate canvases.
+    - **Queued from Batch 78's ADRs and PRs:**
+      - **Not to re-attempt (measured, unsound or not worth it):** direct
+        jumps for every `||` `break` / `continue` guard (the gained pairs
+        change the last result a reader or the exit target sees, and no
+        sound subset adds a site, #976); renaming locals across unknown
+        `$Local` text (a player-typed name can read any local, #978);
+        `.on(o)` for `action_label` (Action String reads the cursor as a
+        menu argument) and typed temp arguments for
+        `run_functional_with_icon` and `job_field` (#976); zero-copy as
+        the default `call_with_temps!` lowering (264 behavioral files
+        change for 7 more identical trees, #979); moving a reset past a
+        call or a `library_consts` read (#977); restoring the last 95
+        sprite-flag sites (#977 §3.4); `.on(o)` for the 115 strict stores
+        before the three new primitives (a cursor read sits between, or in
+        the call's own condition or operand, #981 §3.1); `find` over loops
+        with no reset (it starts from the lot's start, #979 §3.3); names
+        for person words 9, 19, 28, 35, 59, 66, 75 and 76 and globals 15,
+        31 and 34 (#978 §5).
+      - **Lift:** move #980's three held-back words
+        (`SIM_PERSON_WORDS_UNLIFTED`'s `effect_flags`,
+        `WORLD_GLOBALS_UNLIFTED`'s `tutorial`, and
+        `neighborhood.tutorial_house`) into the main tables, write them,
+        relift and check the measured sites round-trip (#980 §3.1);
+        `stmt_frame_locals` listing a captioned Special Effect as reading
+        any local, as it does Dialog and Action String (#980 §3.4); the
+        18 behavioral and 4 strict `let Some(x) = S.first() else` sites,
+        which need a pass that also drops the unused handle declaration
+        (#981 §3.2); the opt-in zero-copy spelling for #977's
+        register-form calls, if zero-copy is to become the default
+        (#979 §3.1).
+      - **Compiler:** `me.visitor_kind` and `me.gender_kind`, a writable
+        `id`, and integer patterns and arithmetic on `facing`, so #978's
+        already-named words can be written (#981 §3.3: 15 / 6, 41 / 39,
+        41 / 38 and 280 / 197 sites); a named person word on `me` in the
+        trees that take none (24 behavioral `me.person[74]` sites, #980
+        §2.1); `pack_locals` modelling Create's `local[0]` seed of a
+        `Main` frame (no file uses `packed`, #980 §3.2); declared
+        parameters on the `extern` globals that read their callers' temps
+        (#977 §3.1).
+      - **Compiler and lift (Track A):** `FindLocation`'s
+        `prim_self_effect` (`MutatesMe`, while the VM moves the stack
+        object; changing it moves the lift's receiver inference), and Run
+        Tree By Name's mode 1, whose named tree reads the stack object's
+        own temps, so `.args([..])` does not reach it (#976 §6; both
+        predate the wave).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
