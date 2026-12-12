@@ -426,16 +426,29 @@ fn tail_edits(
     }
     let line = lines[last];
     let trimmed = line.trim_start();
-    if let Some(value) = tail_value(trimmed) {
-        // A one-line statement: the line before ends a statement or opens the block.
+    // A one-line statement, or a final `unsafe { }` block on its line (`unsafe { return X; }`,
+    // the formatter's layout for one statement): the line before ends a statement or opens
+    // the block.
+    let one_line = |written: String| {
         let prev = (open + 1..last)
             .rev()
             .find(|&k| !lines[k].trim().is_empty());
+        // (past a comment ending the line before)
         let complete = prev.is_none_or(|k| {
-            let p = lines[k].trim_end();
+            let p = lines[k].split("//").next().unwrap_or("").trim_end();
             p.ends_with(';') || p.ends_with('{') || p.ends_with('}')
         });
-        return complete.then(|| vec![(last, format!("{}{value}", &line[..inner]))]);
+        complete.then(|| vec![(last, format!("{}{written}", &line[..inner]))])
+    };
+    if let Some(value) = tail_value(trimmed) {
+        return one_line(value.to_owned());
+    }
+    if let Some(value) = trimmed
+        .strip_prefix("unsafe { ")
+        .and_then(|r| r.strip_suffix(" }"))
+        .and_then(tail_value)
+    {
+        return one_line(format!("unsafe {{ {value} }}"));
     }
     if trimmed != "}" {
         return None;

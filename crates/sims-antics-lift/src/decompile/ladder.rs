@@ -1019,6 +1019,13 @@ pub(super) fn finish_finalize_lift(
     let text = polish::with_needed_mut(&text).unwrap_or(text);
     // Each `extern` declaration's temps note its parameters now say (v3.3 Wave 8B-1).
     let text = polish::settled_temp_arg_notes(&text);
+    // A typed flag word a pass after the lint spellings named (`unsafe { me.person[N]
+    // .set_bit(1); }` unwrapped, its handle now `self`) takes its method form, as
+    // `lint --fix` would (v3.4 Wave 11B-1): byte-checked, nothing to build when none is left.
+    let text = model.flag_methods(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each one-line `match` arm holding one plain statement, brace-less (v3.4 Wave 10D-2): on
     // the formatted source, where the formatter's one-line arms are known (the same bytes).
     let text = model.braceless_arms(format_v2_source(&text)?, &recompiled);

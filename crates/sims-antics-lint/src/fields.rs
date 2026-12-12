@@ -3,7 +3,7 @@
 use super::*;
 use sims_antics::v2::lower::{
     DEFINITION_FIELDS, EngineWord, EngineWordTy, GLOBAL_ENUM_WORDS, OBJECT_DATA_WORDS,
-    SIM_PERSON_WORDS, STRICT_WORD_ENUM_KEYS,
+    SIM_PERSON_WORDS, SIM_PERSON_WORDS_UNLIFTED, STRICT_WORD_ENUM_KEYS,
 };
 use std::sync::LazyLock;
 
@@ -166,10 +166,13 @@ pub(super) fn proposed_engine_name(
     (!unproposed).then_some(name)
 }
 
-/// Lowering's `SIM_PERSON_WORDS` the lint proposes: less [`UNPROPOSED_PERSON_WORDS`].
+/// Lowering's `SIM_PERSON_WORDS` the lint proposes: less [`UNPROPOSED_PERSON_WORDS`]. With
+/// the words v3.4 Wave 10E-1 held back from the lift and the lint (`SIM_PERSON_WORDS_UNLIFTED`,
+/// `effect_flags`), which the lift writes since v3.4 Wave 11B-1.
 fn proposed_person_words() -> impl Iterator<Item = &'static (&'static str, EngineWord)> {
     SIM_PERSON_WORDS
         .iter()
+        .chain(SIM_PERSON_WORDS_UNLIFTED)
         .filter(|(name, _)| !UNPROPOSED_PERSON_WORDS.contains(name))
 }
 

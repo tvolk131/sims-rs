@@ -15,9 +15,10 @@
 //! ```
 //!
 //! A binding qualifies only where every use of its name in its block is one of these pairs:
-//! the `let x = N;` (pinned `#[temp(0)]` or not) or an `x = N;` right before a store
+//! the `let x = N;` (pinned `#[temp(0)]`, on its line or the one before, or not) or an `x = N;` right before a store
 //! `h.sprite_flags[x] = v;` whose value reads neither `x` nor a temp. The `let`'s store may be
-//! the first line of an `unsafe` block opening after it (a store through `stack_obj`). Each binding's rewrites go
+//! the first line of an `unsafe` block opening after it, or that block on one line (a store
+//! through `stack_obj`). Each binding's rewrites go
 //! together. A pinned binding builds the same bytes; each binding is kept only where the object
 //! builds `recompiled`'s bytes, or (behavioral mode) where its tree's proof holds (an unpinned
 //! binding's local goes).
@@ -56,10 +57,12 @@ fn sprite_store<'a>(line: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     .then_some((handle, value))
 }
 
-/// `let x = N;` / `let mut x = N;` (`decl`) or `x = N;` as `(x, N)`.
+/// `let x = N;` / `let mut x = N;` (`decl`, pinned `#[temp(0)]` on its line or not) or
+/// `x = N;` as `(x, N)`.
 fn index_value(line: &str, decl: bool) -> Option<(&str, i16)> {
     let t = line.trim();
     let t = if decl {
+        let t = t.strip_prefix("#[temp(0)] ").unwrap_or(t);
         let t = t.strip_prefix("let ")?;
         t.strip_prefix("mut ").unwrap_or(t)
     } else {
@@ -100,10 +103,12 @@ pub(super) fn sprite_index_rewrites(text: &str) -> Vec<SpriteIndex> {
         let Some((name, index)) = index_value(line, true) else {
             continue;
         };
-        // Pinned to `temp[0]` (the register the store reads) or not pinned at all.
+        // Pinned to `temp[0]` (the register the store reads, on the `let`'s line or the one
+        // before) or not pinned at all.
         let first = match i.checked_sub(1).map(|p| lines[p].trim()) {
+            _ if line.trim_start().starts_with("#[") => i,
             Some("#[temp(0)]") => i - 1,
-            Some(p) if p.starts_with("#[") => continue,
+            Some(p) if super::late_forms::attributes_only(p) => continue,
             _ => i,
         };
         let indent = indent_of(line);
@@ -114,14 +119,16 @@ pub(super) fn sprite_index_rewrites(text: &str) -> Vec<SpriteIndex> {
                 !t.is_empty() && !t.starts_with("//") && indent_of(l) < indent
             })
             .map_or(lines.len(), |p| i + 1 + p);
-        // The store is the next statement: the next line, or the first of an `unsafe` block
-        // opening there (a store through `stack_obj`).
-        let at = if lines.get(i + 1).map(|l| l.trim()) == Some("unsafe {") {
-            i + 2
-        } else {
-            i + 1
-        };
-        let Some((handle, value)) = lines.get(at).and_then(|l| sprite_store(l, name)) else {
+        // The store is the next statement: the next line, the statement of a one-line
+        // `unsafe { }` block there, or the first of an `unsafe` block opening there (a store
+        // through `stack_obj`).
+        let next = lines.get(i + 1).map_or("", |l| l.trim());
+        let one_line = next
+            .strip_prefix("unsafe { ")
+            .and_then(|r| r.strip_suffix(" }"));
+        let at = if next == "unsafe {" { i + 2 } else { i + 1 };
+        let store_line = one_line.unwrap_or(lines.get(at).copied().unwrap_or(""));
+        let Some((handle, value)) = sprite_store(store_line, name) else {
             continue;
         };
         let store_indent = if at == i + 1 { indent } else { indent + 4 };
@@ -129,11 +136,14 @@ pub(super) fn sprite_index_rewrites(text: &str) -> Vec<SpriteIndex> {
             continue;
         }
         let pad = " ".repeat(store_indent);
-        let store = format!("{pad}{handle}.sprite_flags[{index}] = {value};");
+        let store = format!("{handle}.sprite_flags[{index}] = {value};");
         let mut edits = if at == i + 1 {
             vec![Rewrite {
                 range: span(first, at),
-                text: store,
+                text: match one_line {
+                    Some(_) => format!("{pad}unsafe {{ {store} }}"),
+                    None => format!("{pad}{store}"),
+                },
             }]
         } else {
             vec![
@@ -143,7 +153,7 @@ pub(super) fn sprite_index_rewrites(text: &str) -> Vec<SpriteIndex> {
                 },
                 Rewrite {
                     range: span(at, at),
-                    text: store,
+                    text: format!("{pad}{store}"),
                 },
             ]
         };

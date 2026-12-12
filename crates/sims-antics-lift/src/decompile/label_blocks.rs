@@ -201,11 +201,12 @@ fn rewrite_list(lines: &[String], n: usize, label: &str, neg: Negate) -> Option<
         out.push(format!("{pad}}}"));
         return Some(out);
     };
-    // A guard right after an attribute line would leave the attribute without its statement.
+    // A guard right after an attribute line would leave the attribute without its statement
+    // (a statement starting with its own attributes, `#[temp(0)] let x;`, is no such line).
     if k > 0
         && lines[stmts[k - 1].clone()]
             .iter()
-            .any(|l| l.trim().starts_with("#["))
+            .any(|l| super::late_forms::attributes_only(l))
     {
         return Some(lines.to_vec());
     }
@@ -226,8 +227,13 @@ fn rewrite_list(lines: &[String], n: usize, label: &str, neg: Negate) -> Option<
             // Nothing after the guards: they exit where the list would end.
             return Some(lines.to_vec());
         };
+        // A test that does not negate (strict mode adds no `!`) leaves these guards as they
+        // are: each still exits to the label, which then stays, and the guards before them
+        // rewrite all the same.
+        let Some(mut tests) = conds.iter().map(|c| neg(c)).collect::<Option<Vec<_>>>() else {
+            return Some(lines.to_vec());
+        };
         let rest = rewrite_list(&shifted(rest, 4)?, n + 4, label, neg)?;
-        let mut tests = conds.iter().map(|c| neg(c)).collect::<Option<Vec<_>>>()?;
         // A rest that is one `if D { .. }` (no `else`) joins the test: `if !C && D { .. }`.
         let inner = statements(&rest, n + 4)
             .filter(|s| s.len() == 1)
@@ -294,7 +300,7 @@ fn rewrite_list(lines: &[String], n: usize, label: &str, neg: Negate) -> Option<
 /// arm's block body rewritten as [`rewrite_list`] rewrites a list that runs on to the end:
 /// every arm runs on to the `match`'s end, and so to the list's (as does a value no arm
 /// matches). A one-line arm (`p => e,`, `p => {}`) and a comment stay as they are; a block
-/// arm may close with `}` or `},`. `None` where the
+/// arm may close with `}` or `},`, and may be on its line (`p => { stmt; }`). `None` where the
 /// statement is no such `match` (an arm of another shape); `Some(None)` where an arm's body
 /// does not rewrite (v3.3 Wave 9C-2: a chain on an engine word written as its `match`).
 fn match_arms(
@@ -322,6 +328,29 @@ fn match_arms(
     while i < inner.len() {
         let l = &inner[i];
         let t = l.trim();
+        // A block arm on its line (`p => { stmt; }`, the formatter's layout for one
+        // statement), its body rewritten as one spanning lines.
+        if indent_of(l) == n + 4
+            && !t.starts_with("//")
+            && let Some((pat, stmt)) = t
+                .strip_suffix(',')
+                .unwrap_or(t)
+                .strip_suffix(" }")
+                .and_then(|r| r.split_once(" => { "))
+        {
+            let Some(body) = rewrite_list(&[format!("{arm_pad}    {stmt}")], n + 8, label, neg)
+            else {
+                return Some(None);
+            };
+            out.push(format!("{arm_pad}{pat} => {{"));
+            out.extend(body);
+            out.push(format!(
+                "{arm_pad}}}{}",
+                if t.ends_with(',') { "," } else { "" }
+            ));
+            i += 1;
+            continue;
+        }
         if t.is_empty()
             || (indent_of(l) == n + 4
                 && (t.starts_with("//") || t.ends_with(',') || t.ends_with(" => {}")))
@@ -609,6 +638,118 @@ mod tests {
             .and_then(|s| s.strip_suffix("    }\n"))
             .expect("frame")
             .to_owned()
+    }
+
+    #[test]
+    fn a_guard_whose_test_does_not_negate_stays_and_the_guards_before_it_join() {
+        // Strict mode adds no `!` (v3.4 Wave 11B-1): `if f() { break 'b1; }` stays, and the
+        // label with it, while the guards before it are still written as `if` blocks. A
+        // statement with an attribute on its line, here before that guard, is no reason to
+        // keep them all.
+        let body = "        'b1: {
+            if !a() {
+                break 'b1;
+            }
+            if !(x == 1) {
+                break 'b1;
+            }
+            b();
+            while c() {
+                unsafe {
+                    #[pad4(0xff)] obj.in_use = 100;
+                }
+            }
+            if f() {
+                break 'b1;
+            }
+            return false;
+        }
+";
+        let text = format!("    fn f(&mut self) {{\n{body}    }}\n");
+        let fixes = label_block_fixes(&text, false, branch_polish::unflipped_guard_negated);
+        let refs: Vec<&LintFix> = fixes.iter().collect();
+        let out = sims_antics_lint::apply_fix_plan_raw(&text, &refs)
+            .expect("apply")
+            .source;
+        let want = "    fn f(&mut self) {
+        'b1: {
+            if a() && x == 1 {
+                b();
+                while c() {
+                    unsafe {
+                        #[pad4(0xff)] obj.in_use = 100;
+                    }
+                }
+                if f() {
+                    break 'b1;
+                }
+                return false;
+            }
+        }
+    }
+";
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn a_one_line_arm_of_a_last_match_is_rewritten_too() {
+        // The canonical layout writes an arm of one statement on its line (v3.4 Wave 11B-1):
+        // it no longer stops the arm beside it from rewriting.
+        let body = "        'b: {
+            match self.a {
+                2 => {
+                    if self.b == 0 {
+                        break 'b;
+                    }
+                    self.c = 2;
+                }
+                _ => { self.c = 4; }
+            }
+        }
+        self.c = 1;
+";
+        assert_eq!(
+            rewritten(body),
+            "        match self.a {
+            2 => {
+                if self.b != 0 {
+                    self.c = 2;
+                }
+            }
+            _ => {
+                self.c = 4;
+            }
+        }
+        self.c = 1;
+"
+        );
+    }
+
+    #[test]
+    fn a_guard_after_a_pinned_let_on_its_line_joins() {
+        // `#[temp(0)] let x;` is a statement of its own, not an attribute line (v3.4 Wave
+        // 11B-1).
+        let body = "        'b: {
+            if self.a <= 0 {
+                break 'b;
+            }
+            #[temp(0)] let value: i16;
+            if self.b > 1 {
+                break 'b;
+            }
+            self.c = value;
+        }
+";
+        assert_eq!(
+            rewritten(body),
+            "        if self.a > 0 {
+            #[temp(0)] let value: i16;
+            if self.b <= 1 {
+                self.c = value;
+            }
+        }
+"
+        );
     }
 
     #[test]

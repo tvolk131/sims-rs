@@ -225,6 +225,7 @@ impl FileLinter<'_> {
             {
                 let Some((name, _)) = sims_antics::v2::parser::WORLD_GLOBALS
                     .iter()
+                    .chain(sims_antics::v2::parser::WORLD_GLOBALS_UNLIFTED)
                     .find(|(_, i)| i64::from(*i) == n)
                 else {
                     return;

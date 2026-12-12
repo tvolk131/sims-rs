@@ -556,14 +556,22 @@ fn dead_local_fix(
         if start == decl_start {
             continue;
         }
+        // A write alone in an `unsafe { }` block on its line (the canonical layout of a block
+        // of one statement) goes with its block, as a run that empties the block does.
         let stmt = text[start..end].trim();
+        let (stmt, lead) = match stmt
+            .strip_prefix("unsafe { ")
+            .and_then(|r| r.strip_suffix(" }"))
+        {
+            Some(inner) => (inner, "unsafe {"),
+            None => (stmt, ""),
+        };
         let value = stmt
             .strip_prefix(name)?
             .trim_start()
             .strip_prefix('=')?
             .strip_suffix(';')?;
-        if value.starts_with('=') || !pure_value(value.trim()) || !text[start..o].trim().is_empty()
-        {
+        if value.starts_with('=') || !pure_value(value.trim()) || text[start..o].trim() != lead {
             return None;
         }
         lines.insert((start, end));
@@ -743,6 +751,19 @@ mod tests {
         // The block the writes filled goes; the one with another statement stays.
         assert_eq!(after.matches("unsafe {").count(), 1, "{after}");
         assert!(after.contains("self.n = temp[3];"), "{after}");
+    }
+
+    #[test]
+    fn a_write_alone_in_a_one_line_unsafe_block_takes_the_block() {
+        // The canonical layout's `unsafe { stmt; }` (v3.4 Wave 11B-1).
+        let body = "        #[slot(0)] let mut a: i16 = 0;\n        unsafe { a = temp[0]; }\n        unsafe { self.n = temp[3]; }\n";
+        let after = without_dead_locals("", body).expect("a fix");
+        assert!(!after.contains("a = "), "{after}");
+        assert_eq!(after.matches("unsafe {").count(), 1, "{after}");
+        assert!(
+            after.contains("        unsafe { self.n = temp[3]; }\n"),
+            "{after}"
+        );
     }
 
     #[test]

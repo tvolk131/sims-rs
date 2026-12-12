@@ -63,6 +63,14 @@ fn code_of(l: &str) -> &str {
     l.find("//").map_or(l, |at| &l[..at]).trim()
 }
 
+/// Whether line `l` holds only attributes (past any comment), which go with the statement on
+/// the next line: not a statement that starts with its own (`#[temp(0)] let x;`, the canonical
+/// layout's line for a pinned `let`).
+pub(super) fn attributes_only(l: &str) -> bool {
+    let code = code_of(l);
+    code.starts_with("#[") && code.ends_with(']')
+}
+
 /// Whether the statement starting on line `i` of `ls` is the body of an `else` (a line before
 /// it ending in `else`, past any comment) or carries an attribute: no run starts there.
 fn after_else_or_attribute(ls: &[(usize, &str)], i: usize) -> bool {
@@ -74,7 +82,7 @@ fn after_else_or_attribute(ls: &[(usize, &str)], i: usize) -> bool {
     else {
         return false;
     };
-    prev.ends_with("else") || prev.starts_with("#[")
+    prev.ends_with("else") || attributes_only(prev)
 }
 
 /// Whether `s`'s brackets balance, none closing before it opens.
@@ -254,7 +262,7 @@ fn bool_tails_with(text: &str, flip: bool) -> Vec<Vec<Rewrite>> {
                 || c.contains('?')
                 || opaque(c)
                 || !balanced(c)
-                || i > 0 && ls[i - 1].1.trim_start().starts_with("#[")
+                || i > 0 && attributes_only(ls[i - 1].1)
             {
                 return None;
             }
@@ -691,7 +699,7 @@ pub(super) fn min_max(text: &str) -> Vec<Vec<Rewrite>> {
             let (x, m, b) = clamp_at(&ls, i, pad, "if ")?;
             if i > 0 {
                 let prev = ls[i - 1].1.trim_start();
-                if prev.ends_with("else") || prev.starts_with("#[") {
+                if prev.ends_with("else") || attributes_only(prev) {
                     return None;
                 }
             }
@@ -861,17 +869,40 @@ fn guard_at<'a>(ls: &[(usize, &'a str)], i: usize, pad: &str) -> Option<(&'a str
 /// A run joins as many guards as fit one line of at most [`MAX_LINE`] columns; a guard after an
 /// `else` or an attribute is left alone.
 pub(super) fn guard_joins(text: &str) -> Vec<Vec<Rewrite>> {
+    guard_joins_with(text, false)
+}
+
+/// [`guard_joins`] for each run of three guards or more left after it (one whose join builds
+/// other bytes, as a first test that compiles otherwise as an operand may), from its second
+/// guard on (v3.4 Wave 11B-1).
+pub(super) fn guard_joins_after_first(text: &str) -> Vec<Vec<Rewrite>> {
+    guard_joins_with(text, true)
+}
+
+fn guard_joins_with(text: &str, after_first: bool) -> Vec<Vec<Rewrite>> {
     let ls = lines(text);
     let mut out = Vec::new();
     let mut i = 0;
     while i < ls.len() {
-        let (start, l) = ls[i];
+        let (_, l) = ls[i];
         let pad = &l[..indent(l)];
         let site = (|| {
-            let (c, exit) = guard_at(&ls, i, pad)?;
+            let (_, first_exit) = guard_at(&ls, i, pad)?;
             if after_else_or_attribute(&ls, i) {
                 return None;
             }
+            // The run from its second guard, which a third guard follows.
+            let i = if after_first {
+                let same = |k: usize| guard_at(&ls, k, pad).is_some_and(|(_, e)| e == first_exit);
+                if !same(i + 3) || !same(i + 6) {
+                    return None;
+                }
+                i + 3
+            } else {
+                i
+            };
+            let start = ls[i].0;
+            let (c, exit) = guard_at(&ls, i, pad)?;
             let side = |c: &str| {
                 if top_ops(c).iter().any(|(_, op)| *op == "&&") {
                     format!("({c})")
@@ -912,50 +943,83 @@ pub(super) fn guard_joins(text: &str) -> Vec<Vec<Rewrite>> {
     out
 }
 
-/// Each `unsafe { .. }` block right after another at the same indent, joined into it (the
-/// first's `}` and the second's `unsafe {` go). A block is found by its own lines:
-/// `unsafe {` and its `}` at the indent.
+/// The `unsafe { .. }` statement block line `i` opens, in either layout the formatter gives
+/// it: on its line (`unsafe { stmt; }`, one statement) or over lines (`unsafe {`, its body
+/// one indent in or blank, ending in a statement's `;` or `}`, and its `}` at the opener's
+/// indent). A block ending in a value (a tail expression) is no statement block.
+struct UnsafeBlock<'a> {
+    /// The body's lines, without the indent they share.
+    body: Vec<&'a str>,
+    /// The offsets of the body's first byte and just past its last.
+    span: (usize, usize),
+    /// The line the block ends on.
+    end: usize,
+}
+
+fn unsafe_block<'a>(ls: &[(usize, &'a str)], i: usize) -> Option<UnsafeBlock<'a>> {
+    let (at, l) = *ls.get(i)?;
+    let ind = indent(l);
+    let t = &l[ind..];
+    if let Some(stmt) = t
+        .strip_prefix("unsafe { ")
+        .and_then(|r| r.strip_suffix(" }"))
+    {
+        let start = at + ind + "unsafe { ".len();
+        return stmt.ends_with(';').then(|| UnsafeBlock {
+            body: vec![stmt],
+            span: (start, start + stmt.len()),
+            end: i,
+        });
+    }
+    if t != "unsafe {" {
+        return None;
+    }
+    let end = (i + 1..ls.len()).find(|&j| indent(ls[j].1) <= ind && !ls[j].1.is_empty())?;
+    if ls[end].1 != format!("{}}}", &l[..ind]) || end == i + 1 {
+        return None;
+    }
+    let inner = format!("{}    ", &l[..ind]);
+    let body = ls[i + 1..end]
+        .iter()
+        .map(|&(_, b)| {
+            if b.is_empty() {
+                Some(b)
+            } else {
+                b.strip_prefix(inner.as_str())
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if !code_of(ls[end - 1].1).ends_with([';', '}']) {
+        return None;
+    }
+    let (first, last) = (ls[i + 1], ls[end - 1]);
+    Some(UnsafeBlock {
+        body,
+        span: (first.0 + inner.len(), last.0 + last.1.len()),
+        end,
+    })
+}
+
+/// Each `unsafe { .. }` statement block right after another at the same indent, joined into
+/// it: what lies between the first's last statement and the second's first (the first's `}`
+/// and the second's `unsafe {`) goes, in either layout ([`unsafe_block`]).
 pub(super) fn unsafe_pairs(text: &str) -> Vec<Vec<Rewrite>> {
     let ls = lines(text);
     let mut out = Vec::new();
-    let mut open: Vec<Option<usize>> = vec![None; ls.len()];
-    // Each `}` line's opener at its indent.
-    let mut stack: Vec<(usize, usize)> = Vec::new();
-    for (i, &(_, l)) in ls.iter().enumerate() {
-        let ind = indent(l);
-        let t = &l[ind..];
-        if t.starts_with('}') {
-            while stack.last().is_some_and(|&(_, d)| d > ind) {
-                stack.pop();
-            }
-            if let Some(&(o, d)) = stack.last()
-                && d == ind
-            {
-                stack.pop();
-                open[i] = Some(o);
-            }
-        }
-        if t.ends_with('{') {
-            stack.push((i, ind));
-        }
-    }
-    for i in 1..ls.len() {
-        let (at, l) = ls[i];
-        let ind = indent(l);
-        if &l[ind..] != "unsafe {" {
+    for i in 0..ls.len() {
+        let Some(first) = unsafe_block(&ls, i) else {
             continue;
-        }
-        let pad = &l[..ind];
-        let (prev_at, prev) = ls[i - 1];
-        if prev != format!("{pad}}}") {
+        };
+        let Some(second) = unsafe_block(&ls, first.end + 1) else {
             continue;
-        }
-        if open[i - 1].is_none_or(|o| ls[o].1 != format!("{pad}unsafe {{")) {
+        };
+        let pad = &ls[i].1[..indent(ls[i].1)];
+        if !ls[first.end + 1].1.starts_with(pad) || indent(ls[first.end + 1].1) != pad.len() {
             continue;
         }
         out.push(vec![Rewrite {
-            range: prev_at..at + l.len() + 1,
-            text: String::new(),
+            range: first.span.1..second.span.0,
+            text: format!("\n{pad}    "),
         }]);
     }
     out
@@ -1019,15 +1083,11 @@ pub(super) fn sprite_runs(text: &str) -> Vec<Vec<Rewrite>> {
         let (_, l) = *ls.get(i)?;
         let ind = indent(l);
         let pad = &l[..ind];
-        if &l[ind..] != "unsafe {" {
+        let block = unsafe_block(&ls, i)?;
+        let [stmt] = block.body[..] else {
             return None;
-        }
-        let v = ls
-            .get(i + 1)?
-            .1
-            .strip_prefix(pad)?
-            .strip_prefix("    temp[0] = ")?
-            .strip_suffix(';')?;
+        };
+        let v = stmt.strip_prefix("temp[0] = ")?.strip_suffix(';')?;
         if v.is_empty()
             || !v
                 .trim_start_matches('-')
@@ -1037,11 +1097,12 @@ pub(super) fn sprite_runs(text: &str) -> Vec<Vec<Rewrite>> {
             return None;
         }
         let close = format!("{pad}}}");
-        if ls.get(i + 2)?.1 != close || ls.get(i + 3)?.1 != format!("{pad}raw {{") {
+        let open = block.end + 1;
+        if ls.get(open)?.1 != format!("{pad}raw {{") {
             return None;
         }
-        let end = (i + 4..ls.len()).find(|&j| ls[j].1 == close)?;
-        let body = &ls[i + 4..end];
+        let end = (open + 1..ls.len()).find(|&j| ls[j].1 == close)?;
+        let body = &ls[open + 1..end];
         if !body.iter().any(|&(_, b)| b.contains("scope(27, 0) := ")) {
             return None;
         }
@@ -1115,7 +1176,7 @@ pub(super) fn else_if_tails(text: &str) -> Vec<Vec<Rewrite>> {
             if a.starts_with("let ") || opaque(a) {
                 return None;
             }
-            if i > 0 && ls[i - 1].1.trim_start().starts_with("#[") {
+            if i > 0 && attributes_only(ls[i - 1].1) {
                 return None;
             }
             let close = format!("{pad}}}");
@@ -1354,7 +1415,7 @@ impl Model {
                 break;
             }
             let applied = apply_groups(&text, &kept);
-            text = sims_antics::v2::fmt::format_v2_source_expanded(&applied).unwrap_or(applied);
+            text = sims_antics::v2::fmt::format_v2_source(&applied).unwrap_or(applied);
             if sims_antics::v2::trial_exhausted() {
                 break;
             }
@@ -1443,7 +1504,7 @@ impl Model {
             if t == base {
                 return (t, r, c);
             }
-            let t = sims_antics::v2::fmt::format_v2_source_expanded(&t).unwrap_or(t);
+            let t = sims_antics::v2::fmt::format_v2_source(&t).unwrap_or(t);
             let worse = raw_animates::worse_trees(&t, &base);
             if worse.as_ref().is_some_and(BTreeSet::is_empty) {
                 return (t, r, c);
@@ -1490,6 +1551,10 @@ impl Model {
             Form {
                 no_larger: true,
                 ..Form::proven(guard_joins, 2)
+            },
+            Form {
+                no_larger: true,
+                ..Form::proven(guard_joins_after_first, 1)
             },
             Form::bytes(sprite_runs, 1),
             Form::bytes(unsafe_pairs, 3),

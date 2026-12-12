@@ -394,13 +394,16 @@ fn prim_local_indices(p: &PrimitiveCall, out: &mut Vec<i16>) {
 /// [`stmt_operands`] lists: every operand field of its primitive, the `local:` fields, and
 /// the numbers a primitive's flags make a local (Special Effect's duration, Push
 /// Interaction's object), whether or not its mode reads them (an over-approximation, after
-/// `verify.rs`'s `primitive_frame_uses`). `None` when it may read any local: a dialog's or
-/// action string's `$Local` tokens, or an op the lift does not model.
+/// `verify.rs`'s `primitive_frame_uses`). `None` when it may read any local: a dialog's,
+/// action string's or captioned Special Effect's `$Local` tokens (a caption, `str_index` not
+/// 0, is formatted when the effect shows, as `sims-antics`' frame uses and the verifier read
+/// it), or an op the lift does not model.
 fn stmt_frame_locals(s: &Stmt) -> Option<Vec<i16>> {
     fn prim(p: &PrimitiveCall, out: &mut Vec<i16>) -> Option<()> {
         let mut operand = |r: &OperandRef| out.extend(direct_local(r));
         match p {
             PrimitiveCall::Dialog { .. } | PrimitiveCall::ActionString { .. } => return None,
+            PrimitiveCall::SpecialEffect { str_index, .. } if *str_index != 0 => return None,
             PrimitiveCall::Padded { call, .. } => return prim(call, out),
             PrimitiveCall::GetDistanceTo { from, .. }
             | PrimitiveCall::FindBestObject { origin: from, .. }
@@ -589,4 +592,68 @@ pub(super) fn type_test_locals(body: &[Stmt], named: u16) -> BTreeSet<i16> {
     });
     out.retain(|i| !numbers.contains(i));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn operand(scope: u8, index: i16) -> OperandRef {
+        OperandRef::Direct(Operand { scope, index })
+    }
+
+    /// `local[1] := 0; while set_to_next(person, dest: local[1]) { special_effect(..) }`.
+    fn walk(str_index: u8) -> (Stmt, Stmt) {
+        let init = Stmt::Assign {
+            span: sims_antics::Span::default(),
+            lhs: operand(25, 1),
+            op: AssignOp::Set,
+            rhs: operand(7, 0),
+        };
+        let effect = Stmt::Primitive {
+            span: sims_antics::Span::default(),
+            prim: PrimitiveCall::SpecialEffect {
+                duration: 30,
+                kind: 1,
+                size: 0,
+                flags: 0,
+                str_index,
+            },
+            branches: None,
+        };
+        let w = Stmt::While {
+            span: sims_antics::Span::default(),
+            cond: Condition::Primitive {
+                span: sims_antics::Span::default(),
+                prim: PrimitiveCall::SetToNext {
+                    mode: 1,
+                    guid: 0,
+                    dest: Some(operand(25, 1)),
+                    local: LocalRef::Index(0),
+                },
+            },
+            body: vec![effect],
+            label: None,
+        };
+        (init, w)
+    }
+
+    /// A captioned Special Effect may read any local through its caption's `$Local` tokens
+    /// (v3.4 Wave 10E-1, `sims-antics`' frame uses and the verifier), so a body holding one
+    /// keeps its loop the plain `while` the lift cannot give slots of its own; without a
+    /// caption the effect names no local and the walk is a `for`.
+    #[test]
+    fn a_captioned_effect_names_every_local() {
+        let (init, w) = walk(0);
+        assert!(for_each_core(&init, &w, None).is_some());
+        let (init, w) = walk(2);
+        assert!(for_each_core(&init, &w, None).is_none());
+        assert_eq!(
+            stmt_frame_locals(&match w {
+                Stmt::While { body, .. } => body[0].clone(),
+                _ => unreachable!(),
+            }),
+            None
+        );
+    }
 }
