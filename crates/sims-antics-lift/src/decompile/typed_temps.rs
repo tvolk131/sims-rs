@@ -8,6 +8,14 @@
 //! (the block a label opens runs nothing first). Inside `unsafe { }`, a temp none of these
 //! names is read by number (`temp[k]`, the word the call passes on unchanged).
 //!
+//! v3.4 Wave 10B-1: a callee's `#[stack_obj]` parameter takes the object the call passes last
+//! (where the compiler reads the cursor of a pass-through), the words their places around it:
+//! `f(sim, obj, temps(3))` to `fn f(.., x: i16, #[stack_obj] o: Object)` is `f(sim, 3, obj)`.
+//! A run of stores may follow other statements in its `unsafe { }` block, which stay
+//! (`unsafe { stack_obj = o; temp[0] = v; }`), where none of them names a temp. In behavioral
+//! mode a call left outside `unsafe { }` with a temp nothing names reads it by number in the
+//! block [`super::with_temps`] would write around the macro ([`register_rewrites`]).
+//!
 //! An `extern mod` fn the file declares with no parameters, or with positional words alone,
 //! all of whose calls pass the temps, takes `#[temp(k)]` parameters for the temps the calls
 //! stage. Its calls then name them: `#[temp(k)]` parameters store nothing for a binding of
@@ -30,6 +38,8 @@ use sims_antics_lint::{Applicability, LintFix, TextEdit};
 /// the openings of plain and labelled blocks: its range, and each temp's value.
 struct Prefix {
     range: std::ops::Range<usize>,
+    /// Whether the run is the whole `unsafe { }` block (else its trailing statements).
+    whole: bool,
     stores: BTreeMap<u8, String>,
 }
 
@@ -67,41 +77,75 @@ fn prefix(src: &Src, p: &PassThrough) -> Option<Prefix> {
         if !src.is_unsafe_brace(open) || src.stmt_start(b, kw) != kw {
             return None;
         }
-        let mut stores = BTreeMap::new();
+        // The block's statements, each `(first token, its `;`)`.
+        let mut stmts = Vec::new();
         let mut j = open + 1;
         while j < prev {
+            let end = (j..prev)
+                .find(|&e| src.tree.encl[e] == Some(open) && src.kind(e) == Some(&K::Semicolon))?;
+            stmts.push((j, end));
+            j = end + 1;
+        }
+        // The run is the block's trailing raw stores; statements before them stay (v3.4
+        // Wave 10B-1: `unsafe { stack_obj = o; temp[0] = v; }` keeps `stack_obj = o;`).
+        let is_store = |j: usize| {
+            src.ident(j, "temp")
+                && src.kind(j + 1) == Some(&K::LBracket)
+                && matches!(src.kind(j + 2), Some(K::Int(_)))
+                && src.kind(j + 3) == Some(&K::RBracket)
+                && src.kind(j + 4) == Some(&K::Assign)
+                && src
+                    .start(j + 4)
+                    .is_some_and(|at| !src.text[at..].starts_with(":="))
+        };
+        let lead = stmts.len()
+            - stmts
+                .iter()
+                .rev()
+                .take_while(|&&(j, _)| is_store(j))
+                .count();
+        if lead == stmts.len() {
+            return None;
+        }
+        // A leading statement reading a temp the run stores would read it before the store.
+        if stmts[..lead]
+            .iter()
+            .any(|&(a, e)| (a..e).any(|t| src.ident(t, "temp")))
+        {
+            return None;
+        }
+        let mut stores = BTreeMap::new();
+        for &(j, end) in &stmts[lead..] {
             let Some(K::Int(n)) = src.kind(j + 2) else {
                 return None;
             };
-            if !src.ident(j, "temp")
-                || src.kind(j + 1) != Some(&K::LBracket)
-                || src.kind(j + 3) != Some(&K::RBracket)
-                || src.kind(j + 4) != Some(&K::Assign)
-                || src
-                    .start(j + 4)
-                    .is_none_or(|at| src.text[at..].starts_with(":="))
-            {
-                return None;
-            }
-            let end = (j + 5..prev)
-                .find(|&e| src.tree.encl[e] == Some(open) && src.kind(e) == Some(&K::Semicolon))?;
             let value = src.slice(j + 5, end.checked_sub(1)?)?.to_owned();
             if stores.insert(u8::try_from(*n).ok()?, value).is_some() {
                 return None;
             }
-            j = end + 1;
+        }
+        let range = if lead == 0 {
+            src.start(kw)?..src.end(prev)?
+        } else {
+            src.end(stmts[lead - 1].1)?..src.end(stmts[stmts.len() - 1].1)?
+        };
+        // The removal would take a comment with it (one after the kept statement's `;`).
+        if slice_has_comment(&src.text[range.clone()]) {
+            return None;
         }
         return Some(Prefix {
-            range: src.start(kw)?..src.end(prev)?,
+            range,
+            whole: lead == 0,
             stores,
         });
     }
 }
 
-/// The temp each parameter takes, in order (a positional parameter its place's).
-fn temp_slots(slots: &[AbiParamSlot]) -> Option<Vec<u8>> {
+/// The temp each parameter takes, in order (a positional parameter its place's), `None` for
+/// the one `#[stack_obj]` parameter (the object the call passes last).
+fn temp_slots(slots: &[AbiParamSlot]) -> Option<Vec<Option<u8>>> {
     let mut place = 0u8;
-    slots
+    let out: Vec<Option<u8>> = slots
         .iter()
         .map(|s| match s {
             AbiParamSlot::Positional => {
@@ -111,7 +155,8 @@ fn temp_slots(slots: &[AbiParamSlot]) -> Option<Vec<u8>> {
             AbiParamSlot::Temp(k) => Some(*k),
             AbiParamSlot::StackObj => None,
         })
-        .collect()
+        .collect();
+    (out.iter().filter(|k| k.is_none()).count() <= 1).then_some(out)
 }
 
 /// The callee's key in [`Callees::params`].
@@ -130,8 +175,10 @@ fn typed_call(
     p: &PassThrough,
     slots: &[AbiParamSlot],
     pre: Option<&Prefix>,
+    force: bool,
 ) -> Option<(String, bool)> {
-    let temps = temp_slots(slots)?;
+    let order = temp_slots(slots)?;
+    let temps: Vec<u8> = order.iter().flatten().copied().collect();
     if temps.is_empty() {
         return None;
     }
@@ -150,11 +197,22 @@ fn typed_call(
         }
     }
     let mut values: Vec<String> = p.kept_text(src)?.into_iter().map(str::to_owned).collect();
+    // A `#[stack_obj]` parameter's object is the call's last argument before the temps (where
+    // the compiler reads it); it takes its place among the words.
+    let mut object = if order.contains(&None) {
+        Some(values.pop()?)
+    } else {
+        None
+    };
     let mut taken = BTreeSet::new();
     // Inside `unsafe { }` a temp nothing names is read by number.
-    let in_unsafe = src.in_unsafe(p.temps);
+    let in_unsafe = src.in_unsafe(p.temps) || force;
     let register = |k: u8| in_unsafe.then(|| format!("temp[{k}]"));
-    for &k in &temps {
+    for &slot in &order {
+        let Some(k) = slot else {
+            values.push(object.take()?);
+            continue;
+        };
         if let Some(&(a, b)) = p.staged.get(usize::from(k)) {
             let value = src.slice(a, b)?;
             if value.replace(' ', "") == format!("temp[{k}]") {
@@ -181,19 +239,87 @@ fn typed_call(
     Some((p.call_with(src, &values)?, takes))
 }
 
-/// The rewrites writing the pass-through `p` as the typed call to a callee taking `slots`.
-fn typed_rewrites(src: &Src, p: &PassThrough, slots: &[AbiParamSlot]) -> Option<Vec<Rewrite>> {
+/// Which typed calls [`call_groups`] writes. Each kind is tried in a step of its own: a step's
+/// trials have a build budget, which candidates of another kind in the same tree would spend.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The typed calls of Wave 6G-2: no `#[stack_obj]` parameter, and a store run that is its
+    /// whole `unsafe { }` block.
+    Plain,
+    /// v3.4 Wave 10B-1's: a `#[stack_obj]` parameter, or a store run after other statements.
+    Wider,
+    /// The register form ([`register_rewrites`]).
+    Register,
+}
+
+/// The rewrites writing the pass-through `p` as the typed call to a callee taking `slots`,
+/// and whether it is [`Kind::Wider`].
+fn typed_rewrites(
+    src: &Src,
+    p: &PassThrough,
+    slots: &[AbiParamSlot],
+) -> Option<(Vec<Rewrite>, bool)> {
     let pre = prefix(src, p);
-    let (call, takes) = typed_call(src, p, slots, pre.as_ref())?;
-    let mut out = vec![Rewrite {
+    let (call, takes) = typed_call(src, p, slots, pre.as_ref(), false)?;
+    let wider = slots.iter().any(|s| matches!(s, AbiParamSlot::StackObj))
+        || (takes && pre.as_ref().is_some_and(|pre| !pre.whole));
+    let out = vec![Rewrite {
         range: src.start(p.head)?..src.end(p.close)?,
         text: call,
     }];
-    if takes {
+    Some((
+        with_prefix(src, out, takes.then_some(pre).flatten())?,
+        wider,
+    ))
+}
+
+/// Behavioral (v3.4 Wave 10B-1): the pass-through `p` outside `unsafe { }` whose typed call
+/// needs a temp nothing names, as that call reading it by number in the `unsafe { }` block
+/// [`super::with_temps`] would write around `call_with_temps!(..)`: `unsafe { f(c, temp[0]) }`
+/// for `unsafe { call_with_temps!(f(c)) }`. Its build stores the word into its own temp
+/// (other bytes), so each is kept where its tree's proof holds.
+fn register_rewrites(src: &Src, p: &PassThrough, slots: &[AbiParamSlot]) -> Option<Vec<Rewrite>> {
+    if src.in_unsafe(p.temps) {
+        return None;
+    }
+    let pre = prefix(src, p);
+    let (call, takes) = typed_call(src, p, slots, pre.as_ref(), true)?;
+    // A call naming every word is the typed call's, tried before.
+    if typed_call(src, p, slots, pre.as_ref(), false).is_some() {
+        return None;
+    }
+    let block = src.block_of(p.temps)?;
+    let first = src.stmt_start(block, p.head);
+    // An expression statement: the call (under `?`) and its `;`, in the block.
+    let after = if src.kind(p.close + 1) == Some(&K::Question) {
+        p.close + 2
+    } else {
+        p.close + 1
+    };
+    let out = if first == p.head && src.kind(after) == Some(&K::Semicolon) {
+        let tail = src.text.get(src.end(p.close)?..src.end(after)?)?;
+        vec![Rewrite {
+            range: src.start(first)?..src.end(after)?,
+            text: format!("unsafe {{ {call}{tail} }}"),
+        }]
+    } else {
+        vec![Rewrite {
+            range: src.start(p.head)?..src.end(p.close)?,
+            text: format!("unsafe {{ {call} }}"),
+        }]
+    };
+    with_prefix(src, out, takes.then_some(pre).flatten())
+}
+
+/// `out` and, where the call takes it, the removal of its [`Prefix`].
+fn with_prefix(src: &Src, mut out: Vec<Rewrite>, pre: Option<Prefix>) -> Option<Vec<Rewrite>> {
+    if let Some(pre) = pre {
         // The run's line goes whole when nothing else is on it.
-        let mut range = pre?.range;
+        let mut range = pre.range;
         let line = src.text[..range.start].rfind('\n').map_or(0, |n| n + 1);
-        if src.text[line..range.start].trim().is_empty() && src.text[range.end..].starts_with('\n')
+        if pre.whole
+            && src.text[line..range.start].trim().is_empty()
+            && src.text[range.end..].starts_with('\n')
         {
             range = line..range.end + 1;
         }
@@ -222,14 +348,45 @@ fn span_of(group: &[Rewrite]) -> std::ops::Range<usize> {
     start..end
 }
 
-/// Each pass-through to a callee declaring word parameters, as its typed call: one group a
-/// call, disjoint (a call in another's arguments waits a round).
-fn call_groups(src: &Src, callees: &Callees, sites: &[PassThrough]) -> Vec<Vec<Rewrite>> {
+/// `groups` with the groups of one `fn` of `text` that write the same text joined: a proof
+/// keeps all of them or none. One kept alone would part copies a later pass joins (two
+/// branches ending in one call, its tail hoisted), and leave the tree with more `unsafe`.
+fn same_text_joined(text: &str, groups: Vec<Vec<Rewrite>>) -> Vec<Vec<Rewrite>> {
+    let mut joined: BTreeMap<(Option<usize>, Vec<String>), Vec<Rewrite>> = BTreeMap::new();
+    let mut order = Vec::new();
+    for g in groups {
+        let at = text[..span_of(&g).start].rfind("fn ");
+        let key = (at, g.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+        if !joined.contains_key(&key) {
+            order.push(key.clone());
+        }
+        joined.entry(key).or_default().extend(g);
+    }
+    order
+        .into_iter()
+        .filter_map(|k| joined.remove(&k))
+        .collect()
+}
+
+/// Each pass-through to a callee declaring word parameters, as its typed call of `kind`: one
+/// group a call, disjoint (a call in another's arguments waits a round).
+fn call_groups(
+    src: &Src,
+    callees: &Callees,
+    sites: &[PassThrough],
+    kind: Kind,
+) -> Vec<Vec<Rewrite>> {
     let mut groups: Vec<Vec<Rewrite>> = sites
         .iter()
         .filter_map(|p| {
             let slots = callees.params.get(&callee_key(p)?)?;
-            typed_rewrites(src, p, slots)
+            match kind {
+                Kind::Register => register_rewrites(src, p, slots),
+                _ => {
+                    let (g, wider) = typed_rewrites(src, p, slots)?;
+                    (wider == (kind == Kind::Wider)).then_some(g)
+                }
+            }
         })
         .collect();
     groups.sort_by_key(|g| {
@@ -285,7 +442,7 @@ fn extern_groups(src: &Src, callees: &Callees, sites: &[PassThrough]) -> Vec<Vec
             .collect();
         let Some(mut group) = mine
             .iter()
-            .map(|p| typed_rewrites(src, p, &temps))
+            .map(|p| typed_rewrites(src, p, &temps).map(|(g, _)| g))
             .collect::<Option<Vec<_>>>()
             .map(|g| g.concat())
         else {
@@ -387,10 +544,12 @@ impl Model {
                 break;
             }
             let before = text.clone();
-            // Externs (each with its calls), then calls, by the bytes; then, behavioral,
-            // the calls the bytes refused, by the proofs.
-            for step in 0..3 {
-                if step == 2 && !self.behavioral {
+            // Externs (each with its calls), then calls (plain, then wider), by the bytes;
+            // then, behavioral, the calls the bytes refused (plain, then wider), by the
+            // proofs; then the calls left reading their temps by number
+            // ([`register_rewrites`]), by the proofs.
+            for step in 0..6 {
+                if step >= 3 && !self.behavioral {
                     break;
                 }
                 let Some(found) = callees(&text, &std_globals) else {
@@ -400,16 +559,21 @@ impl Model {
                     break;
                 };
                 let sites = pass_throughs(&src);
+                let kind = match step {
+                    1 | 3 => Kind::Plain,
+                    2 | 4 => Kind::Wider,
+                    _ => Kind::Register,
+                };
                 let groups = if step == 0 {
                     extern_groups(&src, &found, &sites)
                 } else {
-                    call_groups(&src, &found, &sites)
+                    call_groups(&src, &found, &sites, kind)
                 };
                 if groups.is_empty() {
                     continue;
                 }
-                if step == 2 {
-                    let fixes = groups
+                if step >= 3 {
+                    let fixes = same_text_joined(&text, groups)
                         .into_iter()
                         .map(|g| LintFix {
                             edits: g
@@ -462,7 +626,10 @@ mod tests {
         }
         let src = Src::new(text).expect("tokenizes");
         let sites = pass_throughs(&src);
-        apply_groups(text, &call_groups(&src, &found, &sites))
+        // Both typed kinds, as the bytes steps try them (one group a call, disjoint).
+        let mut groups = call_groups(&src, &found, &sites, Kind::Plain);
+        groups.extend(call_groups(&src, &found, &sites, Kind::Wider));
+        apply_groups(text, &groups)
     }
 
     #[test]
@@ -517,6 +684,130 @@ mod tests {
             ),
             body("        unsafe { temp[1] = s; temp[4] = t; }\n        self.g(sim, temps(a));")
         );
+    }
+
+    #[test]
+    fn a_stack_obj_parameter_takes_the_object_the_call_passes_last() {
+        use AbiParamSlot::{Positional, StackObj};
+        let body = |b: &str| {
+            format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n")
+        };
+        // v3.4 Wave 10B-1: the words take their places around the object.
+        assert_eq!(
+            typed(
+                &body("        self.g(sim, obj, temps(3, x))?;"),
+                &[((None, "g"), vec![Positional, StackObj, Positional])]
+            ),
+            body("        self.g(sim, 3, obj, x)?;")
+        );
+        assert_eq!(
+            typed(
+                &body("        unsafe { temp[0] = 2; }\n        self.g(sim, obj, temps);"),
+                &[((None, "g"), vec![Positional, StackObj])]
+            ),
+            body("        self.g(sim, 2, obj);")
+        );
+        // Two `#[stack_obj]` parameters name no place.
+        assert_eq!(
+            typed(
+                &body("        self.g(sim, obj, temps(3));"),
+                &[((None, "g"), vec![Positional, StackObj, StackObj])]
+            ),
+            body("        self.g(sim, obj, temps(3));")
+        );
+    }
+
+    #[test]
+    fn a_temp_nothing_names_is_read_by_number_in_the_unsafe_block_the_macro_would_take() {
+        use AbiParamSlot::Positional;
+        let body = |b: &str| {
+            format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n")
+        };
+        let registered = |text: &str| {
+            let mut found = Callees::default();
+            found
+                .params
+                .insert((None, "g".to_owned()), vec![Positional, Positional]);
+            let src = Src::new(text).expect("tokenizes");
+            let sites = pass_throughs(&src);
+            apply_groups(text, &call_groups(&src, &found, &sites, Kind::Register))
+        };
+        // A statement takes the `unsafe { }` whole, an expression around the call.
+        assert_eq!(
+            registered(&body("        self.g(sim, temps)?;")),
+            body("        unsafe { self.g(sim, temp[0], temp[1])?; }")
+        );
+        assert_eq!(
+            registered(&body(
+                "        if !self.g(sim, temps(3)) {\n            return false;\n        }"
+            )),
+            body(
+                "        if !unsafe { self.g(sim, 3, temp[1]) } {\n            return false;\n        }"
+            )
+        );
+        // Only where the proof step asks: the bytes step leaves it.
+        let bare = body("        self.g(sim, temps)?;");
+        assert_eq!(
+            typed(&bare, &[((None, "g"), vec![Positional, Positional])]),
+            bare
+        );
+    }
+
+    #[test]
+    fn a_store_run_after_other_statements_in_its_block_is_taken_and_they_stay() {
+        use AbiParamSlot::Positional;
+        let body = |b: &str| {
+            format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n")
+        };
+        assert_eq!(
+            typed(
+                &body(
+                    "        unsafe { stack_obj = o; temp[0] = 2; }\n        self.g(sim, temps);"
+                ),
+                &[((None, "g"), vec![Positional])]
+            ),
+            body("        unsafe { stack_obj = o; }\n        self.g(sim, 2);")
+        );
+        // A statement before the run that reads a temp stays with the run.
+        let reads = body(
+            "        unsafe { stack_obj = temp[0]; temp[0] = 2; }\n        self.g(sim, temps);",
+        );
+        assert_eq!(typed(&reads, &[((None, "g"), vec![Positional])]), reads);
+        // So does a block whose stores come first.
+        let first =
+            body("        unsafe { temp[0] = 2; stack_obj = o; }\n        self.g(sim, temps);");
+        assert_eq!(typed(&first, &[((None, "g"), vec![Positional])]), first);
+        // A comment the removal would take stays, with the run.
+        let noted = body(
+            "        unsafe {\n            stack_obj = o; // the note\n            temp[0] = 2;\n        }\n        self.g(sim, temps);",
+        );
+        assert_eq!(typed(&noted, &[((None, "g"), vec![Positional])]), noted);
+    }
+
+    #[test]
+    fn copies_of_one_call_in_one_fn_are_one_proof_group() {
+        let text = "fn f() {\n    if c {\n        g(temps)\n    } else {\n        g(temps)\n    }\n}\nfn h() {\n    g(temps)\n}\n";
+        let at = |n: usize| {
+            let k = text.match_indices("g(temps)").nth(n).expect("site").0;
+            vec![Rewrite {
+                range: k..k + 8,
+                text: "g(temp[0])".into(),
+            }]
+        };
+        let other = vec![Rewrite {
+            range: 0..2,
+            text: "fn".into(),
+        }];
+        let joined = same_text_joined(text, vec![at(0), other.clone(), at(1), at(2)]);
+        // `f`'s two copies go together; `h`'s, and another text, stay apart.
+        assert_eq!(joined.len(), 3);
+        let ranges = |g: &[Rewrite]| g.iter().map(|r| r.range.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            ranges(&joined[0]),
+            [ranges(&at(0)), ranges(&at(1))].concat()
+        );
+        assert_eq!(ranges(&joined[1]), ranges(&other));
+        assert_eq!(ranges(&joined[2]), ranges(&at(2)));
     }
 
     #[test]

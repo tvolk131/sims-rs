@@ -885,6 +885,12 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: a walk whose reset one statement parts from its loop, that statement
+    // first (v3.4 Wave 10B-1), kept where its tree's proof holds.
+    let (text, recompiled, checks) = model.commuted_walks(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each spawn no one reads in the cursor after it, in its `Option` form (v3.3 Wave 8A-2):
     // `.spawn().is_some()` / `.is_none()` in a test, `let _ = S.spawn();` as a last statement.
     // After the cursor handles and first finds, before the final joins (which may take the
