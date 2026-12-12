@@ -79,19 +79,23 @@ fn a_temps_call_passes_the_temps_through() {
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
         // v3.2 Wave 6G-2: a call staging literals is no literal call (that one passes no
-        // temps), so it passes them through: `call_with_temps!(..)` after the stores.
+        // temps), so it passes them through: `call_with_temps!(..)`. v3.4 Wave 10D-2: the
+        // staged words are named in it, in place of the stores; the call staging nothing
+        // stays bare.
+        assert_eq!(
+            caller.matches("call_with_temps!(self.add(3, 4))?;").count(),
+            1,
+            "{caller}"
+        );
         assert_eq!(
             caller.matches("call_with_temps!(self.add())").count(),
-            2,
+            1,
             "{caller}"
         );
-        assert!(
-            caller.contains(
-                "temp[0] = 3;\n            temp[1] = 4;\n            call_with_temps!(self.add())?;"
-            ),
-            "{caller}"
+        lacks(
+            caller,
+            &["call 4300", "add(temp[0]", "(temps", "temp[0] = 3;"],
         );
-        lacks(caller, &["call 4300", "add(temp[0]", "(temps"]);
     }
 }
 

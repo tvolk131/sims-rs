@@ -21,8 +21,19 @@
 //! A call no by-name spelling keeps is tried once more storing every word by number
 //! (`temp[k] = v;`, which the compiler takes beside a binding that is not `mut`), so a
 //! by-name store that builds other bytes does not strand the call.
+//!
+//! Before either, a call whose staged words its callee's parameters all take is written
+//! naming its words (v3.4 Wave 10D-2, the form Wave 10D-1 opened):
+//! `f(c, temps(v0, temp[1]))` is `unsafe { call_with_temps!(f(c, v0, temp[1])) }`, each word
+//! in its parameter's order, with no store before it ([`named_groups`]). A word a staged one
+//! does not fill is its own temp (`temp[k]`), and those are never more than the stores the
+//! call drops, so the source reads no more raw temps than before. A word that reads a temp or
+//! a binding's register, or runs code, keeps its store.
 
+use super::typed_temps::callee_key;
 use super::*;
+use crate::zero_temp::{Callees, callees};
+use sims_antics::v2::ast::AbiParamSlot;
 use sims_antics::v2::lexer::{Token, TokenKind as K, tokenize};
 
 /// Token structure: each delimiter's partner and each token's innermost open delimiter.
@@ -366,6 +377,125 @@ pub(super) fn with_temps_groups(text: &str, by_number: bool) -> Vec<Vec<Rewrite>
     out
 }
 
+/// Each pass-through call left in `text` that stages its words (`f(.., temps(..))`) and whose
+/// callee [`Callees`] knows, written naming its words ([`named_site`]): one group per call.
+/// Calls nested in another's arguments are left to the next round (their ranges overlap).
+pub(super) fn named_groups(text: &str, callees: &Callees) -> Vec<Vec<Rewrite>> {
+    let Some(src) = Src::new(text) else {
+        return Vec::new();
+    };
+    let mut sites: Vec<Site> = pass_throughs(&src)
+        .iter()
+        .filter_map(|p| named_site(&src, p, callees.params.get(&callee_key(p)?)?))
+        .collect();
+    sites.sort_by_key(|s| (s.span.end - s.span.start, s.span.start));
+    let mut taken: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut out = Vec::new();
+    for s in sites {
+        if taken
+            .iter()
+            .any(|r| r.start < s.span.end && s.span.start < r.end)
+        {
+            continue;
+        }
+        taken.push(s.span.clone());
+        out.push(s.rewrites);
+    }
+    out
+}
+
+/// The pass-through `p` to a callee whose parameters are `slots`, written
+/// `call_with_temps!(f(c.., w0, .., wn))`: each parameter's word is the word `temps(..)`
+/// stages into its temp, or the temp itself (`temp[k]`) where none is staged. `None` where a
+/// staged word has no parameter, a parameter is the `#[stack_obj]` object, a staged word
+/// reads a temp, a frame word or a `#[temp(k)]` binding (the compiler stores a word only
+/// where nothing it reads can change) or calls, or where the temps named outnumber the stores
+/// dropped.
+fn named_site(src: &Src, p: &PassThrough, slots: &[AbiParamSlot]) -> Option<Site> {
+    if p.staged.is_empty() || slots.is_empty() {
+        return None;
+    }
+    let i = p.temps;
+    let bindings: Vec<&str> = (0..8u8)
+        .filter_map(|k| src.binding_at(i, k).map(|(name, _)| name))
+        .collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut filled = vec![false; p.staged.len()];
+    let (mut positional, mut named_temps, mut stores) = (0usize, 0usize, 0usize);
+    for slot in slots {
+        let dst = match slot {
+            AbiParamSlot::Temp(t) => usize::from(*t),
+            AbiParamSlot::Positional => {
+                positional += 1;
+                positional - 1
+            }
+            AbiParamSlot::StackObj => return None,
+        };
+        let own = format!("temp[{dst}]");
+        let Some(&(a, b)) = p.staged.get(dst) else {
+            named_temps += 1;
+            words.push(own);
+            continue;
+        };
+        if std::mem::replace(&mut filled[dst], true) {
+            return None;
+        }
+        let value = src.slice(a, b)?;
+        if value.replace(' ', "") == own {
+            words.push(own);
+            continue;
+        }
+        if ["temp[", "param[", "local[", "("]
+            .iter()
+            .any(|w| value.contains(w))
+            || (a == b && bindings.contains(&value))
+        {
+            return None;
+        }
+        stores += 1;
+        words.push(value.to_owned());
+    }
+    if filled.contains(&false) || stores == 0 || named_temps > stores {
+        return None;
+    }
+    let mut args = p.kept_text(src)?;
+    args.extend(words.iter().map(String::as_str));
+    let wrapped = format!("call_with_temps!({})", p.call_with(src, &args)?);
+    let (head, c) = (p.head, p.close);
+    let block = src.block_of(i)?;
+    let first = src.stmt_start(block, head);
+    let after = if src.kind(c + 1) == Some(&K::Question) {
+        c + 2
+    } else {
+        c + 1
+    };
+    if first == head && src.kind(after) == Some(&K::Semicolon) {
+        let tail = src.text.get(src.end(c)?..src.end(after)?)?;
+        let text = if src.in_unsafe(first) {
+            format!("{wrapped}{tail}")
+        } else {
+            format!("unsafe {{ {wrapped}{tail} }}")
+        };
+        let range = src.start(first)?..src.end(after)?;
+        return Some(Site {
+            span: range.clone(),
+            rewrites: vec![Rewrite { range, text }],
+        });
+    }
+    let range = src.start(head)?..src.end(c)?;
+    Some(Site {
+        span: range.clone(),
+        rewrites: vec![Rewrite {
+            range,
+            text: if src.in_unsafe(i) {
+                wrapped
+            } else {
+                format!("unsafe {{ {wrapped} }}")
+            },
+        }],
+    })
+}
+
 /// A pass-through call: `f(c.., temps)` or `f(c.., temps(v0, .., vn))`.
 pub(super) struct PassThrough {
     /// The callee's first token (`f`, `self`, `globals`), its `(` and its `)`.
@@ -689,14 +819,23 @@ impl Model {
     /// ([`unread_binding_groups`]).
     pub(super) fn with_temps_calls(&self, mut text: String, iff_bytes: &[u8]) -> String {
         let mutable = |t: String| polish::with_needed_mut(&t).unwrap_or(t);
+        let std_globals: BTreeMap<&'static str, usize> = std_global_table()
+            .values()
+            .map(|g| (g.name, g.params))
+            .collect();
         for _ in 0..WITH_TEMPS_ROUNDS {
             let mut changed = false;
-            // By name first; what that leaves, by number.
-            for by_number in [false, true] {
+            // Naming the words first; what that leaves, storing them by name; then by number.
+            for spelling in 0..3 {
                 if !text.contains("temps") {
                     break;
                 }
-                let groups = with_temps_groups(&text, by_number);
+                let groups = match spelling {
+                    0 => callees(&text, &std_globals)
+                        .map(|found| named_groups(&text, &found))
+                        .unwrap_or_default(),
+                    n => with_temps_groups(&text, n == 2),
+                };
                 if groups.is_empty() {
                     continue;
                 }
@@ -855,6 +994,95 @@ mod tests {
         assert_eq!(
             spell(text),
             "impl A {\n    fn f(&mut self) {\n        #[temp(0)] let word = 3;\n        let word = unsafe { call_with_temps!(self.helper()) };\n        unsafe { temp[0] = word; temp[1] = 4; } #[temp(1)] let next = unsafe { call_with_temps!(self.helper()) };\n    }\n}\n"
+        );
+    }
+
+    /// `named_groups` applied with callees `g` (two positional words), `h` (one), `k` (a
+    /// `#[temp(1)]` word, then a positional one) and `s` (a `#[stack_obj]` object).
+    fn named(text: &str) -> String {
+        let mut found = Callees::default();
+        for (name, slots) in [
+            ("g", vec![AbiParamSlot::Positional; 2]),
+            ("h", vec![AbiParamSlot::Positional]),
+            ("k", vec![AbiParamSlot::Temp(1), AbiParamSlot::Positional]),
+            ("s", vec![AbiParamSlot::Positional, AbiParamSlot::StackObj]),
+        ] {
+            found.params.insert((None, name.to_owned()), slots);
+        }
+        found.params.insert(
+            (Some("globals".to_owned()), "q".to_owned()),
+            vec![AbiParamSlot::Positional; 4],
+        );
+        apply_groups(text, &named_groups(text, &found))
+    }
+
+    #[test]
+    fn staged_words_are_named_in_the_call() {
+        let body = |b: &str| {
+            format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n")
+        };
+        // Every word staged; one staged, the other its own temp; under `?`.
+        assert_eq!(
+            named(&body("        self.g(sim, temps(3, LIMIT));")),
+            body("        unsafe { call_with_temps!(self.g(sim, 3, LIMIT)); }")
+        );
+        assert_eq!(
+            named(&body("        self.g(sim, temps(-1))?;")),
+            body("        unsafe { call_with_temps!(self.g(sim, -1, temp[1]))?; }")
+        );
+        assert_eq!(
+            named(&body("        g(temps(temp[0], x));")),
+            body("        unsafe { call_with_temps!(g(temp[0], x)); }")
+        );
+        // A condition, and a call already in `unsafe { }`.
+        assert_eq!(
+            named(&body(
+                "        if !h(me, temps(2)) {\n            return false;\n        }"
+            )),
+            body(
+                "        if !unsafe { call_with_temps!(h(me, 2)) } {\n            return false;\n        }"
+            )
+        );
+        assert_eq!(
+            named(&body(
+                "        unsafe {\n            h(temps(2));\n        }"
+            )),
+            body("        unsafe {\n            call_with_temps!(h(2));\n        }")
+        );
+        // A `#[temp(1)]` parameter first: the words in the parameters' order.
+        assert_eq!(
+            named(&body("        k(temps(7, 8));")),
+            body("        unsafe { call_with_temps!(k(8, 7)); }")
+        );
+    }
+
+    #[test]
+    fn unnamed_words_keep_their_stores() {
+        let body = |b: &str| {
+            format!(
+                "impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n        #[temp(2)] let w = 1;\n{b}\n    }}\n}}\n"
+            )
+        };
+        for call in [
+            // A word read from another temp, a frame word or a binding, or one that calls.
+            "        g(temps(temp[1], 2));",
+            "        g(temps(param[0], 2));",
+            "        g(temps(w, 2));",
+            "        g(temps(random(4), 2));",
+            // More staged words than parameters; an unknown callee; a `#[stack_obj]` one.
+            "        h(temps(1, 2));",
+            "        u(temps(1));",
+            "        s(temps(1));",
+            // More temps named than stores dropped (`q` takes four words).
+            "        globals::q(temps(1));",
+            // Nothing staged: a store-free pass-through stays as it is.
+            "        g(temps);",
+        ] {
+            assert_eq!(named(&body(call)), body(call), "{call}");
+        }
+        assert_eq!(
+            named(&body("        globals::q(temps(1, 2));")),
+            body("        unsafe { call_with_temps!(globals::q(1, 2, temp[2], temp[3])); }")
         );
     }
 

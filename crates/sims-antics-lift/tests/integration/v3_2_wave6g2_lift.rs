@@ -324,11 +324,13 @@ fn a_pass_through_no_parameter_names_is_call_with_temps() {
                 ],
             );
         } else {
+            // v3.4 Wave 10D-2: a call staging its words names them; `poke`, staging
+            // none, passes the temps through bare.
             assert_contains_all(
                 run,
                 &[
-                    "if !call_with_temps!(stack_obj.pair(sim)) {",
-                    "call_with_temps!(stack_obj.pair(sim))?;",
+                    "if !call_with_temps!(stack_obj.pair(sim, 4, temp[1])) {",
+                    "call_with_temps!(stack_obj.pair(sim, 6, temp[1]))?;",
                     "call_with_temps!(stack_obj.poke(sim))?;",
                 ],
             );

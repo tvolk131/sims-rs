@@ -50,6 +50,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod arith_lets;
+mod braceless_arms;
 mod branch_polish;
 mod branch_units;
 mod builtin_calls;

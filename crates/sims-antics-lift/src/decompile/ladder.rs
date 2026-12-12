@@ -1019,6 +1019,9 @@ pub(super) fn finish_finalize_lift(
     let text = polish::with_needed_mut(&text).unwrap_or(text);
     // Each `extern` declaration's temps note its parameters now say (v3.3 Wave 8B-1).
     let text = polish::settled_temp_arg_notes(&text);
+    // Each one-line `match` arm holding one plain statement, brace-less (v3.4 Wave 10D-2): on
+    // the formatted source, where the formatter's one-line arms are known (the same bytes).
+    let text = model.braceless_arms(format_v2_source(&text)?, &recompiled);
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.

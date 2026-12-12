@@ -35,6 +35,16 @@ fn person_word(n: i64) -> Option<(&'static str, bool)> {
         .map(|&(name, w)| (name, w.writable))
 }
 
+/// The person word lowering names for index `n` in a neighbor's person table
+/// (`h.neighbor.<name>`, `scope(32, n)`), of any type, and whether a script may store into it.
+/// The table's own fields (`age`, `friend_count`, ..) are other words and keep their names.
+fn neighbor_person_word(n: i64) -> Option<(&'static str, bool)> {
+    SIM_PERSON_WORDS
+        .iter()
+        .find(|(_, w)| i64::from(w.index) == n)
+        .map(|&(name, w)| (name, w.writable))
+}
+
 /// The name lowering gives a person object's own cell `me.<cell>[n]` through `self` (v3.3
 /// Wave 7B-1, `lvalue.rs` `my_person_cell` and the `motive`, `skill` and `personality`
 /// groups), and whether a script may store into it: the [`person_word`]s, `priority` (33),
@@ -260,6 +270,32 @@ pub(super) fn engine_name_groups(text: &str, person_objds: bool) -> Vec<Vec<Rewr
             }
             continue;
         }
+        // `h . neighbor . person [ N ]`: the neighbor's person word by its name (v3.4 Wave
+        // 10D-2), any type (the neighbor scope reads `gender_kind`, a `PersonKind`, as its
+        // `i16`); the trial build refuses a name the neighbor table gives another word.
+        if ident(i, "neighbor")
+            && i >= 2
+            && tokens[i - 1].kind == K::Dot
+            && let Some(K::Ident(root)) = kind(i - 2)
+            && kind(i + 1) == Some(&K::Dot)
+            && ident(i + 2, "person")
+            && kind(i + 3) == Some(&K::LBracket)
+            && let Some(K::Int(n)) = kind(i + 4)
+            && kind(i + 5) == Some(&K::RBracket)
+            && let Some((name, writable)) = neighbor_person_word(*n)
+            && let Some(range) = span(i + 2, i + 5)
+        {
+            if writable || !stores(i + 6) {
+                by_root
+                    .entry(format!("{root}.neighbor"))
+                    .or_default()
+                    .push(Rewrite {
+                        range,
+                        text: name.to_owned(),
+                    });
+            }
+            continue;
+        }
         // `expansions . has_bit ( N )`
         if ident(i, "expansions")
             && i > 0
@@ -306,6 +342,26 @@ pub(super) fn engine_name_groups(text: &str, person_objds: bool) -> Vec<Vec<Rewr
     groups
 }
 
+/// The `unsafe { }` blocks `text` holds once the register quarantine
+/// (`quarantine_raw_registers`) has wrapped each run of statements naming a raw register.
+pub(super) fn quarantined_blocks(text: &str) -> usize {
+    use sims_antics_lint::{
+        LintFix, QUARANTINE_RAW_REGISTERS, apply_fix_plan_raw, lint_v2_quarantine,
+        select_non_overlapping_fixes,
+    };
+    let diags = lint_v2_quarantine(text, "decompiled.antics").unwrap_or_default();
+    let fixes: Vec<&LintFix> = diags
+        .iter()
+        .filter(|d| d.rule == QUARANTINE_RAW_REGISTERS)
+        .filter_map(|d| d.fix.as_ref())
+        .collect();
+    let fixes = select_non_overlapping_fixes(&fixes);
+    apply_fix_plan_raw(text, &fixes).map_or_else(
+        |_| text.matches("unsafe {").count(),
+        |p| p.source.matches("unsafe {").count(),
+    )
+}
+
 impl Model {
     /// The final `text` with Wave 6B-2's person words and `Expansions` bits by name
     /// ([`engine_name_groups`]), where the object still builds `recompiled`'s bytes: tried
@@ -315,8 +371,21 @@ impl Model {
         if groups.is_empty() {
             return text;
         }
-        let ok =
-            |g: &[Vec<Rewrite>]| self.same_bytes(&apply_groups(&text, g), &recompiled.iff_bytes);
+        // A neighbor's words by name (v3.4 Wave 10D-2) are kept where the register quarantine
+        // then writes no more `unsafe { }` blocks than with their numbers: a named word can
+        // leave a statement amid a quarantined run with no raw word, which splits the run.
+        let neighbor = |g: &Vec<Rewrite>| {
+            g.first()
+                .is_some_and(|r| text[..r.range.start].ends_with("neighbor."))
+        };
+        let ok = |g: &[Vec<Rewrite>]| {
+            let named = apply_groups(&text, g);
+            let numbered: Vec<Vec<Rewrite>> = g.iter().filter(|r| !neighbor(r)).cloned().collect();
+            (numbered.len() == g.len()
+                || quarantined_blocks(&named)
+                    <= quarantined_blocks(&apply_groups(&text, &numbered)))
+                && self.same_bytes(&named, &recompiled.iff_bytes)
+        };
         let kept = keep_joint(&groups, &ok, ENGINE_NAME_BUILDS);
         if kept.is_empty() {
             text

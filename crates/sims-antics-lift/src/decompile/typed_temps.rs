@@ -160,7 +160,7 @@ fn temp_slots(slots: &[AbiParamSlot]) -> Option<Vec<Option<u8>>> {
 }
 
 /// The callee's key in [`Callees::params`].
-fn callee_key(p: &PassThrough) -> Option<(Option<String>, String)> {
+pub(super) fn callee_key(p: &PassThrough) -> Option<(Option<String>, String)> {
     match (p.path.as_slice(), p.module) {
         ([f], false) | ([_, f], false) => Some((None, f.clone())),
         ([m, f], true) => Some((Some(m.clone()), f.clone())),
