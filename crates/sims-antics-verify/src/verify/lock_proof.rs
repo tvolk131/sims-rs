@@ -721,6 +721,21 @@ fn explore_into(
                     NamedTreeResolution::NoMatchFalse => {
                         advance(state, ins.on_false, at(StepKind::NamedNoMatch), frontier)?;
                     }
+                    NamedTreeResolution::Private(callee_id)
+                        if ops[5] == 1 && may_depend_on_identity(model, callee_id, 0) =>
+                    {
+                        // Mode 1 runs the tree as the target (`named_tree.rs:134`), so its
+                        // own attributes are the target's, which the frames here do not map,
+                        // and the target need not be a person.
+                        return Err(LockProofFailure::Inconclusive {
+                            reason: format!(
+                                "reachable Run Tree By Name at tree#{cur_tree}@n{cur_pc} runs \
+                                 BHAV #{callee_id} as the target, and it may write its own \
+                                 attributes or depend on who runs it"
+                            ),
+                            trace: frontier.trace(cur_trail),
+                        });
+                    }
                     NamedTreeResolution::Private(callee_id) => {
                         if state.frames.len() >= 8 {
                             return Err(LockProofFailure::Inconclusive {
@@ -797,6 +812,99 @@ fn explore_into(
                     }
                 }
             }
+            20 => {
+                // Run Functional Tree (`run_functional_tree.rs`): the target's callback tree
+                // runs as a call on this thread, with the temps as its arguments.
+                let caller_frame = state.frames.last().expect("frame");
+                if caller_frame.stack_obj != SymWord::InitialTarget {
+                    // A missing stack object fails natively (0x15). A literal ID may name no
+                    // object; an object the tree found or was given is taken to exist, as
+                    // the prover has no record of which objects do (the ADR's assumptions).
+                    if matches!(caller_frame.stack_obj, SymWord::Const(_)) {
+                        advance(
+                            state.clone(),
+                            TARGET_ERROR,
+                            at(StepKind::Prim(ins.opcode, Edge::Trap)),
+                            frontier,
+                        )?;
+                    }
+                    // Another object's tree is foreign code, as a global call is: it may
+                    // return either way, and is taken not to fail or touch the lock words.
+                    // It runs on this thread, so it may change the temps.
+                    let mut foreign = state.clone();
+                    foreign.temps = [SymWord::Unknown; 8];
+                    advance(
+                        foreign.clone(),
+                        ins.on_true,
+                        at(StepKind::Prim(ins.opcode, Edge::True)),
+                        frontier,
+                    )?;
+                    advance(
+                        foreign,
+                        ins.on_false,
+                        at(StepKind::Prim(ins.opcode, Edge::False)),
+                        frontier,
+                    )?;
+                    // A stack object that may be the initial one may also run its own tree.
+                    if !caller_frame.stack_obj.may_alias_initial_target() {
+                        continue;
+                    }
+                }
+                match resolve_functional_tree(model, ops) {
+                    NamedTreeResolution::NoMatchFalse => {
+                        advance(state, ins.on_false, at(StepKind::NamedNoMatch), frontier)?;
+                    }
+                    NamedTreeResolution::Private(callee_id) => {
+                        if state.frames.len() >= 8 {
+                            return Err(LockProofFailure::Inconclusive {
+                                reason: format!(
+                                    "exceeded call depth limit (8) calling functional BHAV #{callee_id}"
+                                ),
+                                trace: frontier.trace(cur_trail),
+                            });
+                        }
+                        let callee = &model.behaviors[&callee_id].1;
+                        let caller_stack_obj = caller_frame.stack_obj;
+                        let caller_sync = caller_frame.synchronous;
+                        // The callee's frame takes exactly its declared arguments from the
+                        // temps (`frames.rs:145`); more than 8 is a port refusal.
+                        let mut params = state.temps.to_vec();
+                        params.resize(bhav_param_limit(callee), SymWord::Unknown);
+                        let entry_pcs: Vec<u8> = if callee.kind == 4 {
+                            (0..callee.instructions.len())
+                                .filter_map(|p| u8::try_from(p).ok())
+                                .collect()
+                        } else {
+                            vec![0]
+                        };
+                        for entry_pc in entry_pcs {
+                            let mut next = state.clone();
+                            next.frames.push(SymFrame {
+                                tree_id: callee_id,
+                                pc: entry_pc,
+                                stack_obj: caller_stack_obj,
+                                params: params.clone(),
+                                locals: vec![SymWord::Unknown; bhav_local_limit(callee)],
+                                saved_caller_temps: None,
+                                synchronous: caller_sync,
+                            });
+                            frontier.push(
+                                next,
+                                cur_trail,
+                                at(StepKind::Enter(callee_id, entry_pc)),
+                            );
+                        }
+                    }
+                    NamedTreeResolution::Unresolved(why) => {
+                        return Err(LockProofFailure::Inconclusive {
+                            reason: format!(
+                                "reachable Run Functional Tree at tree#{cur_tree}@n{cur_pc}: {why}"
+                            ),
+                            trace: frontier.trace(cur_trail),
+                        });
+                    }
+                }
+            }
             3 | 30 | 47 => {
                 let name = match ins.opcode {
                     3 => "Find Best Interaction",
@@ -831,7 +939,8 @@ fn explore_into(
                         let caller_frame = state.frames.last().expect("frame");
                         let caller_stack_obj = caller_frame.stack_obj;
                         let caller_sync = caller_frame.synchronous;
-                        let needed = bhav_param_limit(callee).max(4);
+                        let argc = bhav_param_limit(callee);
+                        let needed = argc.max(4);
                         let mut params = if *ops == [0xFF; 8] {
                             state.temps.to_vec()
                         } else if needed <= 4 {
@@ -858,9 +967,9 @@ fn explore_into(
                                 })
                                 .collect()
                         };
-                        if params.len() < needed {
-                            params.resize(needed, SymWord::Const(0));
-                        }
+                        // The callee's frame holds exactly its declared arguments
+                        // (`frames.rs:145`), so a parameter past them fails to read.
+                        params.resize(argc, SymWord::Const(0));
                         // Kind-4 indexed trees can enter at any instruction index selected by
                         // param[0] (`interpreter.rs:1609`), so explore every valid entry PC.
                         let entry_pcs: Vec<u8> = if callee.kind == 4 {
@@ -1067,6 +1176,13 @@ fn explore_into(
                         next_true.temps[index_t] = SymWord::Unknown;
                         next_false.temps[count_t] = SymWord::Const(0);
                         next_false.temps[index_t] = SymWord::Const(-1);
+                    }
+                    // A global or semi-global call is foreign code: taken not to fail or to
+                    // touch the lock words, but it runs on this thread and may change the
+                    // temps.
+                    opcode if opcode >= 256 => {
+                        next_true.temps = [SymWord::Unknown; 8];
+                        next_false.temps = [SymWord::Unknown; 8];
                     }
                     _ => {}
                 }

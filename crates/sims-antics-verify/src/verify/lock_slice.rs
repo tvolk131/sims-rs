@@ -211,6 +211,13 @@ fn node_kind(model: &ObjectModel, ins: &Instruction) -> NodeKind {
             NamedTreeResolution::NoMatchFalse => NodeKind::Prim(false),
             NamedTreeResolution::Unresolved(_) => NodeKind::Inconclusive,
         },
+        // Run Functional Tree is a call that fills its arguments from temps, as a named
+        // call's mode 0 does.
+        20 => match resolve_functional_tree(model, &ins.operands) {
+            NamedTreeResolution::Private(callee) => NodeKind::Call(callee, Some(0)),
+            NamedTreeResolution::NoMatchFalse => NodeKind::Prim(false),
+            NamedTreeResolution::Unresolved(_) => NodeKind::Inconclusive,
+        },
         3 | 30 | 47 => NodeKind::Inconclusive,
         op if (4096..=8191).contains(&op) && model.behaviors.contains_key(&op) => {
             NodeKind::Call(op, None)
@@ -276,6 +283,12 @@ fn node_writes(model: &ObjectModel, tree: u16, ins: &Instruction, out: &mut Vec<
             out.push(Loc::Temp(((flags >> 11) & 3) as u8));
         }
         28 if ops[5] == 1 => out.push(Loc::AnyTemp),
+        // Foreign code on this thread: another object's callback, or a global or
+        // semi-global call.
+        20 => out.push(Loc::AnyTemp),
+        op if op >= 256 && !((4096..=8191).contains(&op) && model.behaviors.contains_key(&op)) => {
+            out.push(Loc::AnyTemp);
+        }
         _ => {}
     }
 }
@@ -414,6 +427,16 @@ impl TreeCfg {
             t if usize::from(t) < n => usize::from(t),
             _ => sink,
         };
+        if ins.opcode == 20 {
+            // Run Functional Tree on another object returns either way as foreign code or
+            // fails natively; on the initial one it calls the callback or takes `on_false`.
+            return vec![
+                target(ins.on_true),
+                target(ins.on_false),
+                exit(TARGET_ERROR),
+                sink,
+            ];
+        }
         match node_kind(model, ins) {
             NodeKind::Assign | NodeKind::Prim(true) => vec![target(ins.on_true)],
             NodeKind::Prim(false) if ins.opcode == 28 => vec![target(ins.on_false)],
@@ -657,7 +680,7 @@ pub(super) fn compute_lock_relevance(
                 let writes_relevant = scratch.iter().any(|&l| is_relevant(&relevant, l));
                 let kind = node_kind(model, ins);
                 let is_relevant_node = writes_relevant
-                    || ins.opcode == 28
+                    || matches!(ins.opcode, 20 | 28)
                     || matches!(kind, NodeKind::Inconclusive)
                     || matches!(kind, NodeKind::Call(c, _) if has_effect.contains(&c));
                 if is_relevant_node {
