@@ -821,33 +821,60 @@ impl Model {
     /// `text` without each `allow(negated_comparison)` line [`Self::allow_kept_negations`]
     /// wrote that the full lint (byte trials on, as `check-corpus` runs it) calls stale: a
     /// compare whose flip builds other bytes is no finding there (v3.2 Wave 6G-2).
-    pub(super) fn drop_stale_negation_allows(&self, text: String) -> String {
-        use sims_antics_lint::{NEGATED_COMPARISON, STALE_LINT_ALLOW};
-        let marker = format!("// antics-lint: allow({NEGATED_COMPARISON}): the original's");
-        if !text.contains(&marker) {
-            return text;
-        }
-        let Ok(found) = lint_memo::lint_full(&text) else {
+    ///
+    /// An allow first in a loop's body hides the body from `never_loop`, so dropping it may
+    /// show that the loop never goes round again (v3.3 Wave 9D-2: a common-tail hoist joined
+    /// the guard it covered). Then the loop is written as its `if` ([`Self::never_loops`],
+    /// byte-checked), and the allows are settled again; that stands only where the full lint
+    /// then reports fewer findings than before and no rule reports more, and no tree's idiom
+    /// floors get worse but for the negations the loop's tests take
+    /// ([`raw_animates::worse_trees_past_negations`]).
+    pub(super) fn drop_stale_negation_allows(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+    ) -> String {
+        use sims_antics_lint::NEVER_LOOP;
+        let Some((out, found, stale)) = stale_negation_allows_dropped(&text) else {
             return text;
         };
-        let stale: BTreeSet<usize> = found
-            .iter()
-            .filter(|d| d.rule == STALE_LINT_ALLOW && d.message.contains(NEGATED_COMPARISON))
-            .map(|d| d.line)
-            .collect();
-        if stale.is_empty() {
+        let Ok(after) = lint_memo::lint_full(&out) else {
+            return text;
+        };
+        if after.len() + stale <= found.len() {
+            return out;
+        }
+        let loops = |d: &[sims_antics_lint::LintDiagnostic]| {
+            d.iter().filter(|d| d.rule == NEVER_LOOP).count()
+        };
+        if loops(&after) <= loops(&found) {
             return text;
         }
-        let out: String = text
-            .split_inclusive('\n')
-            .enumerate()
-            .filter(|(n, line)| {
-                !(stale.contains(&(n + 1)) && line.trim_start().starts_with(&marker))
-            })
-            .map(|(_, line)| line)
-            .collect();
-        match lint_memo::lint_full(&out) {
-            Ok(after) if after.len() + stale.len() <= found.len() => out,
+        let fixed = self.never_loops(out, recompiled);
+        let fixed = self.allow_kept_negations(fixed);
+        let fixed = stale_negation_allows_dropped(&fixed).map_or(fixed, |(o, _, _)| o);
+        let by_rule = |d: &[sims_antics_lint::LintDiagnostic]| {
+            let mut m: BTreeMap<&'static str, usize> = BTreeMap::new();
+            for d in d {
+                *m.entry(d.rule).or_default() += 1;
+            }
+            m
+        };
+        let (was, floors) = (
+            by_rule(&found),
+            raw_animates::worse_trees_past_negations(&fixed, &text),
+        );
+        // No rule reports more, and no tree's floors get worse but for the loop's negations.
+        match lint_memo::lint_full(&fixed) {
+            Ok(f)
+                if f.len() < found.len()
+                    && by_rule(&f)
+                        .iter()
+                        .all(|(rule, n)| *n <= was.get(rule).copied().unwrap_or(0))
+                    && floors.is_some_and(|w| w.is_empty()) =>
+            {
+                fixed
+            }
             _ => text,
         }
     }
@@ -885,6 +912,37 @@ impl Model {
             })
             .collect()
     }
+}
+
+/// `text` without each `allow(negated_comparison)` line of the lift's own
+/// ([`Model::allow_kept_negations`]) the full lint calls stale, with the findings before and
+/// how many lines went: `None` where there is no such line, or the text does not lint.
+fn stale_negation_allows_dropped(
+    text: &str,
+) -> Option<(String, Vec<sims_antics_lint::LintDiagnostic>, usize)> {
+    use sims_antics_lint::{NEGATED_COMPARISON, STALE_LINT_ALLOW};
+    let marker = format!("// antics-lint: allow({NEGATED_COMPARISON}): the original's");
+    if !text.contains(&marker) {
+        return None;
+    }
+    let found = lint_memo::lint_full(text).ok()?;
+    let stale: BTreeSet<usize> = found
+        .iter()
+        .filter(|d| d.rule == STALE_LINT_ALLOW && d.message.contains(NEGATED_COMPARISON))
+        .map(|d| d.line)
+        .collect();
+    let mut dropped = 0;
+    let out: String = text
+        .split_inclusive('\n')
+        .enumerate()
+        .filter(|(n, line)| {
+            let drop = stale.contains(&(n + 1)) && line.trim_start().starts_with(&marker);
+            dropped += usize::from(drop);
+            !drop
+        })
+        .map(|(_, line)| line)
+        .collect();
+    (dropped > 0).then_some((out, found, dropped))
 }
 
 /// The most rounds [`Model::behavioral_fixes_in`] gives up the rewrites of the trees a

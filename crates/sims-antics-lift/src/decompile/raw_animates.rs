@@ -227,6 +227,28 @@ fn or_pattern(tokens: &[sims_antics::v2::lexer::Token], i: usize) -> bool {
         .is_some_and(|t| matches!(t.kind, K::FatArrow))
 }
 
+/// [`worse_trees`] with the `!(..)` negation floor left out: a loop that never goes round,
+/// written as its `if`, takes its head's test into the `if`'s and negates the `break` test it
+/// held (`while !(a) { if b { break; } .. }` is `if !(a) && !(b) { .. }`).
+pub(super) fn worse_trees_past_negations(cand: &str, base: &str) -> Option<BTreeSet<Option<u16>>> {
+    let (cand, base) = (floors_by_item(cand)?, floors_by_item(base)?);
+    let past = |mut f: Floors| {
+        f.up[NEGATIONS] = 0;
+        f
+    };
+    Some(
+        cand.iter()
+            .filter(|(name, (_, f))| {
+                past(*f).worse_than(&past(base.get(*name).map(|b| b.1).unwrap_or_default()))
+            })
+            .map(|(name, (id, _))| id.or_else(|| base.get(name).and_then(|b| b.0)))
+            .collect(),
+    )
+}
+
+/// The index of the `!(..)` negations in [`Floors`]' `up` counts.
+const NEGATIONS: usize = 7;
+
 /// The trees of the items of `cand` whose [`Floors`] are worse than the same item's in
 /// `base` ([`floors_by_item`]), or `None` when either does not lex. An item `base` lacks
 /// counts against empty floors. A worse item with no tree ID (the text outside every item,

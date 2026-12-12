@@ -13,6 +13,8 @@
 //! | `let mut x = e; if x > b { x = b; }` (v3.3 Wave 9C-2) | `let x = e.min(b);` (`<`: `.max`; `mut` where a later write asks it) | same bytes |
 //! | `if x > b { x = b; }`, `} else if x > b { x = b; }` (9C-2) | `x = x.min(b);`, `} else { x = x.min(b); }` | same bytes |
 //! | `loop { if !o.on(p) { break; } .. }` (9C-2: a staged head) | `while o.on(p) { .. }` | same bytes |
+//! | `if A { break; } if B { break; }` (v3.3 Wave 9D-2; `continue`, `return R`) | `if A \|\| B { break; }` | same bytes; behavioral: proven, the tree no larger |
+//! | `if c { x = a; } else { x = b; }` (9D-2: one line, no parent join) | `x = if c { a } else { b };` | behavioral: proven |
 //!
 //! Each rewrite is also kept only where no rule that gates the lift's rewrites reports more
 //! ([`idioms::lint_counts_kept`]) and no `fn` item's idiom floors get worse
@@ -26,6 +28,10 @@ use super::*;
 
 /// The most builds each form's byte trials take, per round.
 const LATE_BUILDS: usize = 16;
+
+/// The widest line a joined guard or a one-line `x = if` may take (the inline selectors' cap,
+/// as `let_branch_init`'s): a longer one stays as it is.
+const MAX_LINE: usize = 100;
 
 /// The most rounds of the boolean tails: `if A { return true; } if B { return true; } E` is
 /// `B || E` after one round and `A || B || E` after the next.
@@ -50,6 +56,25 @@ fn indent(l: &str) -> usize {
 /// Whether `s` has a comment, a string or a block in it (each left alone).
 fn opaque(s: &str) -> bool {
     s.contains("//") || s.contains("/*") || s.contains('"') || s.contains('{') || s.contains('}')
+}
+
+/// Line `l`'s code: its text without a trailing `//` comment, trimmed.
+fn code_of(l: &str) -> &str {
+    l.find("//").map_or(l, |at| &l[..at]).trim()
+}
+
+/// Whether the statement starting on line `i` of `ls` is the body of an `else` (a line before
+/// it ending in `else`, past any comment) or carries an attribute: no run starts there.
+fn after_else_or_attribute(ls: &[(usize, &str)], i: usize) -> bool {
+    let Some(prev) = ls[..i]
+        .iter()
+        .rev()
+        .map(|l| code_of(l.1))
+        .find(|c| !c.is_empty())
+    else {
+        return false;
+    };
+    prev.ends_with("else") || prev.starts_with("#[")
 }
 
 /// Whether `s`'s brackets balance, none closing before it opens.
@@ -471,6 +496,20 @@ fn assignment(s: &str) -> Option<(&str, &str, &str)> {
 /// d { b }] else { z };` (v3.3 Wave 9A-1's in-place form, which builds the statement's bytes
 /// on the places its record lists).
 pub(super) fn assign_ifs(text: &str) -> Vec<Vec<Rewrite>> {
+    assign_ifs_with(text, false)
+}
+
+/// [`assign_ifs`]' sites a behavioral lift keeps where its tree's proof holds (v3.3 Wave 9D-2:
+/// a place outside Wave 9A-1's in-place cells, or a test the build flips, gives other bytes):
+/// only those written on one line of at most [`MAX_LINE`] columns, and none that is the whole
+/// `then` of an `if` with an `else` (Wave 8D's guard: that pair is `collapsible_duplicate_else`'s
+/// to join as `&&`).
+pub(super) fn assign_ifs_proven(text: &str) -> Vec<Vec<Rewrite>> {
+    assign_ifs_with(text, true)
+}
+
+/// [`assign_ifs`], or with `proven` [`assign_ifs_proven`].
+fn assign_ifs_with(text: &str, proven: bool) -> Vec<Vec<Rewrite>> {
     let ls = lines(text);
     let mut out = Vec::new();
     let mut i = 0;
@@ -483,11 +522,8 @@ pub(super) fn assign_ifs(text: &str) -> Vec<Vec<Rewrite>> {
             if c.starts_with("let ") || opaque(c) || c.contains('?') || !balanced(c) {
                 return None;
             }
-            if i > 0 {
-                let prev = ls[i - 1].1.trim_start();
-                if prev.ends_with("else") || prev.starts_with("#[") {
-                    return None;
-                }
+            if after_else_or_attribute(&ls, i) {
+                return None;
             }
             let inner = format!("{pad}    ");
             let arm = |j: usize| -> Option<(&str, &str, &str)> {
@@ -536,11 +572,15 @@ pub(super) fn assign_ifs(text: &str) -> Vec<Vec<Rewrite>> {
             }
             e.push_str(&format!(" else {{ {} }}", values[values.len() - 1]));
             let (end, last) = ls[j];
+            let written = format!("{pad}{x} {op} {e};");
+            if proven && (written.len() > MAX_LINE || whole_then_of_else(&ls, i, j, ind)) {
+                return None;
+            }
             Some((
                 j,
                 vec![Rewrite {
                     range: start..end + last.len(),
-                    text: format!("{pad}{x} {op} {e};"),
+                    text: written,
                 }],
             ))
         })();
@@ -553,6 +593,28 @@ pub(super) fn assign_ifs(text: &str) -> Vec<Vec<Rewrite>> {
         }
     }
     out
+}
+
+/// Whether lines `i..=j` (an `if` chain at indent `ind`) are the whole `then` of an `if` one
+/// indent out that has an `else`: `if a { <chain> } else { .. }`, the `else` on the `}`'s line
+/// or (past a comment there) on the next.
+fn whole_then_of_else(ls: &[(usize, &str)], i: usize, j: usize, ind: usize) -> bool {
+    if ind < 4 || i == 0 {
+        return false;
+    }
+    let outer = code_of(ls[i - 1].1);
+    let next = ls.get(j + 1).map_or("", |l| l.1);
+    let has_else = match code_of(next) {
+        "}" => ls
+            .get(j + 2)
+            .is_some_and(|l| code_of(l.1).starts_with("else")),
+        c => c.starts_with("} else"),
+    };
+    indent(ls[i - 1].1) == ind - 4
+        && outer.ends_with(" {")
+        && (outer.starts_with("if ") || outer.starts_with("} else if "))
+        && indent(next) == ind - 4
+        && has_else
 }
 
 /// The place, method and bound of the clamp `if x > b { x = b; }` whose `if` is line `i` of
@@ -742,6 +804,112 @@ pub(super) fn while_heads(text: &str) -> Vec<Vec<Rewrite>> {
             vec![r]
         })
         .collect()
+}
+
+/// Whether `s`, a guard's one statement, leaves the same way wherever it runs: `break;`,
+/// `continue;` (each with a label or not) or `return ..;` (a value with no `?`, block, string
+/// or comment).
+fn guard_exit(s: &str) -> bool {
+    let label = |l: &str| {
+        l.strip_prefix('\'').is_some_and(|l| {
+            !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    if let Some(r) = s.strip_suffix(';') {
+        if matches!(r, "break" | "continue" | "return") {
+            return true;
+        }
+        if let Some(l) = r
+            .strip_prefix("break ")
+            .or_else(|| r.strip_prefix("continue "))
+        {
+            return label(l);
+        }
+        if let Some(v) = r.strip_prefix("return ") {
+            return !v.is_empty() && balanced(v) && !opaque(v) && !v.contains('?');
+        }
+    }
+    false
+}
+
+/// The test and exit of the guard `if c { exit; }` whose `if` is line `i` of `ls` at `pad`
+/// ([`guard_exit`]; `c` binds nothing and has no `?`, block, string or comment), closed by a
+/// lone `}` (no `else`).
+fn guard_at<'a>(ls: &[(usize, &'a str)], i: usize, pad: &str) -> Option<(&'a str, &'a str)> {
+    let c = ls
+        .get(i)?
+        .1
+        .strip_prefix(pad)?
+        .strip_prefix("if ")?
+        .strip_suffix(" {")?;
+    let exit = ls.get(i + 1)?.1.strip_prefix(pad)?.strip_prefix("    ")?;
+    (!c.is_empty()
+        && !c.starts_with("let ")
+        && !c.contains(" let ")
+        && !c.contains('?')
+        && !opaque(c)
+        && balanced(c)
+        && guard_exit(exit)
+        && ls.get(i + 2)?.1 == format!("{pad}}}"))
+    .then_some((c, exit))
+}
+
+/// Each run of guards right after one another, `if A { break; } if B { break; }`, that leave
+/// the same way ([`guard_exit`]: `break`, `continue` or the same `return R`), as one guard `if
+/// A || B { break; }` (v3.3 Wave 9D-2). `||` runs `B` only where `A` is false, as the second
+/// guard did, so the tests and the exit are the same; an operand testing `&&` takes brackets.
+/// A run joins as many guards as fit one line of at most [`MAX_LINE`] columns; a guard after an
+/// `else` or an attribute is left alone.
+pub(super) fn guard_joins(text: &str) -> Vec<Vec<Rewrite>> {
+    let ls = lines(text);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ls.len() {
+        let (start, l) = ls[i];
+        let pad = &l[..indent(l)];
+        let site = (|| {
+            let (c, exit) = guard_at(&ls, i, pad)?;
+            if after_else_or_attribute(&ls, i) {
+                return None;
+            }
+            let side = |c: &str| {
+                if top_ops(c).iter().any(|(_, op)| *op == "&&") {
+                    format!("({c})")
+                } else {
+                    c.to_owned()
+                }
+            };
+            let mut joined = side(c);
+            let mut j = i + 3;
+            while let Some((d, e)) = guard_at(&ls, j, pad) {
+                let next = format!("{joined} || {}", side(d));
+                if e != exit || pad.len() + "if  {".len() + next.len() > MAX_LINE {
+                    break;
+                }
+                joined = next;
+                j += 3;
+            }
+            if j == i + 3 {
+                return None;
+            }
+            let (end, last) = ls[j - 1];
+            Some((
+                j,
+                Rewrite {
+                    range: start..end + last.len(),
+                    text: format!("{pad}if {joined} {{\n{pad}    {exit}\n{pad}}}"),
+                },
+            ))
+        })();
+        match site {
+            Some((j, r)) => {
+                out.push(vec![r]);
+                i = j;
+            }
+            None => i += 1,
+        }
+    }
+    out
 }
 
 /// Each `unsafe { .. }` block right after another at the same indent, joined into it (the
@@ -1123,12 +1291,45 @@ pub(super) fn disjoint(text: &str, found: Vec<Vec<Rewrite>>) -> Vec<Vec<Rewrite>
     out
 }
 
-/// A form [`Model::late_forms`] writes: its sites, and whether a behavioral lift keeps one
-/// its tree's proof holds for (other bytes) as well.
+/// A form [`Model::late_forms`] writes: its sites, whether they are byte-checked (both
+/// modes), whether a behavioral lift keeps one its tree's proof holds for (other bytes) as
+/// well, and whether such a tree must then take no more nodes or locals than before.
 struct Form {
     find: fn(&str) -> Vec<Vec<Rewrite>>,
+    bytes: bool,
     proven: bool,
+    no_larger: bool,
     rounds: usize,
+}
+
+impl Form {
+    /// A form kept where its object builds the same bytes (both modes).
+    const fn bytes(find: fn(&str) -> Vec<Vec<Rewrite>>, rounds: usize) -> Self {
+        Self {
+            find,
+            bytes: true,
+            proven: false,
+            no_larger: false,
+            rounds,
+        }
+    }
+
+    /// [`Self::bytes`], and (behavioral) where its tree's proof holds.
+    const fn proven(find: fn(&str) -> Vec<Vec<Rewrite>>, rounds: usize) -> Self {
+        Self {
+            proven: true,
+            ..Self::bytes(find, rounds)
+        }
+    }
+
+    /// A behavioral form only: kept where its tree's proof holds, no byte trials (every site
+    /// it finds builds other bytes).
+    const fn proof_only(find: fn(&str) -> Vec<Vec<Rewrite>>, rounds: usize) -> Self {
+        Self {
+            bytes: false,
+            ..Self::proven(find, rounds)
+        }
+    }
 }
 
 impl Model {
@@ -1214,13 +1415,30 @@ impl Model {
                     (rebuilt, c)
                 }
             };
-            let (t, r, c) = self.behavioral_fixes_gated(
+            // The tree's nodes and locals before: a join the compiler stages through a local of
+            // its own (a `||` it cannot test in place) builds a larger tree.
+            let sizes: BTreeMap<u16, (usize, u16)> = r0
+                .trees
+                .iter()
+                .map(|(&id, b)| (id, (b.instructions.len(), b.locals)))
+                .collect();
+            let no_larger = |id: u16, rebuilt: &RecompiledFile| {
+                !form.no_larger
+                    || matches!(
+                        (sizes.get(&id), rebuilt.trees.get(&id)),
+                        (Some(&(nodes, locals)), Some(after))
+                            if after.instructions.len() <= nodes && after.locals <= locals
+                    )
+            };
+            let (t, r, c) = self.behavioral_fixes_accepting(
                 base.clone(),
                 (r0, c0),
                 cache,
                 found,
-                (false, false),
-                &[],
+                // A form with no byte form writes the value form, which may stage the value
+                // through a local of its own: each tree tried drops its locals pin.
+                ((!form.bytes, false), &[]),
+                &no_larger,
             );
             if t == base {
                 return (t, r, c);
@@ -1261,51 +1479,20 @@ impl Model {
         cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         let forms = [
+            Form::bytes(find_loops, 2),
+            Form::bytes(assign_ifs, 2),
+            Form::proof_only(assign_ifs_proven, 2),
+            Form::proven(min_max_lets, 1),
+            Form::bytes(min_max, 1),
+            Form::bytes(while_heads, 2),
+            Form::proven(bool_tails, BOOL_TAIL_ROUNDS),
+            Form::bytes(bool_tails_verbatim, BOOL_TAIL_ROUNDS),
             Form {
-                find: find_loops,
-                proven: false,
-                rounds: 2,
+                no_larger: true,
+                ..Form::proven(guard_joins, 2)
             },
-            Form {
-                find: assign_ifs,
-                proven: false,
-                rounds: 2,
-            },
-            Form {
-                find: min_max_lets,
-                proven: false,
-                rounds: 1,
-            },
-            Form {
-                find: min_max,
-                proven: false,
-                rounds: 1,
-            },
-            Form {
-                find: while_heads,
-                proven: false,
-                rounds: 2,
-            },
-            Form {
-                find: bool_tails,
-                proven: true,
-                rounds: BOOL_TAIL_ROUNDS,
-            },
-            Form {
-                find: bool_tails_verbatim,
-                proven: false,
-                rounds: BOOL_TAIL_ROUNDS,
-            },
-            Form {
-                find: sprite_runs,
-                proven: false,
-                rounds: 1,
-            },
-            Form {
-                find: unsafe_pairs,
-                proven: false,
-                rounds: 3,
-            },
+            Form::bytes(sprite_runs, 1),
+            Form::bytes(unsafe_pairs, 3),
         ];
         let mut text = text;
         for form in &forms {
@@ -1315,8 +1502,13 @@ impl Model {
             if (form.find)(&text).is_empty() {
                 continue;
             }
+            if !form.bytes && !(self.behavioral && form.proven) {
+                continue;
+            }
             let before = text.clone();
-            text = self.late_bytes(text, &recompiled, form);
+            if form.bytes {
+                text = self.late_bytes(text, &recompiled, form);
+            }
             if text != before {
                 // The byte-equal rewrites leave the build as it was: only the text moves.
                 if let Ok(rebuilt) = self.compile(&text) {
@@ -1347,11 +1539,7 @@ impl Model {
         (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
         cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
-        let form = Form {
-            find: else_if_tails,
-            proven: true,
-            rounds: 2,
-        };
+        let form = Form::proven(else_if_tails, 2);
         if else_if_tails(&text).is_empty() {
             return (text, recompiled, checks);
         }
