@@ -15,6 +15,7 @@ mod branches;
 mod emission;
 mod ladder;
 mod passes;
+mod wave10b1_walks;
 mod wave6b_lift;
 mod wave6d_lift;
 mod wave6i_let_init;

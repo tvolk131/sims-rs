@@ -251,11 +251,16 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
             "args = 4, locals = 0,"
         };
         // v3.2 Wave 6G-2: the store, then the pass-through `call_with_temps!(..)` (a
-        // literal call would pass no temps).
-        has(
-            heat,
-            &["temp[0] = 5;", "call_with_temps!(self.boil())", header],
-        );
+        // literal call would pass no temps). Behavioral (v3.4 Wave 10B-1), the typed call
+        // where the tree's proof holds, reading the word nothing stored by number.
+        if behavioral {
+            has(heat, &["if !unsafe { self.boil(5, temp[1]) } {", header]);
+        } else {
+            has(
+                heat,
+                &["temp[0] = 5;", "call_with_temps!(self.boil())", header],
+            );
+        }
         lacks(
             heat,
             &["call 4300(temps)", "(temps", "raw", "temp[0], temp[1]"],

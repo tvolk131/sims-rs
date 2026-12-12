@@ -7,8 +7,12 @@
 //! | `x = 0; ['l: ]while S.step() { .. }` | `['l: ]for mut x in S { .. }` |
 //! | `unsafe { stack_obj = 0; ['l: ]while S.step(&mut stack_obj) { .. } }` | `#[stack_obj] ['l: ]for mut o in S { .. }` |
 //! | `unsafe { stack_obj = 0; } ['l: ]while S.step() { let o: Object = unsafe { stack_obj }; .. }` | `['l: ]for [mut ]o in S { .. }` |
+//! | `let mut x[: Object] = 0; ['l: ]while S.step(&mut x) { .. }` | `#[stack_obj] ['l: ]for mut x in S { .. }` |
 //!
 //! `S` is a `SetToNext::X(..)` chain. A body that never writes `x` is tried as `for x in` first.
+//! A declared handle (v3.4 Wave 10B-1) is the walk's own only where nothing past the loop in
+//! its block names it. In behavioral mode, a reset one statement that cannot fail parts from
+//! its loop is moved past it ([`commuted_walk_fixes`], kept where the tree's proof holds).
 //! In the `unsafe` form, the body's `stack_obj` words name the walk's handle `o` (`obj`, or the
 //! first `obj_N` its function does not spell). Where that body still needs `unsafe` (a register
 //! read by number), it is tried again inside an `unsafe { }` block of its own. A reset that
@@ -82,6 +86,55 @@ fn enclosing(bodies: &[(usize, usize)], k: usize) -> Option<(usize, usize)> {
         .filter(|(o, c)| *o < k && k < *c)
         .min_by_key(|(o, c)| c - o)
         .copied()
+}
+
+/// The `}` of the innermost `{ }` block holding token `k`: a `let`'s scope.
+fn block_close(src: &Source, k: usize) -> Option<usize> {
+    src.pairs
+        .iter()
+        .filter(|&(&o, &c)| o < k && k < c && src.kind(o) == Some(&K::LBrace))
+        .min_by_key(|&(&o, &c)| c - o)
+        .map(|(_, &c)| c)
+}
+
+/// Whether the `let` handle `x` declared at token `k` is unnamed past its loop's `}` `close`
+/// in the declaration's block (the walk's binding ends with the loop). A later `let x` there
+/// counts as a name too.
+fn unnamed_after(src: &Source, k: usize, close: usize, x: &str) -> bool {
+    block_close(src, k).is_some_and(|bc| !(close + 1..bc).any(|q| src.is_ident(q, x)))
+}
+
+/// The `fn` keyword of the `fn` whose body opens at token `open`.
+fn fn_start(src: &Source, open: usize) -> Option<usize> {
+    (0..open).rev().find(|&q| src.is_ident(q, "fn"))
+}
+
+/// Whether the last declaration of `x` in tokens `from..k` (a parameter or a `let`) gives it
+/// a type other than `Object`, or a `random(..)` value: a store to it moves no object (an
+/// `Object` binding may be the cursor itself).
+fn scalar_decl(src: &Source, from: usize, k: usize, x: &str) -> bool {
+    let mut scalar = false;
+    for q in from.max(1)..k {
+        if !src.is_ident(q, x) {
+            continue;
+        }
+        let after_let = src.is_ident(q - 1, "let")
+            || (src.is_ident(q - 1, "mut") && q >= 2 && src.is_ident(q - 2, "let"));
+        let declares = after_let
+            || matches!(src.kind(q - 1), Some(K::LParen | K::Comma))
+            || src.is_ident(q - 1, "mut");
+        if !declares {
+            continue;
+        }
+        scalar = match (src.kind(q + 1), src.kind(q + 2)) {
+            (Some(K::Colon), Some(K::Ident(t))) => t != "Object",
+            (Some(K::Assign), _) if after_let => {
+                src.is_ident(q + 2, "random") && src.kind(q + 3) == Some(&K::LParen)
+            }
+            _ => false,
+        };
+    }
+    scalar
 }
 
 /// A walk's head ([`walk_head`]).
@@ -164,6 +217,31 @@ fn is_reset(src: &Source, k: usize, x: &str) -> bool {
         && src.text.get(src.tokens[k + 1].1.clone()) == Some("=")
         && src.kind(k + 2) == Some(&K::Int(0))
         && src.kind(k + 3) == Some(&K::Semicolon)
+}
+
+/// The handle and token count of the statement `let mut x = 0;` (or `let mut x: Object =
+/// 0;`) starting at token `k`, after a statement's end or a block's start.
+fn let_reset<'s>(src: &'s Source, k: usize) -> Option<(&'s str, usize)> {
+    if !src.is_ident(k, "let")
+        || k == 0
+        || !matches!(src.kind(k - 1), Some(K::LBrace | K::RBrace | K::Semicolon))
+        || !src.is_ident(k + 1, "mut")
+    {
+        return None;
+    }
+    let Some(K::Ident(x)) = src.kind(k + 2) else {
+        return None;
+    };
+    let at = if src.kind(k + 3) == Some(&K::Colon) && src.is_ident(k + 4, "Object") {
+        k + 5
+    } else {
+        k + 3
+    };
+    (x != CURSOR
+        && src.kind(at) == Some(&K::Assign)
+        && src.kind(at + 1) == Some(&K::Int(0))
+        && src.kind(at + 2) == Some(&K::Semicolon))
+    .then_some((x.as_str(), at + 3 - k))
 }
 
 /// Whether tokens `from..to` write `x` (`x = ..`, `x += ..`, `&mut x`).
@@ -267,26 +345,32 @@ pub(super) fn sites_except(text: &str, refused: &BTreeSet<String>) -> Vec<Site> 
             found.push((k, open, close, site));
             continue;
         }
-        // `x = 0;` and the step loop right after it.
-        let Some(K::Ident(x)) = src.kind(k) else {
-            continue;
+        // `x = 0;` (or `let mut x[: Object] = 0;`) and the step loop right after it.
+        let (x, len, declared) = match src.kind(k) {
+            Some(K::Ident(x)) if is_reset(&src, k, x) => (x.as_str(), 4, false),
+            _ => match let_reset(&src, k) {
+                Some((x, len)) => (x, len, true),
+                None => continue,
+            },
         };
-        if !is_reset(&src, k, x) {
-            continue;
-        }
         let Some(Head {
             label,
             cs,
             ce,
             dest,
             open,
-        }) = walk_head(&src, k + 4)
+        }) = walk_head(&src, k + len)
         else {
             continue;
         };
         let Some(&close) = src.pairs.get(&open) else {
             continue;
         };
+        // A declared handle is the walk's own: the step writes it, and nothing past the loop
+        // in its block names it (the walk's binding ends with the loop).
+        if declared && (dest.as_deref() != Some(x) || !unnamed_after(&src, k, close, x)) {
+            continue;
+        }
         let lab = label
             .map(|l| format!("{} ", &text[start(l)..end(l + 1)]))
             .unwrap_or_default();
@@ -487,6 +571,202 @@ pub(super) fn sites_except(text: &str, refused: &BTreeSet<String>) -> Vec<Site> 
         .collect()
 }
 
+/// The statement starting at token `k`, as tokens `k ..= end` (its `;`), where it cannot fail
+/// and moves no object: a declaration typed other than `Object`
+/// (`[#[temp(N)]] let [mut] x: T[ = v];`) or a store (`x = v;`, `x += v;`, `x -= v;`) to a
+/// binding the fn's tokens `from..k` declare so ([`scalar_decl`]), `v` an integer literal. A
+/// constant's read can fail (an `extern` one's), and an `Object` binding may be the cursor.
+fn pure_stmt_end(src: &Source, k: usize, from: usize) -> Option<usize> {
+    let mut q = k;
+    if src.kind(q) == Some(&K::HashBracket) {
+        if !src.is_ident(q + 1, "temp") || src.kind(q + 5) != Some(&K::RBracket) {
+            return None;
+        }
+        q += 6;
+    }
+    let declared = src.is_ident(q, "let");
+    if declared {
+        q += 1;
+        if src.is_ident(q, "mut") {
+            q += 1;
+        }
+    }
+    let Some(K::Ident(x)) = src.kind(q) else {
+        return None;
+    };
+    if !declared && !scalar_decl(src, from, k, x) {
+        return None;
+    }
+    q += 1;
+    if declared {
+        match (src.kind(q), src.kind(q + 1)) {
+            (Some(K::Colon), Some(K::Ident(t))) if t != "Object" => q += 2,
+            _ => return None,
+        }
+    }
+    match src.kind(q)? {
+        K::Semicolon if declared => return Some(q),
+        K::Assign => {}
+        K::PlusEq | K::MinusEq if !declared => {}
+        _ => return None,
+    }
+    q += 1;
+    if src.kind(q) == Some(&K::Minus) {
+        q += 1;
+    }
+    if !matches!(src.kind(q), Some(K::Int(_))) {
+        return None;
+    }
+    (src.kind(q + 1) == Some(&K::Semicolon)).then_some(q + 1)
+}
+
+/// Behavioral (v3.4 Wave 10B-1): each `x = 0; S; while W.step(&mut x) {` (or `let mut x = 0;`)
+/// whose one statement `S` between the reset and the loop cannot fail ([`pure_stmt_end`]: a
+/// statement that can leaves the handle reset on its failing path, which no proof can match)
+/// and never names `x` or the cursor,
+/// as `S; #[stack_obj] for mut x in W {` (`for x` where the body never writes `x`), and the
+/// unflagged form `unsafe { stack_obj = 0; } S; while W.step() { let o: Object = unsafe {
+/// stack_obj }; .. }` as `S; for [mut] o in W { .. }`. The
+/// reset moves past `S`: it builds other bytes, so each is kept where its tree's proof holds.
+/// `mutable`: only the walks whose body never writes the handle, as `for mut` (the compiler
+/// refuses `for` where the body moves the cursor some other way: the retry).
+pub(super) fn commuted_walk_fixes(text: &str, mutable: bool) -> Vec<sims_antics_lint::LintFix> {
+    if !text.contains("SetToNext::") {
+        return Vec::new();
+    }
+    let Some(src) = Source::new(text) else {
+        return Vec::new();
+    };
+    let start = |k: usize| src.tokens[k].1.start;
+    let end = |k: usize| src.tokens[k].1.end;
+    let bodies = fn_bodies(&src);
+    let fix = |range: std::ops::Range<usize>, replacement: String| sims_antics_lint::LintFix {
+        edits: vec![sims_antics_lint::TextEdit {
+            start: range.start,
+            end: range.end,
+            replacement,
+        }],
+        imports: Vec::new(),
+        applicability: sims_antics_lint::Applicability::MachineApplicable,
+    };
+    let mut out = Vec::new();
+    for k in 0..src.tokens.len() {
+        let Some(from) = enclosing(&bodies, k).and_then(|(o, _)| fn_start(&src, o)) else {
+            continue;
+        };
+        // `unsafe { stack_obj = 0; } S; ['l: ]while W.step() { let o: Object = unsafe {
+        // stack_obj }; .. }`: the unflagged walk, as `S; ['l: ]for o in W { .. }`.
+        if src.is_ident(k, "unsafe")
+            && k > 0
+            && matches!(src.kind(k - 1), Some(K::LBrace | K::RBrace | K::Semicolon))
+            && src.kind(k + 1) == Some(&K::LBrace)
+            && is_reset(&src, k + 2, CURSOR)
+            && src.kind(k + 6) == Some(&K::RBrace)
+            && let Some(se) = pure_stmt_end(&src, k + 7, from)
+            && let Some(Head {
+                label,
+                cs,
+                ce,
+                dest: None,
+                open,
+            }) = walk_head(&src, se + 1)
+            && let Some(&close) = src.pairs.get(&open)
+            && src.is_ident(open + 1, "let")
+            && let Some(K::Ident(o)) = src.kind(open + 2)
+            && o != "mut"
+            && src.kind(open + 3) == Some(&K::Colon)
+            && src.is_ident(open + 4, "Object")
+            && src.kind(open + 5) == Some(&K::Assign)
+            && src.is_ident(open + 6, "unsafe")
+            && src.kind(open + 7) == Some(&K::LBrace)
+            && src.is_ident(open + 8, CURSOR)
+            && src.kind(open + 9) == Some(&K::RBrace)
+            && src.kind(open + 10) == Some(&K::Semicolon)
+            && !(k + 7..=se).any(|q| src.is_ident(q, o) || src.is_ident(q, CURSOR))
+            && !slice_has_comment(&text[start(k)..end(open + 10)])
+        {
+            let chain = &text[start(cs)..start(ce)];
+            let indent = super::arith_lets::line_prefix(text, start(k));
+            if chain.contains('\n') || !indent.chars().all(|c| c == ' ') {
+                continue;
+            }
+            let lab = label
+                .map(|l| format!("{} ", &text[start(l)..end(l + 1)]))
+                .unwrap_or_default();
+            let written = writes(&src, open + 11, close, o);
+            if mutable && written {
+                continue;
+            }
+            let m = if written || mutable { "mut " } else { "" };
+            out.push(fix(
+                start(k)..end(open + 10),
+                format!(
+                    "{}\n{indent}{lab}for {m}{o} in {chain} {{",
+                    &text[start(k + 7)..end(se)]
+                ),
+            ));
+            continue;
+        }
+        let (x, len, declared) = match src.kind(k) {
+            Some(K::Ident(x)) if x != CURSOR && is_reset(&src, k, x) => (x.as_str(), 4, false),
+            _ => match let_reset(&src, k) {
+                Some((x, len)) => (x, len, true),
+                None => continue,
+            },
+        };
+        let s = k + len;
+        let Some(se) = pure_stmt_end(&src, s, from) else {
+            continue;
+        };
+        if (s..=se).any(|q| src.is_ident(q, x) || src.is_ident(q, CURSOR)) {
+            continue;
+        }
+        let Some(Head {
+            label,
+            cs,
+            ce,
+            dest,
+            open,
+        }) = walk_head(&src, se + 1)
+        else {
+            continue;
+        };
+        let Some(&close) = src.pairs.get(&open) else {
+            continue;
+        };
+        if dest.as_deref() != Some(x) {
+            continue;
+        }
+        if declared && !unnamed_after(&src, k, close, x) {
+            continue;
+        }
+        let chain = &text[start(cs)..start(ce)];
+        if slice_has_comment(&text[start(k)..end(open)]) || chain.contains('\n') {
+            continue;
+        }
+        let lab = label
+            .map(|l| format!("{} ", &text[start(l)..end(l + 1)]))
+            .unwrap_or_default();
+        let indent = super::arith_lets::line_prefix(text, start(k));
+        if !indent.chars().all(|c| c == ' ') {
+            continue;
+        }
+        let written = writes(&src, open + 1, close, x);
+        if mutable && written {
+            continue;
+        }
+        let m = if written || mutable { "mut " } else { "" };
+        out.push(fix(
+            start(k)..end(open),
+            format!(
+                "{}\n{indent}#[stack_obj] {lab}for {m}{x} in {chain} {{",
+                &text[start(s)..end(se)]
+            ),
+        ));
+    }
+    out
+}
+
 /// How many purity diagnostics (`direct_temp_access`, `raw_stack_obj`, `raw_register`: a
 /// register named outside `unsafe`) the lint's AST walk reports in `text`; `usize::MAX` when
 /// it does not lint.
@@ -509,6 +789,28 @@ pub(super) fn unread_locals(text: &str) -> Option<BTreeMap<String, mut_cursors::
 }
 
 impl Model {
+    /// Behavioral: each walk [`commuted_walk_fixes`] finds, kept where its tree's proof holds.
+    /// After [`Self::for_mut_walks`], which takes the walks the bytes keep.
+    pub(super) fn commuted_walks(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral {
+            return (text, recompiled, checks);
+        }
+        // Then, as `for mut`, the `for` walks the compiler refused.
+        let (mut text, mut recompiled, mut checks) = (text, recompiled, checks);
+        for mutable in [false, true] {
+            let fixes = commuted_walk_fixes(&text, mutable);
+            (text, recompiled, checks) =
+                self.behavioral_fixes(text, (recompiled, checks), cache, fixes, false);
+        }
+        let text = sims_antics::v2::fmt::format_v2_source_expanded(&text).unwrap_or(text);
+        (text, recompiled, checks)
+    }
+
     /// The final `text` with each walk [`sites_except`] finds written as `for mut` (or `for`),
     /// where the object builds `recompiled`'s bytes, names no more registers outside `unsafe`
     /// and leaves no body a local it does not read: the first tries together, then in halves,

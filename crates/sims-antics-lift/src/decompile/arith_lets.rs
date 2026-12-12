@@ -196,7 +196,7 @@ fn is_compound_assign(kind: &K) -> bool {
 }
 
 /// The indentation of the line holding byte `at`, and the text before `at` on it.
-fn line_prefix(text: &str, at: usize) -> &str {
+pub(super) fn line_prefix(text: &str, at: usize) -> &str {
     let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
     &text[start..at]
 }

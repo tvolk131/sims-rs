@@ -26,12 +26,16 @@ impl FileLinter<'_> {
     /// rewrite does what the chain did; it is reported only where it builds the same bytes
     /// (the rewrite is the fix).
     ///
-    /// Left alone: a chain that does not start its line, a `T` that shares its line or has a
-    /// comment on the line above it, a `T` naming a binding a branch declares (`let`, a
-    /// guard, a `match` arm's name: after the chain it would name another binding or none),
-    /// a `let` (or any statement opening a block), a bare `return;` at a body's tail (a
-    /// `needless_return`), a branch other than a `match` arm or the last `else` left with
-    /// nothing (`if c {}` says nothing), and a `match` arm written without braces.
+    /// A one-line arm `pat => { T }` (v3.3 Wave 9E-1's layout) is read as its expanded layout
+    /// is, and left `pat => {}` (v3.4 Wave 10B-1).
+    ///
+    /// Left alone: a chain that does not start its line, a `T` that shares its line (other
+    /// than a one-line arm's) or has a comment on the line above it, a `T` naming a binding a
+    /// branch declares (`let`, a guard, a `match` arm's name: after the chain it would name
+    /// another binding or none), a `let` (or any statement opening a block), a bare `return;`
+    /// at a body's tail (a `needless_return`), a branch other than a `match` arm or the last
+    /// `else` left with nothing (`if c {}` says nothing), and a `match` arm written without
+    /// braces.
     pub(super) fn hoist_common_tail(&mut self, s: &V2Stmt, tail: bool) {
         // Nothing moves within a guard's scope (`on_drop`, `try_lock`).
         if self.in_guard > 0 {
@@ -72,8 +76,12 @@ impl FileLinter<'_> {
             let Some(last) = body.last() else {
                 return;
             };
+            // A one-line arm's statement (`pat => { S }`, v3.3 Wave 9E-1's layout) shares its
+            // line with the arm's head: its own span is what moves.
+            let one_line_arm = is_match && body.len() == 1;
             let line = self
                 .own_line(last)
+                .or_else(|| one_line_arm.then(|| self.arm_line(last)).flatten())
                 .filter(|(_, _, text)| hoistable(last, text, tail));
             lasts.push(Last {
                 line,
@@ -153,6 +161,21 @@ impl FileLinter<'_> {
                 return;
             }
         }
+        // A `match`'s arms are the first `{` after its scrutinee: one holding a block of its
+        // own (`match unsafe { .. }` with the arms' `{` on the next line) is read wrong, so
+        // every arm must sit in it.
+        if is_match {
+            let inside = self.head_brace(at).is_some_and(|open| {
+                let close = self.closing_brace(open);
+                bodies.iter().filter_map(|b| b.first()).all(|st| {
+                    self.token_at(stmt_span(st))
+                        .is_some_and(|f| f > open && close.is_some_and(|c| f < c))
+                })
+            });
+            if !inside {
+                return;
+            }
+        }
         let Some(start) = self.offset(self.tokens[at].span) else {
             return;
         };
@@ -200,6 +223,18 @@ impl FileLinter<'_> {
             if body.len() > 1 {
                 edits.push(TextEdit {
                     start: from,
+                    end: to + 1,
+                    replacement: String::new(),
+                });
+                continue;
+            }
+            // A one-line arm (`pat => { T }`): `{ T }` is `{}`.
+            if is_match
+                && self.source[..from].ends_with("{ ")
+                && self.source[to..].starts_with(" }")
+            {
+                edits.push(TextEdit {
+                    start: from - 1,
                     end: to + 1,
                     replacement: String::new(),
                 });
@@ -329,6 +364,44 @@ impl FileLinter<'_> {
             return None;
         }
         Some((from, to, text))
+    }
+
+    /// The span `from..to` of statement `st`, the only statement of a one-line match arm
+    /// (`pat => { S }` or `pat => { S },`, v3.3 Wave 9E-1's layout), with its text `S`: the
+    /// arm's `{ ` comes right before `S`, and ` }` (with an optional `,`) ends the line after
+    /// it. The line holds no comment, and no comment ends on the line above it (one there
+    /// speaks of the arm). `None` otherwise.
+    fn arm_line(&self, st: &V2Stmt) -> Option<(usize, usize, String)> {
+        let at = self.offset(stmt_span(st))?;
+        let from = self.source[..at].rfind('\n').map_or(0, |n| n + 1);
+        let line_to = self.source[at..]
+            .find('\n')
+            .map_or(self.source.len(), |n| at + n);
+        let head = &self.source[from..at];
+        let rest = &self.source[at..line_to];
+        if !head.trim_end().ends_with("=> {") || !head.ends_with("{ ") {
+            return None;
+        }
+        let text = rest
+            .strip_suffix(" },")
+            .or_else(|| rest.strip_suffix(" }"))?;
+        if text.is_empty()
+            || text != text.trim()
+            || !one_statement(text)
+            || code_has_brace(text)
+            || has_comment(head)
+            || has_comment(rest)
+        {
+            return None;
+        }
+        let above = self.source[..from.saturating_sub(1)]
+            .rsplit('\n')
+            .next()
+            .unwrap_or("");
+        if from > 0 && (has_comment(above) || above.contains("*/")) {
+            return None;
+        }
+        Some((at, at + text.len(), text.to_owned()))
     }
 
     /// The line `from..to` statement `st` starts after its indent and ends, with its text.
@@ -499,6 +572,26 @@ impl FileLinter<'_> {
 
 /// Whether `text`, a line, is one whole statement: its braces close on it, and it holds no
 /// comment.
+/// Whether `text` has a `{` outside its string literals (a block of its own).
+fn code_has_brace(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += usize::from(b[i] == b'\\') + 1;
+                }
+            }
+            b'{' => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 fn one_statement(text: &str) -> bool {
     text.matches('{').count() == text.matches('}').count() && !has_comment(text)
 }

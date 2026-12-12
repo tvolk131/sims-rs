@@ -312,19 +312,27 @@ fn a_pass_through_no_parameter_names_is_call_with_temps() {
         // The set-to-next step moves the stack object, so each call names its cursor
         // (behavioral: the tree's `#[stack_obj]` parameter): under `!` in a condition and
         // under `?` as a statement.
-        let (cursor, negated) = if behavioral {
-            ("obj", "if !unsafe { call_with_temps!(obj.pair(sim)) } {")
+        // Behavioral (v3.4 Wave 10B-1), a call whose word stays in its temp reads it by
+        // number in `unsafe { }`, where the tree's proof holds.
+        if behavioral {
+            assert_contains_all(
+                run,
+                &[
+                    "if !unsafe { obj.pair(sim, 4, temp[1]) } {",
+                    "unsafe { obj.pair(sim, 6, temp[1])?; }",
+                    "call_with_temps!(obj.poke(sim))?;",
+                ],
+            );
         } else {
-            ("stack_obj", "if !call_with_temps!(stack_obj.pair(sim)) {")
-        };
-        assert_contains_all(
-            run,
-            &[
-                negated,
-                &format!("call_with_temps!({cursor}.pair(sim))?;"),
-                &format!("call_with_temps!({cursor}.poke(sim))?;"),
-            ],
-        );
+            assert_contains_all(
+                run,
+                &[
+                    "if !call_with_temps!(stack_obj.pair(sim)) {",
+                    "call_with_temps!(stack_obj.pair(sim))?;",
+                    "call_with_temps!(stack_obj.poke(sim))?;",
+                ],
+            );
+        }
         // Behavioral, the last call's untouched `temp[1]` is read by number in `unsafe { }`.
         if behavioral {
             assert_contains_all(run, &["if stack_obj.pair(sim, 8, temp[1]) {"]);
