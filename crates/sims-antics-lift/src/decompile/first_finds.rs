@@ -30,6 +30,11 @@
 //! the loop's statements `B*` and test `T` reading the handle but never writing it, the
 //! cursor, or leaving (`return`, `?`, `panic!()`, `break`, `continue`, raw code).
 //!
+//! A handle declared as the cursor itself (`let mut obj: Object = unsafe { stack_obj };`, no
+//! node) whose every other mention a site rewrites loses its declaration with the site (v3.4
+//! Wave 11B-1): the test it leaves (`S.first().is_none()`) names no handle, and the lint would
+//! warn the declaration unused.
+//!
 //! A pinned site is kept only where `narrow_contexts` proposes no fewer `&` contexts (in a tree
 //! taking the cursor as a `#[stack_obj]` parameter it reads the attribute's `stack_obj` as a
 //! use of the object; v3.3 Wave 7H-2 made it skip the attribute elsewhere). An `unsafe { }` block a site leaves
@@ -948,7 +953,123 @@ pub(super) fn first_find_sites(text: &str, spelling: Spelling) -> Vec<FirstFind>
         }
         ok
     });
+    // A handle declared as the cursor itself that a site leaves unnamed: its declaration goes
+    // with the site (v3.4 Wave 11B-1), or the lint warns it unused. The site's edit holds every
+    // mention and writes none, and no site's edit reaches the declaration's line.
+    for (name, decl, mentions) in cursor_handle_decls(&ast, &src) {
+        let overlaps =
+            |r: &std::ops::Range<usize>| r.start < decl.range.end && decl.range.start < r.end;
+        if out
+            .iter()
+            .flat_map(|s| &s.edits)
+            .any(|e| overlaps(&e.range))
+        {
+            continue;
+        }
+        if let Some(site) = out.iter_mut().find(|s| {
+            s.edits.len() == 1
+                && !mentions.is_empty()
+                && mentions.iter().all(|at| s.edits[0].range.contains(at))
+                && !super::plan::names_word(&s.edits[0].text, &name)
+        }) {
+            site.edits.push(decl);
+        }
+    }
     out
+}
+
+/// Each `let [mut] NAME: Object = unsafe { stack_obj };` of `file` (a handle naming the cursor
+/// itself, which builds no node) alone on one line with no comment: `NAME`, the edit dropping
+/// that line, and the byte offsets where `NAME` is named in the declaration's scope (the rest
+/// of its block, up to a `let` declaring it again). A declaration whose scope names it in raw
+/// code is left out.
+fn cursor_handle_decls(
+    file: &sims_antics::v2::ast::V2File,
+    src: &Source,
+) -> Vec<(String, Rewrite, Vec<usize>)> {
+    let mut out = Vec::new();
+    for_each_list(file, |stmts, _| {
+        for (i, s) in stmts.iter().enumerate() {
+            let V2Stmt::Let {
+                name,
+                tuple: None,
+                ty: Some(V2Type::Object),
+                slot: None,
+                temp: None,
+                ..
+            } = s
+            else {
+                continue;
+            };
+            if let Some((decl, mentions)) = cursor_handle_decl(src, s, name, &stmts[i + 1..]) {
+                out.push((name.clone(), decl, mentions));
+            }
+        }
+    });
+    out
+}
+
+/// [`cursor_handle_decls`] for the declaration `s` of `name`, `after` the statements after it.
+fn cursor_handle_decl(
+    src: &Source,
+    s: &V2Stmt,
+    name: &str,
+    after: &[V2Stmt],
+) -> Option<(Rewrite, Vec<usize>)> {
+    let at = src.at(span_of(s)?)?;
+    let n = if src.is_ident(at + 1, "mut") {
+        at + 2
+    } else {
+        at + 1
+    };
+    let shape = src.is_ident(at, "let")
+        && src.is_ident(n, name)
+        && src.kind(n + 1) == Some(&K::Colon)
+        && src.is_ident(n + 2, "Object")
+        && src.kind(n + 3) == Some(&K::Assign)
+        && src.is_ident(n + 4, "unsafe")
+        && src.kind(n + 5) == Some(&K::LBrace)
+        && src.is_ident(n + 6, CURSOR)
+        && src.kind(n + 7) == Some(&K::RBrace)
+        && src.kind(n + 8) == Some(&K::Semicolon);
+    if !shape {
+        return None;
+    }
+    let semi = n + 8;
+    // Alone on one line: no attribute or statement before it, nothing after, and no comment.
+    let start = src.tokens[at].1.start;
+    let line_start = src.text[..start].rfind('\n').map_or(0, |p| p + 1);
+    let end = src.tokens[semi].1.end;
+    let line_end = src.text[end..].find('\n').map(|p| end + p + 1)?;
+    if !src.text[line_start..start].chars().all(|c| c == ' ')
+        || !src.text[end..line_end].trim().is_empty()
+        || src.text[start..end].contains('\n')
+        || slice_has_comment(&src.text[line_start..line_end])
+    {
+        return None;
+    }
+    let scope_end = match after.iter().find_map(|s| redeclares(src, s, name)) {
+        Some(at) => at,
+        None => block_close(src, semi + 1)?,
+    };
+    let mut mentions = Vec::new();
+    for k in semi + 1..scope_end {
+        if let Some(K::RawBlock(code)) = src.kind(k)
+            && sims_antics::v2::analysis::ast_walk::raw_names(code, name)
+        {
+            return None;
+        }
+        if names_in(src, k, k + 1, name) {
+            mentions.push(src.tokens[k].1.start);
+        }
+    }
+    Some((
+        Rewrite {
+            range: line_start..line_end,
+            text: String::new(),
+        },
+        mentions,
+    ))
 }
 
 /// `text` with each `unsafe { }` block that holds one of the sites written at byte offsets
@@ -1008,7 +1129,9 @@ pub(super) fn plain_fixes(text: &str) -> Vec<sims_antics_lint::LintFix> {
         .into_iter()
         .map(|site| {
             let written = apply_rewrites(text, &site.edits);
-            let unwrapped = unwrap_emptied_unsafe(written.clone(), &[site.edits[0].range.start]);
+            // Where the site starts once written: a declaration it drops may come before it.
+            let unwrapped =
+                unwrap_emptied_unsafe(written.clone(), &landed(std::slice::from_ref(&site)));
             if unwrapped == written {
                 return site.as_fix();
             }

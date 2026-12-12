@@ -69,6 +69,7 @@ fn field_flags(field: &str) -> Option<&'static str> {
         "placement" => "Placement",
         "buy_flags" => "BuyFlags",
         "route_side" => "RouteSide",
+        "effect_flags" => "PersonEffects",
         "closed_directions" => "ClosedDirections",
         _ => return None,
     })
@@ -571,9 +572,12 @@ impl FileLinter<'_> {
                     }
                     V2Expr::Field {
                         base: root, field, ..
-                    } if field == "person" && matches!(root.as_ref(), V2Expr::Ident(..)) => {
-                        (*n == 37).then_some("RouteSide")
-                    }
+                    } if field == "person" && matches!(root.as_ref(), V2Expr::Ident(..)) => match n
+                    {
+                        37 => Some("RouteSide"),
+                        74 => Some("PersonEffects"),
+                        _ => None,
+                    },
                     _ => None,
                 }
             }

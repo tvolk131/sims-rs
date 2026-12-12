@@ -600,7 +600,15 @@ fn sink_of(
     };
     let at = offsets.of(&tokens[stmt_tok])?;
     let line = line_of(text, at);
-    let indent = &text[line.start..at];
+    // A statement alone in an `unsafe { }` block on its line (the canonical layout of a block
+    // of one statement) takes a declaration before that line, at the block's indent.
+    let lead = &text[line.start..at];
+    let wrapped = !assigns_first && lead.trim() == "unsafe {";
+    let indent = if wrapped {
+        &lead[..lead.len() - lead.trim_start().len()]
+    } else {
+        lead
+    };
     // The attribute it carries, on its line (`#[slot(N)] `) or the line before.
     let pin = match attr {
         Some((attr, true)) => format!("{attr} "),
@@ -684,6 +692,17 @@ mod tests {
         assert_eq!(
             sunk(body),
             "        self.a = 1;\n        if self.b == 2 {\n            self.c = 3;\n            let x: i16;\n            if self.d == 1 {\n                x = 4;\n            } else {\n                x = 5;\n            }\n            self.e = x;\n        }\n        true\n"
+        );
+    }
+
+    #[test]
+    fn a_declaration_moves_before_a_one_line_unsafe_block_reading_it() {
+        // The canonical layout's `unsafe { stmt; }` (v3.4 Wave 11B-1): the declaration goes
+        // before the block's line.
+        let body = "        let x: i16;\n        self.a = 1;\n        if self.b == 2 {\n            self.c = 3;\n            unsafe { self.e = x; }\n        }\n        true\n";
+        assert_eq!(
+            sunk(body),
+            "        self.a = 1;\n        if self.b == 2 {\n            self.c = 3;\n            let x: i16;\n            unsafe { self.e = x; }\n        }\n        true\n"
         );
     }
 

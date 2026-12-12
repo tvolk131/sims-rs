@@ -437,3 +437,21 @@ fn a_unit_tree_leaving_with_a_bare_return_takes_a_guard() {
         "{out}"
     );
 }
+
+#[test]
+fn a_clear_alone_in_a_one_line_arm_leaves_the_arm_empty() {
+    // The canonical layout writes an arm of one statement on its line (v3.4 Wave 11B-1).
+    let items = sit("1").replace(
+        "            sim.motive.comfort = 3;\n            self.attr_0 = 0;\n            true\n",
+        "            match sim.motive.fun {\n                0 => { self.attr_0 = 0; }\n                _ => { self.attr_0 = 0; }\n            }\n            true\n",
+    );
+    let text = object(&["attr_0"], &items);
+    let found = mutex_fields(&text);
+    assert_eq!(found.len(), 1, "{text}");
+    let out = apply_mutex_fields(&text, &found);
+    assert!(
+        out.contains("                0 => {}\n                _ => {}\n"),
+        "{out}"
+    );
+    assert!(!out.contains("self.attr_0 ="), "{out}");
+}

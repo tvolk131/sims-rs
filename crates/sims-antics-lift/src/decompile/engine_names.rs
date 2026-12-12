@@ -18,19 +18,27 @@
 //! the lint's `untyped_engine_constant` proposals, which [`Model::lint_spellings`] writes.
 
 use super::*;
-use sims_antics::v2::lower::{SIM_PERSON_WORDS, keeps_i16_uses};
+use sims_antics::v2::lower::{
+    EngineWord, SIM_PERSON_WORDS, SIM_PERSON_WORDS_UNLIFTED, keeps_i16_uses,
+};
 
 /// The most builds [`Model::engine_names`] spends: one group per root a person word is read
 /// through, one per tree writing a person object's own words through `self`, and one per
 /// `Expansions` bit test.
 const ENGINE_NAME_BUILDS: usize = 12;
 
+/// Every person word lowering names: [`SIM_PERSON_WORDS`] and the words v3.4 Wave 10E-1 held
+/// back from the lift ([`SIM_PERSON_WORDS_UNLIFTED`], `effect_flags`), which v3.4 Wave 11B-1
+/// writes.
+fn all_person_words() -> impl Iterator<Item = &'static (&'static str, EngineWord)> {
+    SIM_PERSON_WORDS.iter().chain(SIM_PERSON_WORDS_UNLIFTED)
+}
+
 /// The person word lowering names for index `n` that keeps every `i16` use of its cell (an
 /// `i16`, a lenient enum such as `posture`, or a flags word such as `route_side`), and whether
 /// a script may store into it.
 fn person_word(n: i64) -> Option<(&'static str, bool)> {
-    SIM_PERSON_WORDS
-        .iter()
+    all_person_words()
         .find(|(_, w)| i64::from(w.index) == n && keeps_i16_uses(w.ty))
         .map(|&(name, w)| (name, w.writable))
 }
@@ -39,8 +47,7 @@ fn person_word(n: i64) -> Option<(&'static str, bool)> {
 /// (`h.neighbor.<name>`, `scope(32, n)`), of any type, and whether a script may store into it.
 /// The table's own fields (`age`, `friend_count`, ..) are other words and keep their names.
 fn neighbor_person_word(n: i64) -> Option<(&'static str, bool)> {
-    SIM_PERSON_WORDS
-        .iter()
+    all_person_words()
         .find(|(_, w)| i64::from(w.index) == n)
         .map(|&(name, w)| (name, w.writable))
 }

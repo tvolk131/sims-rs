@@ -76,7 +76,9 @@ impl Translator<'_> {
                 self.definition_handle()?,
                 o.index
             )),
-            // The neighborhood data's words (read-only).
+            // The neighborhood data's words (read-only). Word 2 by the name lowering gives it
+            // (v3.4 Wave 10E-1, `lower/tree.rs` `NEIGHBORHOOD_WORDS`), the same cell.
+            34 if o.index == 2 && self.wave3() => Some("neighborhood.tutorial_house".to_owned()),
             34 if (1..=15).contains(&o.index) && self.wave3() => {
                 Some(format!("neighborhood.data[{}]", o.index))
             }
@@ -260,8 +262,10 @@ impl Translator<'_> {
         }
         Some(match (o.scope, self.sim) {
             (8, _) => format!("temp[{i}]"),
+            // With the names v3.4 Wave 10E-1 held back from the lift (`world.tutorial`).
             (6, _) => sims_antics::v2::parser::WORLD_GLOBALS
                 .iter()
+                .chain(sims_antics::v2::parser::WORLD_GLOBALS_UNLIFTED)
                 .find(|&&(_, index)| i16::from(index) == i)
                 .map_or_else(
                     || format!("global[{i}]"),

@@ -317,14 +317,21 @@ fn field_rewrite(lines: &[&str], text: &str, f: &Field, trees: &[Body]) -> Optio
                 continue;
             }
             let t = lines[j].trim_start();
-            if stored(t, name) == Some("0") {
+            // A clear alone in a block on its line (`p => { self.f = 0; }`, the canonical
+            // layout of a block of one statement) leaves the block, empty.
+            let (stmt, head) = match t.strip_suffix(" }").and_then(|r| r.split_once(" { ")) {
+                Some((head, stmt)) if !head.contains(['{', '}']) => (stmt, Some(head)),
+                _ => (t, None),
+            };
+            if stored(stmt, name) == Some("0") {
                 let in_scope = scope.is_some_and(|(a, b)| (a..b).contains(&j));
                 // Init and `reset` clear every mutex word themselves, an acquire there or not.
                 let lifecycle = matches!(tree.name, "init" | "reset");
                 if !(in_scope || lifecycle) {
                     return None;
                 }
-                edits.push((j, None));
+                let pad = &lines[j][..indent_of(lines[j])];
+                edits.push((j, head.map(|head| format!("{pad}{head} {{}}"))));
             } else {
                 let new = locked_tests(lines[j], name)?;
                 if new != lines[j] {

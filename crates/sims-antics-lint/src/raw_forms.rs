@@ -173,6 +173,7 @@ impl FileLinter<'_> {
                 // to (`parser::world_global`), so no binding blocks it.
                 let named = sims_antics::v2::parser::WORLD_GLOBALS
                     .iter()
+                    .chain(sims_antics::v2::parser::WORLD_GLOBALS_UNLIFTED)
                     .find(|(_, i)| i64::from(*i) == n);
                 return match named {
                     Some((name, _)) => Some(format!("world.{name}")),
